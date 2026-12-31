@@ -8,7 +8,7 @@ import { connection } from "../../src/connection/runtime";
 import type { AccountIdentity, ConnectionSnapshot, ServerProfile } from "../../src/connection/types";
 import { MobileAppRoot } from "../../src/navigation/MobileApp";
 import { pushStore } from "../../src/notifications/store";
-import type { ReminderFrame } from "../../src/reminders/model";
+import type { ReminderFrame } from "../../src/notices/model";
 import type { MobileCatalogEntry } from "../../src/reuse/contracts";
 import { replicaStorage } from "../../src/storage/expo";
 import { frameKey } from "../../src/sync/catalog";

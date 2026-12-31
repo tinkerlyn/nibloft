@@ -1,0 +1,92 @@
+import { ConnectionError } from "../../connection/errors";
+import type { WatchInfo } from "../../reuse/notices";
+import type { ReadTransaction, Replica, Task, WriteTransaction } from "../../storage";
+import { readCatalogState } from "../../sync/catalog";
+import { enqueueIn, recoveryLocked } from "../../sync/outbox";
+import type { CommandContext, SyncServices } from "../../sync/types";
+import { forgetWatching, keepWatching, readWatching } from "./store";
+
+export type ShownWatching = {
+  /** What the server last said, with the change made here. Undefined: this iPad hasn't heard of it yet. */
+  info?: WatchInfo;
+  /** Undefined: not known here either. */
+  watching?: boolean;
+  /** A change made here hasn't reached the server. */
+  waiting: boolean;
+};
+
+const made = "json_extract(command, '$.type') = 'page.watch' AND json_extract(command, '$.payload.id') = ?";
+
+function* lastChange(tx: ReadTransaction, pageId: string, states: string): Task<boolean | undefined> {
+  const [row] = yield* tx.all<{ watching: number }>(
+    `SELECT json_extract(command, '$.payload.watching') AS watching FROM sync_outbox WHERE ${made} AND state IN (${states}) ORDER BY sequence DESC LIMIT 1`,
+    [pageId],
+  );
+  return row && row.watching === 1;
+}
+
+/** Undefined: the page can't be opened here any more. */
+export function* readShownWatching(tx: ReadTransaction, pageId: string, me: { id: string; name?: string }): Task<ShownWatching | undefined> {
+  if (yield* recoveryLocked(tx)) return;
+  const kept = yield* readWatching(tx, pageId);
+  if (!kept) return;
+  const changed = yield* lastChange(tx, pageId, "'queued', 'sent'");
+  const { info } = kept;
+  const watching = changed ?? kept.watching;
+  if (!info || watching === undefined) return { watching, waiting: changed !== undefined };
+  const others = info.people.filter(({ id }) => id !== me.id);
+  const self = watching ? (info.people.find(({ id }) => id === me.id) ?? (me.name ? { id: me.id, name: me.name, avatarUrl: null } : undefined)) : undefined;
+  const people = self ? [...others, self].sort((a, b) => a.name.localeCompare(b.name)) : others;
+  return {
+    info: { ...info, watching, people, reason: watching === kept.watching ? info.reason : "manual" },
+    watching,
+    waiting: changed !== undefined,
+  };
+}
+
+/** Watches a page, or stops. One nobody has sent yet is replaced, so only the last decision goes out, if it changes anything. */
+export function* queueWatchingIn(
+  tx: WriteTransaction,
+  services: Pick<SyncServices, "randomBytes" | "now">,
+  pageId: string,
+  watching: boolean,
+  supersedes?: string,
+): Task<void> {
+  const kept = yield* readWatching(tx, pageId);
+  if (!kept) throw new ConnectionError("cancelled");
+  yield* tx.run({ table: "sync_outbox" }, `DELETE FROM sync_outbox WHERE ${made} AND id IS NOT ? AND (state = 'not_sent' OR (state = 'queued' AND wire_command IS NULL))`, [
+    pageId,
+    supersedes ?? null,
+  ]);
+  const now = (yield* lastChange(tx, pageId, "'queued', 'sent'")) ?? kept.watching;
+  if (now === watching && !supersedes) return;
+  yield* enqueueIn(tx, services, { type: "page.watch", payload: { id: pageId, watching }, base: {}, dependsOn: [] }, {}, undefined, supersedes);
+}
+
+/** Asks the server who watches a page, and keeps the answer. */
+export async function askWatching(
+  replica: Replica,
+  deps: { active: () => boolean; context: () => Promise<CommandContext | undefined>; ask: (pageId: string) => Promise<WatchInfo> },
+  pageId: string,
+): Promise<void> {
+  const context = await deps.context();
+  const before = await replica.readSnapshot((tx) => readWatching(tx, pageId));
+  if (!context || !before) return;
+  let info: WatchInfo;
+  try {
+    info = await deps.ask(pageId);
+  } catch (error) {
+    // Not theirs to see, or nothing that can be watched: the answer is the same, and so is what stays here.
+    if (error instanceof ConnectionError && (error.details.status === 400 || error.details.status === 403 || error.details.status === 404))
+      await replica.write((tx) => forgetWatching(tx, pageId));
+    throw error;
+  }
+  await replica.write(function* (tx) {
+    // The page may have been taken away while the server was asked, or somebody else signed in: nothing is kept then.
+    const catalog = yield* readCatalogState(tx);
+    if (!deps.active() || (yield* recoveryLocked(tx)) || catalog?.session !== context.session || catalog.watermark.incarnation !== context.generation) return;
+    const now = yield* readWatching(tx, pageId);
+    // The answer to a change made here came first: this one may be from before it, and the bell asks again.
+    if (now && now.changed === before.changed) yield* keepWatching(tx, pageId, info);
+  });
+}

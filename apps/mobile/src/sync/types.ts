@@ -111,6 +111,8 @@ export type LocalEffect = {
   /** Scope and authorship of a local discussion projection. */
   personal?: {
     pageId: string;
+    /** Of a reminder on an item: the database or project that the item is reached by. The catalog has no items. */
+    source?: string;
     authorName: string;
     authorAvatarUrl?: string | null;
     threadId?: string;

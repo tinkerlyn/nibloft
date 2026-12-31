@@ -17,7 +17,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { InboxPage, stillListed } from "../src/notices/InboxPage";
-import { laterChoices } from "../src/notices/later";
+import { laterChoices } from "@nibloft/shared";
 import { noticesKey, watchedViewsKey, watchKey } from "../src/notices/queries";
 import { EmailSettings, emailPrefsKey, WatchedViews, watchPrefsKey, WatchSettings } from "../src/notices/NoticeSettings";
 import { ViewWatchPanel } from "../src/notices/ViewWatchPanel";

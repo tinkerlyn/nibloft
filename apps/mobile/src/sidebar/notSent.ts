@@ -14,6 +14,7 @@ import { isStorageLimit, storedStorageLimitKey } from "../policy/storage-limit";
 import type { NotSent } from "../sync";
 import { isDiscussionCommand, type DiscussionCommand } from "../sync/personal/commands";
 import { isInboxCommand } from "../reminders/model";
+import { isNoticeCommand } from "../notices/commands";
 import { isTimerCommand } from "../plugins/timer/core/wire";
 import { heldReason } from "../database/refusals";
 import { breadcrumb, pageTitle, type Translate, type indexCatalog } from "./model";
@@ -109,6 +110,25 @@ export function describeNotSent(record: NotSent | DatabaseFailure, catalog: Cata
         (page.role === "full" || page.role === "editor") &&
         reason !== "target_deleted" &&
         reason !== "tasks_unavailable",
+      copyText: undefined,
+    };
+  }
+  if (isNoticeCommand(command)) {
+    // Of a page that this account can't open any more, not even the title is said.
+    const page = command.type === "page.watch" ? catalog.pages.get(command.payload.id) : undefined;
+    const label = {
+      "notices.read": "mobileReminders.markRead",
+      "notices.done": "reminders.done",
+      "notices.later": "notices.remindLater",
+      "page.watch": command.type === "page.watch" && !command.payload.watching ? "watch.stop" : "watch.watch",
+    } as const;
+    return {
+      title: page ? pageTitle(page, t) : t("reminders.title"),
+      label: t(command.type === "notices.later" && command.payload.until === null ? "notices.bringBack" : label[command.type]),
+      intent: undefined,
+      current: undefined,
+      message: t(reason === "inbox_unavailable" ? "mobileReminders.olderServer" : heldReason(reason)),
+      canRetry: reason !== "no_permission" && reason !== "clock_skew",
       copyText: undefined,
     };
   }

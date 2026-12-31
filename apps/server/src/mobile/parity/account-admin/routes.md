@@ -242,7 +242,6 @@ The owning area names the device contract, where one exists. For outside routes,
 | `GET` | `/api/pages/:id/surface/scopes/:scopeId/items` | Outside device scope | Legacy route policy | — | Legacy browser and API handler outside device scope. |
 | `POST` | `/api/pages/:id/visit` | Outside device scope | Legacy route policy | — | Browser page view says that a page was opened. |
 | `HEAD` | `/api/pages/:id/watch` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |
-| `GET` | `/api/pages/:id/watch` | Outside device scope | Legacy route policy | — | Legacy browser and API handler outside device scope. |
 | `PUT` | `/api/pages/:id/watch` | Outside device scope | Legacy route policy | — | Legacy browser and API handler outside device scope. |
 | `HEAD` | `/api/pages/:id/watch/people` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |
 | `GET`, `POST` | `/api/pages/:id/watch/people` | Outside device scope | Legacy route policy | — | Legacy browser and API handler outside device scope. |

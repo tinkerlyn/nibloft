@@ -39,6 +39,7 @@ import { databaseCopyMigration } from "../database/model/copyState";
 import { rowKeysMigration } from "../database/model/rowKeys";
 import { sectionFoldsMigration } from "../database/presentation/folds";
 import { pageFilesMigration } from "../database/files/page/store";
+import { pageWatchingMigration } from "../notices/watching/store";
 import { lastTabMigration } from "../database/presentation/lastTab";
 import { relatedGroupsMigration } from "../database/model/relatedGroupsStore";
 import { rowActivityMigration } from "../database/model/rowActivityStore";
@@ -140,6 +141,7 @@ export const replicaMigrations: readonly Migration[] = [
   rowActivityMigration,
   sectionViewsMigration,
   pageFilesMigration,
+  pageWatchingMigration,
 ];
 
 export function validateMigrations(migrations: readonly Migration[]): void {

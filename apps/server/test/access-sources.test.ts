@@ -28,8 +28,8 @@ const uses = (names: RegExp) =>
 const shares: Record<string, [count: number, reason: string]> = {
   "src/db/schema.ts": [8, "Defines them"],
   "src/permissions.ts": [
-    13,
-    'What is shared with somebody by itself: for "Shared with me" and Tasks, to find their rows and projects of a database (whose roles then come from the other view), to say from when on they see the past of a row, and in which spaces they have something (keys are looked for there, and search refreshes the text of cells there). And says which view to use',
+    15,
+    'What is shared with somebody by itself: for "Shared with me" and Tasks, to find their rows and projects of a database (whose roles then come from the other view), to say from when on they see the past of a row, and in which spaces they have something (keys are looked for there, and search refreshes the text of cells there). Also by which project somebody reads a row, which is told to their iPad. And says which view to use',
   ],
   "src/routes/pages.ts": [31, "Shares pages, and lists the shares"],
   "src/routes/admin.ts": [6, "Lists the shares of guests for administrators"],

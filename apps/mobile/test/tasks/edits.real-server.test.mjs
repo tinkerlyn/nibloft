@@ -11,7 +11,7 @@ import { Client, inviteUser, makeApp, setupAdmin } from "../../../server/test/he
 import { bearer, signInDevice } from "../../../server/test/mobile-session-helpers.ts";
 import { apiError, ConnectionError } from "../../src/connection/errors";
 import { queueDiscussion } from "../../src/discussion/model";
-import { queueInboxAction } from "../../src/reminders/replica";
+import { oldActivity, queueOldRead } from "../reminders/old-read.mjs";
 import { tIn } from "../../src/reuse/i18n";
 import { describeNotSent } from "../../src/sidebar/notSent";
 import { ReplicaManager } from "../../src/storage/manager";
@@ -835,9 +835,9 @@ it("replays a queue of completions, a reply and an inbox action from before the 
   d.online(false);
   await first.engine.queueTask(await row(first.engine, "plan"), true);
   await queueDiscussion(first.engine, f.pageId, thread.id, "Reader", { type: "comment.reply", body: "On it" }, f.readerId);
-  const inbox = await first.engine.readReminderInbox();
-  expect(inbox.activity).toHaveLength(1);
-  await queueInboxAction(first.engine, inbox.activity[0]);
+  const activity = await oldActivity(first.replica);
+  expect(activity).toHaveLength(1);
+  await queueOldRead(first.engine, activity[0]);
   await first.engine.queueTask(await row(first.engine, "water"), true, new Date(2026, 2, 8, 9));
   const stored = await first.replica.read("SELECT sequence, id, command, effect, base_values, state FROM sync_outbox ORDER BY sequence");
   expect(stored.map(({ command }) => JSON.parse(command).type)).toEqual([

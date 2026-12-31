@@ -21,6 +21,10 @@ Use a browser session on these routes. The device routes have their own scopes.
 | DELETE /api/comments/:id | Queued | Own the comment and still be able to comment on the page. |
 | GET /api/comments/notifications | Replicated | Own the notification and read its page. |
 | POST /api/comments/notifications/read | Queued | Own the notification. Mobile also checks current page access. |
+| GET /api/notices | Replicated with `includeNotices` | Own the notice and read its page. |
+| POST /api/notices/read, /done and /later | Queued | Own the notice. |
+| PUT /api/pages/:id/watch | Queued as `page.watch` | Read the page or item. |
+| GET /api/pages/:id/watch | Online, on the browser's own route | Read the page or item. Only watchers the reader knows are named. |
 
 Timer routes use the browser prefix `/api/plugins/timer`. The plugin must be enabled. Devices use `/api/mobile/v1/personal/timer` and device authentication. When `operations.personal.timerTracking` is true, the online-only routes use the same suffix and body as the browser.
 
@@ -50,7 +54,7 @@ Fastify's generated HEAD routes follow the browser GET rights and are outside de
 
 ## Device routes
 
-All routes start with `/api/mobile/v1/personal`. Use a device access token. Discovery contract 2 advertises `personal.tasks`, `personal.reminders`, `personal.comments`, `personal.commentPages`, `personal.commentWrites`, `personal.notifications`, `personal.timer` and `personal.timerSync`. The `commentWrites` flag advertises `comment.create`, `comment.edit` and `comment.delete` on `/commands`. Timer availability follows the built-in plugin. Admission is self-account. Page and database commands check the live grant in their write transaction.
+All routes start with `/api/mobile/v1/personal`. Use a device access token. Discovery contract 2 advertises `personal.tasks`, `personal.reminders`, `personal.comments`, `personal.commentPages`, `personal.commentWrites`, `personal.notifications`, `personal.notices`, `personal.timer` and `personal.timerSync`. The `commentWrites` flag advertises `comment.create`, `comment.edit` and `comment.delete` on `/commands`. Timer availability follows the built-in plugin. Admission is self-account. Page and database commands check the live grant in their write transaction.
 
 | Method and suffix | Request | Result |
 | --- | --- | --- |
@@ -90,6 +94,14 @@ When discovery advertises `operations.personal.savedSearches`, use `includeSaved
 
 If a category exceeds its work, frame or byte budget, `limited` includes `{ category, reason: "projection_limit" }` and the other categories still advance. The comments limit means some threads were left out. Within its budget, the stream keeps the most recently active readable threads. Read older or unusually large threads through the page routes. Apply the removal mask and keep applying deltas.
 
+### Every kind of notice
+
+When discovery advertises `operations.personal.notices`, use `includeNotices: true` in a snapshot or a changes request that starts a batch, and leave it out while continuing one. The replica then has one `notice` frame for each notice of the browser's inbox, whatever its kind (`DeviceNotice` in `packages/shared/src/notices.ts`), and no `notification` frames. Without the option nothing changes: the stream carries `notification` and `reminder` frames as before. A completed cursor belongs to the choice it was made with.
+
+A `notice` holds what the browser says of it, read with the account's rights at that moment: names only of people whom the reader may know, and nothing at all of a page they can't read. `page` has the title, icon and key, the database an item is in (`databaseId`), and by what the reader reaches an item (`source`): its database, or a project shared with them. A device has no list of all items, and hides a notice once neither the page nor its `source` is in its catalog.
+
+The frames carry times (`came`, `laterUntil`, `doneAt`) and `read`; the device works out with `noticeState` which list a notice is in, so nothing is sent when one comes back from "later". Reminders that aren't done stay `reminder` frames, with `laterUntil`, `databaseId` and `source` where they have them; done ones are `notice` frames of the kind `reminder`. A device is sent the latest 300 that are open or put off and the latest 50 that are done (`DEVICE_NOTICES`). If there are more open ones, `limited` names the category `notifications`.
+
 ### Comments on offline pages
 
 Use `POST /comments/pages` with the last sequence for each cached page. A changed head appears in `{ incarnation, changed: [{ id, sequence }], unavailable: [id] }`. Every supplied page is checked for live access, including those with a matching sequence. Remove cached threads and drop the stored sequence for every unavailable page. Probe that page without a sequence when it becomes available again. Trash and restore may leave the sequence unchanged. Unchanged heads are omitted and need no thread read.
@@ -115,6 +127,11 @@ Use the S06 envelope for every command, including a lowercase UUIDv7, `base` and
 | `reminder.dismiss` | `{ id }` | `dismissed` | Own the reminder and read its page. |
 | `notification.read` | `{ id }` | `read` | Own the notification and read its page. |
 | `notification.dismiss` | `{ id }` | `dismissed` | Own the notification and read its page. |
+| `notices.read`, `notices.done` | `{ id: "notices", ids }`, up to 1,000 | Empty. | Own the notices. An ID of anybody else's changes nothing, and the answer doesn't say so. |
+| `notices.later` | `{ id: "notices", ids, until }`. `null` brings them back. | Empty. | The same. |
+| `page.watch` | `{ id: pageId, watching }` | Empty. The outcome includes `watching`, what counts now. | Read the page or item. Refused alike whether it doesn't exist or can't be read. |
+
+The commands for notices and watching have no base, and the same one again changes nothing. The time in the command's ID says when the person did it: a notice that came, came back or came due after that is left alone, and so is a later decision about watching. So a device can send them again as they were, also after another sign-in.
 
 `comment.create` accepts page-level threads on pages, database rows, and synced-block pages, as the browser does. An `anchor` or `quote` field returns `400 invalid_input`. To reply before the first sync, use the new thread ID in the reply and include the create command ID in `dependsOn`. A reply reopens a resolved thread. To resolve a newly created or replied-to thread, use that command as the dependency for the `resolved` base.
 
@@ -195,7 +212,7 @@ The `operations.personal.timerLogReuseNotice` capability means a device log that
 
 ### Limits and refusals
 
-The default replica page has 100 operations. Request up to 200. Each reply sends at most 512 KiB of operations. The snapshot body allows 1 KiB, changes 684 KiB, comment heads 16 KiB, command batches 256 KiB and Timer writes 24 KiB. Command batches hold up to 50 commands. Comment head probes accept up to 64 pages. Comment page reads accept up to 100 comments or thread fragments per reply and send at most 512 KiB.
+The default replica page has 100 operations. Request up to 200. Each reply sends at most 512 KiB of operations. The snapshot body allows 1 KiB, changes 700 KiB, comment heads 16 KiB, command batches 256 KiB and Timer writes 24 KiB. Command batches hold up to 50 commands. Comment head probes accept up to 64 pages. Comment page reads accept up to 100 comments or thread fragments per reply and send at most 512 KiB.
 
 Comment activity checks live page access before applying the 2,400-thread projection limit. It allows up to 12,000 frames and 8 MiB. Task projection checks up to 20,000 candidates, uses the browser's active and recent-done limits, and allows up to 4 MiB. Reminders check up to 2,000 candidates. Reminders and notifications each allow up to 2 MiB. The server holds up to one partial replica batch per device, two per account and 16 per process, for five minutes. Serving the final page or returning a reset releases its staging slot. Each device can start 12 replica batches per minute and shares the normal device request budget. A throttle returns `429 too_many_requests` with `Retry-After`.
 

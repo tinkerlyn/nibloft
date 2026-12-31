@@ -35,6 +35,7 @@ Discovery advertises `operations.contentAdmin.history`, `templates`, `import` an
 | GET /api/pages/:id/attachments | Same | Page viewer | Online | The section "Files" of an item | — |
 | PATCH /api/pages/:id/attachments/:fileId | Same | Unlocked page editor | Online | The section "Files" of an item | — |
 | DELETE /api/pages/:id/attachments/:fileId | Same | Unlocked page editor | Online | The section "Files" of an item | — |
+| GET /api/pages/:id/watch | Same | Page viewer; only watchers the reader knows and who can read the page | Online | Who watches a page or an item | — |
 | POST /api/file-pages | Same | Destination editor or space owner | Queued | File | Replays with the original creation key and PDF. |
 | GET /api/import/files | Same | Member or administrator, own job | Online | Document, File, Notebook, Whiteboard | — |
 | POST /api/import/files | Same | Member or administrator with an editable destination | Online | Document, File, Notebook, Whiteboard | — |

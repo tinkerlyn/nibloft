@@ -23,8 +23,11 @@ import {
   COMMENT_REACTIONS,
   formatDate,
   intlLocale,
+  laterChoices,
   NOTICE_LISTS,
+  noticeSentence,
   t,
+  watchedNotice,
   type Notice,
   type NoticeGroup,
   type NoticeKind,
@@ -40,7 +43,6 @@ import { Popover } from "../database/Popover";
 import { api } from "../lib/api";
 import { disablePush, enablePush, formatMentionDate, pushState, remindersKey, useReminders, type PushState } from "../lib/reminders";
 import { pageTitle } from "../lib/tree";
-import { laterChoices } from "./later";
 import { noticesKey, useNotices } from "./queries";
 
 const PAGE = 30;
@@ -62,22 +64,6 @@ const ICONS: Record<NoticeKind, LucideIcon> = {
   page_mention: AtSign,
   reminder: AlarmClock,
 };
-
-/** What happened, in a sentence. */
-function sentence({ kind, actorName: name, comment, reactions, date, items }: Notice): string {
-  if (kind === "reminder") return t("notices.reminder", { when: formatMentionDate(date!) });
-  if (kind === "mention" || kind === "reply" || kind === "page_mention") {
-    const key = kind === "reply" ? "comments.repliedToYou" : kind === "mention" ? "comments.mentionedYou" : "mentions.mentionedYou";
-    return t(key, { name: name ?? t("mentions.someone") });
-  }
-  if (items) {
-    const what = kind === "entered" ? "importedView" : "imported";
-    return name ? t(`notices.by.${what}`, { name, count: items }) : t(`notices.no.${what}`, { count: items });
-  }
-  if (reactions && reactions.people > 1) return t("notices.peopleReacted", { count: reactions.people });
-  const count = comment?.count ?? 1;
-  return name ? t(`notices.by.${kind}`, { name, count }) : t(`notices.no.${kind}`, { count });
-}
 
 function Chip({ option }: { option: NoticeOption | null }) {
   if (!option) return <span className="text-neutral-500 dark:text-neutral-400">{t("notices.none")}</span>;
@@ -128,8 +114,6 @@ function Details({ notice: { kind, views, status, due, assignees, comment, react
   );
 }
 
-const WATCHED = new Set<NoticeKind>(["added", "status", "due", "assignee", "comment"]);
-
 function NoticeLine({ notice, pageId, fresh }: { notice: Notice; pageId: string; fresh: boolean }) {
   const { kind, at, comment, automatic, laterUntil } = notice;
   const Icon = ICONS[kind];
@@ -142,7 +126,7 @@ function NoticeLine({ notice, pageId, fresh }: { notice: Notice; pageId: string;
         <Icon size={16} aria-hidden className={`mt-0.5 shrink-0 ${fresh ? "text-blue-600 dark:text-blue-400" : "text-neutral-400"}`} />
         <span className="min-w-0 flex-1 space-y-0.5 text-neutral-600 dark:text-neutral-300">
           <span className="block text-neutral-900 dark:text-neutral-100">
-            {sentence(notice)}
+            {noticeSentence(notice, t, formatMentionDate)}
             {fresh && <span className="ml-2 rounded-full bg-blue-600 px-1.5 text-[10px] leading-4 font-semibold text-white">{t("notices.unread")}</span>}
           </span>
           <Details notice={notice} />
@@ -150,7 +134,7 @@ function NoticeLine({ notice, pageId, fresh }: { notice: Notice; pageId: string;
             {[
               laterUntil ? t("notices.until", { when: time(laterUntil) }) : time(at),
               automatic && t("notices.automatic"),
-              WATCHED.has(kind) && t("notices.youWatch"),
+              watchedNotice(kind) && t("notices.youWatch"),
             ]
               .filter(Boolean)
               .join(" · ")}

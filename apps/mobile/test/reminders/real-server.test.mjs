@@ -7,17 +7,21 @@ import { afterEach, expect, it } from "vitest";
 import { Client, inviteUser, makeApp, setupAdmin } from "../../../server/test/helpers.ts";
 import { bearer, signInDevice } from "../../../server/test/mobile-session-helpers.ts";
 import { apiError, ConnectionError } from "../../src/connection/errors";
-import { inboxSections } from "../../src/reminders/model";
-import { queueInboxAction } from "../../src/reminders/replica";
+import { inboxGroups, upcomingReminders } from "../../src/notices/model";
+import { dismissReminder } from "../../src/reminders/replica";
 import { ReplicaManager } from "../../src/storage/manager";
 import { SyncEngine } from "../../src/sync";
 import { personalTransport } from "../../src/sync/personal/wire";
 import { nodeFiles, nodeSql } from "../storage/node-driver";
+import { oldActivity, queueOldRead } from "./old-read.mjs";
 
 const disposers = [];
 afterEach(async () => {
   for (const dispose of disposers.splice(0).reverse()) await dispose();
 });
+
+// The server these tests talk to has no `notices` for the app: what the app does with one from before the one inbox.
+const idsOf = (inbox) => inbox.items.map(({ id }) => id);
 
 function json(response, status = 200) {
   expect(response.statusCode, response.body).toBe(status);
@@ -135,23 +139,23 @@ it("replays the same dispatch IDs after a lost response and keeps the browser's 
   const test = await setup();
   const first = await test.reopen();
   expect(await first.engine.sync()).toEqual({ phase: "idle" });
-  const before = await first.engine.readReminderInbox();
+  const before = await first.engine.readInbox();
   const inBrowser = json(await test.member.get("/api/reminders")).reminders;
-  const ordered = inboxSections(before, test.at);
-  expect([...ordered.due, ...ordered.upcoming].map(({ value }) => value.id)).toEqual(inBrowser.map(({ id }) => id));
-  expect(before.activity).toHaveLength(1);
+  const due = inboxGroups(before, "open", test.at).flatMap(({ items }) => items);
+  expect([...due, ...upcomingReminders(before, test.at)].map(({ id }) => id)).toEqual(inBrowser.map(({ id }) => id));
+  expect(before.complete).toBe(false);
+  const [mention] = await oldActivity(first.replica);
   test.offline(true);
   for (const id of ["moved", "dismiss"])
-    await queueInboxAction(
+    await dismissReminder(
       first.engine,
-      before.reminders.find((item) => item.id === id),
+      before.items.find((item) => item.id === id),
     );
-  await queueInboxAction(first.engine, before.activity[0]);
+  await queueOldRead(first.engine, mention);
   expect(test.requests).toEqual([]);
   await first.replica.close();
   const restarted = await test.reopen();
-  expect((await restarted.engine.readReminderInbox()).reminders.map(({ id }) => id)).toEqual(["due"]);
-  expect((await restarted.engine.readReminderInbox()).activity[0].value.read).toBe(true);
+  expect(idsOf(await restarted.engine.readInbox())).toEqual(["due"]);
   test.db.prepare("UPDATE reminders SET remind_at = ?, date = ? WHERE id = 'moved'").run(test.at + 240_000, "2030-01-02");
   test.offline(false);
   test.dropNextReceipt();
@@ -166,9 +170,7 @@ it("replays the same dispatch IDs after a lost response and keeps the browser's 
   expect(retry.result.outcomes.map(({ outcome }) => outcome).sort()).toEqual(["applied", "applied", "conflicted"]);
   expect(json(await test.member.get("/api/reminders")).reminders.map(({ id }) => id)).toEqual(["due", "moved"]);
   expect(json(await test.member.get("/api/comments/notifications")).notifications.every(({ read }) => read)).toBe(true);
-  const inbox = await afterKill.engine.readReminderInbox();
-  expect(inbox.reminders.map(({ id }) => id)).toEqual(["due", "moved"]);
-  expect(inbox.activity[0].value.read).toBe(true);
+  expect(idsOf(await afterKill.engine.readInbox())).toEqual(["due", "moved"]);
   const [held] = await afterKill.engine.readNotSent();
   expect(held?.reason).toBe("conflicted");
   await afterKill.engine.resubmitNotSent(held.command.id);
@@ -181,21 +183,20 @@ it("keeps a browser read and holds a dismissal if discovery no longer advertises
   const test = await setup();
   const { engine, replica } = await test.reopen();
   expect(await engine.sync()).toEqual({ phase: "idle" });
-  const before = await engine.readReminderInbox();
-  const activity = before.activity[0];
-  await queueInboxAction(engine, activity);
-  await queueInboxAction(
+  const before = await engine.readInbox();
+  const [activity] = await oldActivity(replica);
+  await queueOldRead(engine, activity);
+  await dismissReminder(
     engine,
-    before.reminders.find(({ id }) => id === "dismiss"),
+    before.items.find(({ id }) => id === "dismiss"),
   );
   const [original] = await replica.read("SELECT id FROM sync_outbox WHERE json_extract(command, '$.type') = 'reminder.dismiss'");
   json(await test.member.post("/api/comments/notifications/read", { ids: [activity.id] }));
   test.disableReminders();
   expect(await engine.sync()).toEqual({ phase: "idle" });
   expect(test.requests.flatMap(({ input }) => input.commands.map(({ type }) => type))).toEqual(["notification.read"]);
-  const inbox = await engine.readReminderInbox();
-  expect(inbox.activity[0].value.read).toBe(true);
-  expect(inbox.reminders.map(({ id }) => id)).toContain("dismiss");
+  expect((await oldActivity(replica))[0].value.read).toBe(true);
+  expect(idsOf(await engine.readInbox())).toContain("dismiss");
   expect(await replica.read("SELECT state, reason FROM sync_outbox WHERE json_extract(command, '$.type') = 'reminder.dismiss'")).toEqual([
     { state: "not_sent", reason: "inbox_unavailable" },
   ]);
@@ -213,7 +214,7 @@ it("keeps the browser's insertion order for same-time reminders after a reload a
   expect(await first.engine.sync()).toEqual({ phase: "idle" });
   const expected = json(await test.member.get("/api/reminders")).reminders.map(({ id }) => id);
   expect(expected).toEqual(["zz-first", "aa-second", "mm-third"]);
-  const order = async (engine) => inboxSections(await engine.readReminderInbox(), test.at).upcoming.map(({ id }) => id);
+  const order = async (engine) => upcomingReminders(await engine.readInbox(), test.at).map(({ id }) => id);
   expect(await order(first.engine)).toEqual(expected);
   await first.replica.close();
   const reopened = await test.reopen();
@@ -227,8 +228,8 @@ it("holds an inbox action without sending it after a catalog grant is revoked", 
   const test = await setup();
   const { engine, replica } = await test.reopen();
   expect(await engine.sync()).toEqual({ phase: "idle" });
-  const inbox = await engine.readReminderInbox();
-  await queueInboxAction(engine, inbox.reminders[0]);
+  const inbox = await engine.readInbox();
+  await dismissReminder(engine, inbox.items[0]);
   json(await test.browser.delete("/api/pages/" + test.pageId + "/shares/" + test.userId));
   expect(await engine.sync()).toEqual({ phase: "idle" });
   expect(test.requests).toEqual([]);
@@ -238,11 +239,11 @@ it("holds an inbox action without sending it after a catalog grant is revoked", 
 
 it("does not prioritize comment-page fetches for inbox-only journal commands", async () => {
   const test = await setup({ pages: true });
-  const { engine } = await test.reopen();
+  const { engine, replica } = await test.reopen();
   expect(await engine.sync()).toEqual({ phase: "idle" });
-  const inbox = await engine.readReminderInbox();
-  await queueInboxAction(engine, inbox.reminders[0]);
-  await queueInboxAction(engine, inbox.activity[0]);
+  const inbox = await engine.readInbox();
+  await dismissReminder(engine, inbox.items[0]);
+  await queueOldRead(engine, (await oldActivity(replica))[0]);
   expect(await engine.sync()).toEqual({ phase: "idle" });
   expect(test.commentHeads).toEqual([]);
 });

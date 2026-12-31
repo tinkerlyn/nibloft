@@ -2552,6 +2552,22 @@ exports[`snapshots device admission and every registered declaration > declared 
       "target": "self",
     },
   },
+  "GET /api/pages/:id/watch": {
+    "credentials": "legacy",
+    "device": {
+      "credentials": "device",
+      "guests": {
+        "method": "GET",
+        "route": "/api/pages/:id/watch",
+      },
+      "kind": "account",
+      "methods": [
+        "GET",
+      ],
+      "minimum": "viewer",
+      "target": "self",
+    },
+  },
   "GET /api/plugins/accounts": {
     "accountAdmin": {},
     "credentials": "legacy",
@@ -4720,7 +4736,6 @@ exports[`snapshots device admission and every registered declaration > device ad
     "GET /api/pages/:id/history/:versionId",
     "GET /api/pages/:id/surface",
     "GET /api/pages/:id/surface/scopes/:scopeId/items",
-    "GET /api/pages/:id/watch",
     "GET /api/pages/:id/watch/people",
     "GET /api/pages/:pageId/comments",
     "GET /api/pages/:pageId/comments/links",
@@ -5078,6 +5093,7 @@ exports[`snapshots device admission and every registered declaration > device ad
     "GET /api/pages/:id/public-link",
     "GET /api/pages/:id/recurrence",
     "GET /api/pages/:id/shares",
+    "GET /api/pages/:id/watch",
     "GET /api/plugins/accounts",
     "GET /api/tokens",
     "GET /api/tokens/activity",

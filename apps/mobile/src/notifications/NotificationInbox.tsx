@@ -7,7 +7,7 @@ import { SettingsText } from "../account/preferences/SettingsUI";
 import { connection } from "../connection/runtime";
 import { accountKey } from "../connection/types";
 import { colors, layout, space } from "../design/tokens";
-import { ReminderInbox } from "../reminders/ReminderInbox";
+import { Inbox } from "../notices/Inbox";
 import { reminderAccountAvailable } from "./reminder-source";
 import { acceptsNotificationLink, queueNotificationTarget, setNotificationNotice, useNotificationNotice } from "./navigation";
 
@@ -37,17 +37,16 @@ export function NotificationInbox() {
         </View>
       )}
       {showInbox && identity && (
-        <ReminderInbox
+        <Inbox
           account={identity}
           heading={false}
           contentStyle={styles.content}
-          open={(pageId) => {
-            const destination = { pageId };
-            if (!acceptsNotificationLink(identity, destination, connection.getSnapshot())) {
+          open={(target) => {
+            if (!acceptsNotificationLink(identity, target, connection.getSnapshot())) {
               setNotificationNotice({ failure: "wrongServer" });
               return;
             }
-            queueNotificationTarget({ account: identity, destination });
+            queueNotificationTarget({ account: identity, destination: { notice: target } });
             go("/");
           }}
         />

@@ -3,9 +3,10 @@ import { dispatchLink } from "../connection/links";
 import { accountKey, type AccountConnection, type AccountIdentity, type ConnectionSnapshot } from "../connection/types";
 import type { Destination } from "./protocol";
 import type { TapFailure } from "./delivery";
+import type { NoticeTarget } from "../notices/model";
 
-/** What opens the app: the page of a notification, or an item by the address with its key (/item/WEB-12). */
-type OpenTarget = { account: AccountIdentity; destination: Pick<Destination, "pageId"> | { item: string } };
+/** What opens the app: the page of a notification, a notice in the inbox, or an item by the address with its key (/item/WEB-12). */
+type OpenTarget = { account: AccountIdentity; destination: Pick<Destination, "pageId"> | { notice: NoticeTarget } | { item: string } };
 let target: OpenTarget | undefined;
 let notice: { failure: TapFailure; account?: AccountIdentity } | undefined;
 const listeners = new Set<() => void>();
@@ -67,6 +68,7 @@ export function openNotificationTarget(
   goToPage: (pageId: string) => void,
   beforeOpen?: NavigationGuard,
   openItem?: (address: string) => void,
+  openNotice?: (target: NoticeTarget) => void,
 ) {
   if (!focused || !next || accountKey(next.account) !== accountKey(account.identity) || account.recoveryPending || account.deletionIntent) return;
   // Claim the tap once. Keeping a draft must not reopen the prompt on the next render.
@@ -74,6 +76,7 @@ export function openNotificationTarget(
   const open = () => {
     closeSheet();
     if ("item" in next.destination) openItem?.(next.destination.item);
+    else if ("notice" in next.destination) openNotice?.(next.destination.notice);
     else goToPage(next.destination.pageId);
   };
   if (beforeOpen) beforeOpen(open);

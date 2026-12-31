@@ -225,9 +225,11 @@ export class PersonalReplica {
     const { state, frames } = await this.replica.readSnapshot(function* (tx) {
       return { state: yield* readPersonalState(tx), frames: yield* readPersonalFrames(tx) };
     });
-    const savedSearches = !!this.transport.support().savedSearches;
+    const support = this.transport.support();
+    // Another choice of kinds has another cursor: everything is read again once.
+    const sameKinds = !!state?.savedSearches === !!support.savedSearches && !!state?.notices === !!support.notices;
     let cursor =
-      state?.session === context.session && state.cursor.generation === context.generation && !!state.savedSearches === savedSearches
+      state?.session === context.session && state.cursor.generation === context.generation && sameKinds
         ? state.cursor
         : undefined;
     for (let attempt = 0; ; attempt++) {
@@ -250,10 +252,11 @@ export class PersonalReplica {
 
   private async applyBatch(context: CommandContext, previous: MobilePersonalFrame[], state: PersonalState | undefined) {
     const { session, generation } = context;
-    const { timerSync: timer, tasks, savedSearches } = this.transport.support();
+    const { timerSync: timer, tasks, savedSearches, notices } = this.transport.support();
     const flags = {
       ...(timer && { includeTimer: true as const }),
       ...(savedSearches && { includeSavedSearches: true as const }),
+      ...(notices && { includeNotices: true as const }),
     };
     let page = state
       ? await this.transport.changes({ cursor: state.cursor, baseline: baseline(previous), ...flags }, session)
@@ -303,7 +306,7 @@ export class PersonalReplica {
     const fetchedAt = tasks ? this.now() : undefined;
     await this.replica.write(function* (tx) {
       yield* assertPersonalContext(tx, context, active);
-      yield* writePersonalBatch(tx, { session, cursor: page.cursor, limited, fetchedAt, tasksTruncated, savedSearches }, state, removed, [...upserts.values()]);
+      yield* writePersonalBatch(tx, { session, cursor: page.cursor, limited, fetchedAt, tasksTruncated, savedSearches, notices }, state, removed, [...upserts.values()]);
       if (timerFrame?.kind === "timer" && timerClock) yield* applyTimerFrame(tx, timerFrame, context, timerClock, claim);
       else if (timer || previousTimer || !state) {
         const current = yield* readTimer(tx);

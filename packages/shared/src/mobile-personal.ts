@@ -1,14 +1,18 @@
 import { z } from "zod";
-import { COMMENT_FORMATS, type CommentFile, type CommentFormat, type CommentInfo, type CommentNotification, type CommentThread } from "./comments.js";
+import { COMMENT_FORMATS, REACTION_SIGNS, type CommentFile, type CommentFormat, type CommentInfo, type CommentNotification, type CommentThread } from "./comments.js";
+import { OPTION_COLORS } from "./databases.js";
 import { mobileCommandFieldRevisionSchema } from "./mobile-catalog.js";
 import { savedSearchInput, type SavedSearch } from "./pages.js";
 import type { Reminder } from "./dates.js";
+import { NOTICE_KINDS, type DeviceNotice } from "./notices.js";
 import type { TaskEntry } from "./tasks.js";
 import { mobileCommandTargetSchema, type MobileCommandTarget } from "./mobile-commands.js";
 import { mobileTimerPreferences, mobileTimerState, type MobileTimerPreferences, type MobileTimerState } from "./mobile-timer.js";
 
 export const MOBILE_PERSONAL_PAGE_MAX = 200;
-export const MOBILE_PERSONAL_FRAME_MAX = 16_301;
+/** Of a person's notices, the latest that a device keeps: those that are open or put off, and those that are done. */
+export const DEVICE_NOTICES = { live: 300, done: 50 } as const;
+export const MOBILE_PERSONAL_FRAME_MAX = 16_301 + DEVICE_NOTICES.live + DEVICE_NOTICES.done;
 export const MOBILE_PERSONAL_BASELINE_MAX = Math.ceil((MOBILE_PERSONAL_FRAME_MAX * 32 * 4) / 3);
 
 export const mobilePersonalCursor = z.strictObject({
@@ -20,13 +24,16 @@ export const mobilePersonalCursor = z.strictObject({
 const limit = z.int().min(1).max(MOBILE_PERSONAL_PAGE_MAX).default(100);
 const includeTimer = z.literal(true).optional();
 const includeSavedSearches = z.literal(true).optional();
+/** Sends every kind of notice as `notice`, and no `notification`. */
+const includeNotices = z.literal(true).optional();
 const reminderBadge = z.literal(true).optional();
-export const mobilePersonalSnapshot = z.strictObject({ cursor: mobilePersonalCursor.optional(), limit, includeTimer, includeSavedSearches, reminderBadge });
+export const mobilePersonalSnapshot = z.strictObject({ cursor: mobilePersonalCursor.optional(), limit, includeTimer, includeSavedSearches, includeNotices, reminderBadge });
 export const mobilePersonalChanges = z.strictObject({
   cursor: mobilePersonalCursor,
   limit,
   includeTimer,
   includeSavedSearches,
+  includeNotices,
   reminderBadge,
   baseline: z
     .string()
@@ -101,7 +108,9 @@ export type MobileSavedSearch = SavedSearch & { order: number; revision: string 
 export type MobilePersonalItem =
   | { kind: "savedSearch"; id: string; pageId: null; value: MobileSavedSearch }
   | (Item<"task", TaskEntry> & Editable & { assignees?: MobileTaskAssignees; order?: { updatedAt: number; position: number } })
-  | (Item<"reminder", Reminder> & Editable & { tieOrder?: number })
+  /** `laterUntil`, `databaseId`, `source` (as in `DeviceNoticePage`): with `includeNotices`, of a reminder that has them. */
+  | (Item<"reminder", Reminder> & Editable & { tieOrder?: number; laterUntil?: string; databaseId?: string; source?: string })
+  | Item<"notice", DeviceNotice>
   | (Item<"thread", Thread> & Editable)
   | (Item<"comment", DeviceComment & { threadId: string }> & Editable)
   | Item<"event", Event>
@@ -175,7 +184,40 @@ const frame = { id: z.string().min(1), pageId, fingerprint: z.string().regex(/^[
 const target = mobileCommandTargetSchema.nullable();
 const pageLabel = { pageId, pageTitle: z.string(), pageIcon: z.string().nullable() };
 
+const option = z.object({ name: z.string().nullable(), color: z.enum(OPTION_COLORS) }).nullable();
+const dateValue = z.object({ start: z.string(), end: z.string().nullish() }).nullable();
+const changedPeople = z.object({ names: z.array(z.string()), others: z.int().nonnegative() });
+const notice = z.object({
+  id: pageId,
+  kind: z.enum(NOTICE_KINDS),
+  actorName: z.string().nullable(),
+  automatic: z.boolean(),
+  status: z.object({ before: option, after: option }).optional(),
+  due: z.object({ before: dateValue, after: dateValue }).optional(),
+  assignees: z.object({ added: changedPeople, removed: changedPeople }).optional(),
+  comment: z.object({ threadId: pageId, excerpt: z.string(), count: z.int().positive() }).optional(),
+  reactions: z.object({ people: z.int().positive(), signs: z.array(z.object({ sign: z.enum(REACTION_SIGNS), names: z.array(z.string()) })) }).optional(),
+  added: z.literal(true).optional(),
+  views: z.array(z.object({ id: pageId, name: z.string() })).optional(),
+  items: z.int().positive().optional(),
+  excerpt: z.string().optional(),
+  date: z.string().optional(),
+  came: z.string(),
+  read: z.boolean(),
+  laterUntil: z.string().nullable(),
+  doneAt: z.string().nullable(),
+  page: z.object({
+    title: z.string(),
+    icon: z.string().nullable(),
+    kind: z.enum(["page", "row", "database"]),
+    key: z.string().nullable(),
+    databaseId: pageId.nullable(),
+    source: pageId.nullable(),
+  }),
+});
+
 const personalFrame = z.discriminatedUnion("kind", [
+  z.object({ ...frame, kind: z.literal("notice"), value: notice }),
   z.object({
     ...frame,
     kind: z.literal("savedSearch"),
@@ -227,6 +269,9 @@ const personalFrame = z.discriminatedUnion("kind", [
     kind: z.literal("reminder"),
     target,
     tieOrder: z.number().int().nonnegative().optional(),
+    laterUntil: z.string().optional(),
+    databaseId: pageId.optional(),
+    source: pageId.optional(),
     value: z.object({ ...pageLabel, id: pageId, date: z.string(), remindAt: z.string(), text: z.string(), due: z.boolean() }),
   }),
   z.object({

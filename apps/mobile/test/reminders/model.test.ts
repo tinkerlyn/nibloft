@@ -1,144 +1,52 @@
-import { removeTestTempDir } from "../../../../scripts/test-temp.mjs";
-import { createHash, randomBytes } from "node:crypto";
-import { mkdtemp } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { afterEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import { alertId, presentPending, scheduleReminders, matchesPushHandle, type AlertCenter, type DeliveryAccount } from "../../src/notifications/delivery";
 import { readRemoteAlert } from "../../src/notifications/delivery";
-import { inboxSections, localReminders, reminderBadge, reminderTimes, visitedUnread, type ActivityFrame, type ReminderFrame } from "../../src/reminders/model";
-import { emptyInbox, queueInboxAction } from "../../src/reminders/replica";
+import { emptyInbox, inboxBadge, itemOf, upcomingReminders, type ReminderFrame } from "../../src/notices/model";
+import { formatInboxInstant, formatReminderDate, localReminders } from "../../src/reminders/model";
+import { dismissReminder } from "../../src/reminders/replica";
 import { intlLocale, tIn } from "../../src/reuse/i18n";
 import { describeNotSent } from "../../src/sidebar/notSent";
 import { indexCatalog } from "../../src/sidebar/model";
 import type { DeliveredNotification } from "../../modules/notifications";
-import { ReplicaManager } from "../../src/storage/manager";
-import { SyncEngine, type SyncTransport } from "../../src/sync";
-import { base64url, markReset } from "../../src/sync/catalog";
+import { markReset } from "../../src/sync/catalog";
 import { clearPersonalReceipts, removePersonalPage, writePersonalBatch } from "../../src/sync/personal/store";
-import { catalog, generation, identity, now, page, space } from "../downloads/fixtures";
-import { nodeFiles, nodeSql } from "../storage/node-driver";
+import type { SyncEngine } from "../../src/sync";
+import { catalog, generation, now, page } from "../downloads/fixtures";
+import { fixture, notice, reminder, state } from "../notices/fixtures";
 import pushFixtures from "../../../../packages/mobile-push-contract/test/fixtures/messages.json";
 
 vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
 
-const fp = (n: number) => base64url(new Uint8Array(32).fill(n));
-const revision = (version: number) => version + ".0." + "a".repeat(64) + "." + "b".repeat(64);
-const reminder = (id: string, pageId: string, at: number, version = 1): ReminderFrame => ({
-  kind: "reminder",
-  id,
-  pageId,
-  fingerprint: fp(version),
-  value: { id, pageId, pageTitle: pageId, pageIcon: null, text: id, date: "2027-03-14T09:00", remindAt: new Date(at).toISOString(), due: false },
-  target: { id, revision: "target", fields: { dismissed: { value: false, revision: revision(version) } } },
-});
-const activity = (id: string, pageId: string, at: number, read = false): ActivityFrame => ({
-  kind: "notification",
-  id,
-  pageId,
-  fingerprint: fp(read ? 3 : 2),
-  value: {
-    id,
-    pageId,
-    pageTitle: pageId,
-    pageIcon: null,
-    actorName: "Ada",
-    kind: "mention",
-    threadId: "thread",
-    excerpt: "Review this",
-    createdAt: new Date(at).toISOString(),
-    read,
-  },
-  target: { id, revision: "target", fields: { read: { value: read, revision: revision(read ? 2 : 1) } } },
-});
-it("counts due reminders and all unread activity and identifies the next offline badge change", () => {
-  const inbox = {
-    limited: false,
-    reminders: [reminder("later", "download", now + 120000), reminder("due", "download", now), reminder("next", "download", now + 60000)],
-    activity: [...Array.from({ length: 100 }, (_, i) => activity(String(i), "download", now)), activity("read", "download", now, true)],
-  };
-  expect(reminderBadge(inbox, now)).toEqual({ count: 101, next: now + 60000 });
-  expect(reminderBadge(inbox, now + 120000)).toEqual({ count: 103, next: undefined });
-  expect(reminderBadge({ ...inbox, activity: [] }, now - 1)).toEqual({ count: 0, next: now });
+const dismiss = (engine: SyncEngine, frame: ReminderFrame, active?: () => boolean) => dismissReminder(engine, { reminder: frame }, active);
+const shown = async (engine: SyncEngine) => (await engine.readInbox()).items.map(({ reminder }) => reminder);
+
+it("counts due reminders and every unread notice, and says when that changes by itself", () => {
+  const items = [
+    ...[reminder("later", "download", now + 120000), reminder("due", "download", now), reminder("next", "download", now + 60000)],
+    ...Array.from({ length: 100 }, (_, i) => notice(String(i), "download", now)),
+    notice("read", "download", now, { read: true }),
+    notice("done", "download", now, { read: true, doneAt: new Date(now).toISOString() }),
+    notice("back", "download", now - 5000, { read: true, laterUntil: new Date(now - 1000).toISOString() }),
+    notice("put off", "download", now - 5000, { read: true, laterUntil: new Date(now + 90000).toISOString() }),
+  ].map(itemOf);
+  const inbox = { ...emptyInbox, items };
+  expect(inboxBadge(inbox, now)).toEqual({ count: 102, next: now + 60000 });
+  expect(inboxBadge(inbox, now + 60000)).toEqual({ count: 103, next: now + 90000 });
+  expect(inboxBadge(inbox, now + 120000)).toEqual({ count: 105, next: undefined });
+  expect(inboxBadge({ ...inbox, items: items.slice(0, 3) }, now - 1)).toEqual({ count: 0, next: now });
 });
 
-const state = (position: string, session = "session") => ({
-  session,
-  cursor: { stream: "personal" as const, generation, position },
-  limited: [],
-});
-const cleanup: (() => Promise<unknown>)[] = [];
-afterEach(async () => {
-  vi.unstubAllEnvs();
-  for (const stop of cleanup.splice(0).reverse()) await stop();
-});
-
-async function fixture() {
-  const root = await mkdtemp(join(tmpdir(), "nibloft-reminders-"));
-  cleanup.push(() => removeTestTempDir(root));
-  const files = nodeFiles(root);
-  const transport: SyncTransport = {
-    session: async () => "session",
-    snapshot: vi.fn(),
-    changes: vi.fn(),
-    commands: vi.fn(),
-    revisions: vi.fn(),
-  };
-  async function open(account = identity) {
-    const replica = await new ReplicaManager(nodeSql, files).open(account);
-    cleanup.push(() => replica.close());
-    return {
-      replica,
-      engine: SyncEngine.open(replica, { transport, digest: async (bytes) => createHash("sha256").update(bytes).digest(), now: () => now, randomBytes }),
-    };
-  }
-  const { replica, engine } = await open();
-  await catalog(replica, [space(), { ...page("download"), role: "viewer" }, page("catalog-only")]);
-  return { replica, engine, open };
-}
-
-it("groups due and upcoming in browser order, puts recent comment activity first and derives due without the server", async () => {
-  const { engine, replica } = await fixture();
-  await replica.write((tx) =>
-    writePersonalBatch(
-      tx,
-      state("one"),
-      undefined,
-      [],
-      [
-        reminder("a", "download", now + 60_000),
-        reminder("z", "download", now - 60_000),
-        reminder("c", "download", now),
-        activity("first", "download", now - 200),
-        activity("last", "download", now - 100, true),
-      ],
-    ),
-  );
-  const result = inboxSections(await engine.readReminderInbox(), now);
-  expect(result.due.map(({ id }) => id)).toEqual(["z", "c"]);
-  expect(result.upcoming.map(({ id }) => id)).toEqual(["a"]);
-  expect(result.activity.map(({ id, value }) => [id, value.read])).toEqual([
-    ["last", true],
-    ["first", false],
-  ]);
-});
-
-it("persists one dismiss and one read through reopening SQLite while offline, including repeated taps", async () => {
+it("keeps one dismissal through reopening SQLite while offline, including repeated taps", async () => {
   const { engine, replica, open } = await fixture();
-  const due = reminder("due", "download", now + 5000);
-  const unread = activity("unread", "download", now - 5000);
-  await replica.write((tx) => writePersonalBatch(tx, state("one"), undefined, [], [due, unread]));
-  await Promise.all([queueInboxAction(engine, due), queueInboxAction(engine, due), queueInboxAction(engine, unread), queueInboxAction(engine, unread)]);
+  const next = reminder("next", "download", now + 5000);
+  await replica.write((tx) => writePersonalBatch(tx, state("one"), undefined, [], [next]));
+  await Promise.all([dismiss(engine, next), dismiss(engine, next)]);
   const commands = await replica.read("SELECT id, command FROM sync_outbox");
-  expect(commands).toHaveLength(2);
+  expect(commands).toHaveLength(1);
   await replica.close();
   const reopened = await open();
-  const result = await reopened.engine.readReminderInbox();
-  expect(result.reminders).toEqual([]);
-  expect(result.activity.map(({ value }) => value.read)).toEqual([true]);
+  expect(await shown(reopened.engine)).toEqual([]);
   expect(await reopened.replica.read("SELECT id, command FROM sync_outbox")).toEqual(commands);
-  const other = await open({ ...identity, accountId: "other" });
-  expect((await other.engine.readReminderInbox()).activity).toEqual([]);
 });
 
 it("reopens a rescheduled date and rejects a tap carrying the old date revision", async () => {
@@ -146,21 +54,11 @@ it("reopens a rescheduled date and rejects a tap carrying the old date revision"
   const due = reminder("due", "download", now + 5000);
   const changed = reminder(due.id, due.pageId, now + 60_000, 2);
   await replica.write((tx) => writePersonalBatch(tx, state("one"), undefined, [], [due]));
-  await queueInboxAction(engine, due);
+  await dismiss(engine, due);
   await replica.write((tx) => writePersonalBatch(tx, state("two"), state("one"), [due], [changed]));
-  expect((await engine.readReminderInbox()).reminders).toEqual([changed]);
-  await expect(queueInboxAction(engine, due)).rejects.toThrow("The inbox item changed.");
+  expect(await shown(engine)).toEqual([changed]);
+  await expect(dismiss(engine, due)).rejects.toThrow("The inbox item changed.");
   expect(await replica.read("SELECT id FROM sync_outbox")).toHaveLength(1);
-});
-
-it("treats a comment already marked read in the browser as a successful no-op", async () => {
-  const { engine, replica } = await fixture();
-  const old = activity("mention", "download", now);
-  const read = activity(old.id, old.pageId, now, true);
-  await replica.write((tx) => writePersonalBatch(tx, state("one"), undefined, [], [read]));
-  await expect(queueInboxAction(engine, old)).resolves.toBeUndefined();
-  expect((await engine.readReminderInbox()).activity).toEqual([read]);
-  expect(await replica.read("SELECT id FROM sync_outbox")).toEqual([]);
 });
 
 it("filters frames and alerts after losing page access, a session mismatch, recovery or a catalog reset", async () => {
@@ -168,29 +66,25 @@ it("filters frames and alerts after losing page access, a session mismatch, reco
   const due = reminder("allowed", "download", now + 5000);
   const ghost = reminder("stale", "revoked", now + 100);
   await replica.write((tx) => writePersonalBatch(tx, state("one", "old"), undefined, [], [due, ghost]));
-  expect((await engine.readReminderInbox()).reminders).toEqual([]);
+  expect(await shown(engine)).toEqual([]);
   await replica.write((tx) => writePersonalBatch(tx, state("two"), undefined, [], [due, ghost]));
-  expect((await engine.readReminderInbox()).reminders).toEqual([due]);
+  expect(await shown(engine)).toEqual([due]);
   await replica.write((tx) => markReset(tx, "access_changed"));
-  expect((await engine.readReminderInbox()).reminders).toEqual([]);
+  expect(await shown(engine)).toEqual([]);
   await catalog(replica, [page("download")]);
   engine.freeze();
-  expect((await engine.readReminderInbox()).reminders).toEqual([]);
+  expect(await shown(engine)).toEqual([]);
   expect(await engine.readDownloadedReminders()).toEqual([]);
 });
 
 it("uses the device language and displays both the same wall time and the changed offset across daylight saving", () => {
   vi.stubEnv("TZ", "America/New_York");
-  const source = reminder("due", "download", Date.parse("2027-03-14T07:30:00Z")).value;
-  const before = reminderTimes({ ...source, date: "2027-03-13T09:00", remindAt: "2027-03-14T06:30:00Z" }, "en", "mdy");
-  const after = reminderTimes(source, "en", "mdy");
-  const french = reminderTimes(source, "fr", "dmy");
-  expect(before.date).toContain("9:00");
-  expect(after.date).toContain("9:00");
-  expect(before.due).toContain("1:30");
-  expect(after.due).toContain("3:30");
-  expect(french.date).toContain("mars");
-  expect(french.due).toContain("03:30");
+  expect(formatReminderDate("2027-03-13T09:00", "en", "mdy")).toContain("9:00");
+  expect(formatReminderDate("2027-03-14T09:00", "en", "mdy")).toContain("9:00");
+  expect(formatInboxInstant("2027-03-14T06:30:00Z", "en", "mdy")).toContain("1:30");
+  expect(formatInboxInstant("2027-03-14T07:30:00Z", "en", "mdy")).toContain("3:30");
+  expect(formatReminderDate("2027-03-14T09:00", "fr", "dmy")).toContain("mars");
+  expect(formatInboxInstant("2027-03-14T07:30:00Z", "fr", "dmy")).toContain("03:30");
 });
 
 function device() {
@@ -238,7 +132,7 @@ it("schedules only ready downloads, cancels after dismissal and after losing acc
   const newId = alertId("two", "reminder_due:due");
   expect([...pending.keys()]).toEqual([newId]);
   shown.set(newId, { id: newId, reminderDue: time + 5 });
-  await queueInboxAction(engine, due);
+  await dismiss(engine, due);
   await reconcile("two");
   expect([...pending.keys()]).toEqual([]);
   expect([...shown.keys()]).toEqual([]);
@@ -309,39 +203,25 @@ it("removes a local alert that finishes scheduling after the account changes", a
   expect(pending.size).toBe(0);
 });
 
-it("keeps the browser highlight only for the current visit and caps comment activity", () => {
-  const values = Array.from({ length: 22 }, (_, i) => activity("n" + i, "download", now + i, i !== 0));
-  const read = activity(values[0]!.id, "download", now, true);
-  expect(visitedUnread([read], visitedUnread(values))).toEqual(new Set([read.id]));
-  expect(visitedUnread([read])).toEqual(new Set());
-  expect(inboxSections({ ...emptyInbox, activity: values }, now).activity.map(({ id }) => id)).toEqual(Array.from({ length: 20 }, (_, i) => "n" + (21 - i)));
-});
-
 it("rounds fractional due times up to avoid an early alert", () => {
   const item = reminder("fractional", "download", now + 501);
-  expect(localReminders({ ...emptyInbox, reminders: [item] }, () => true)[0]?.dueAt).toBe(now / 1000 + 1);
+  expect(localReminders({ ...emptyInbox, items: [itemOf(item)] }, () => true)[0]?.dueAt).toBe(now / 1000 + 1);
 });
 
-it("sorts with the Hermes array API and preserves the replica snapshot order", () => {
-  const reminders = [reminder("later", "download", now + 60_000), reminder("earlier", "download", now + 100)];
-  const comments = [activity("older", "download", now - 60_000), activity("newer", "download", now)];
-  Object.defineProperty(reminders, "toSorted", { value: undefined });
-  Object.defineProperty(comments, "toSorted", { value: undefined });
-  const result = inboxSections({ ...emptyInbox, reminders, activity: comments }, now);
-  expect(result.upcoming.map(({ id }) => id)).toEqual(["earlier", "later"]);
-  expect(result.activity.map(({ id }) => id)).toEqual(["newer", "older"]);
-  expect(reminders.map(({ id }) => id)).toEqual(["later", "earlier"]);
-  expect(comments.map(({ id }) => id)).toEqual(["older", "newer"]);
+it("lists those still to come, soonest first, and as the server has them where they come at the same time", () => {
+  const same = (id: string, tieOrder: number) => ({ ...reminder(id, "download", now + 100), tieOrder });
+  const items = [reminder("later", "download", now + 60_000), same("b", 0), same("a", 1), reminder("due", "download", now)].map(itemOf);
+  expect(upcomingReminders({ ...emptyInbox, items }, now).map(({ id }) => id)).toEqual(["b", "a", "later"]);
 });
 
 it("formats the due time with the account's day-first order and language", () => {
   vi.stubEnv("TZ", "Europe/London");
-  const value = reminder("due", "download", Date.parse("2027-03-14T09:00:00Z")).value;
-  const expected = new Date(value.remindAt).toLocaleString(intlLocale("en", "dmy"), { dateStyle: "medium", timeStyle: "short" });
-  expect(reminderTimes(value, "en", "dmy").due).toBe(expected);
-  expect(reminderTimes(value, "en", "dmy").date).toContain("14 Mar 2027");
-  expect(reminderTimes(value, "en", "mdy").due).not.toBe(expected);
-  expect(reminderTimes(value, "fr", "dmy").due).toContain("mars");
+  const at = "2027-03-14T09:00:00.000Z";
+  const expected = new Date(at).toLocaleString(intlLocale("en", "dmy"), { dateStyle: "medium", timeStyle: "short" });
+  expect(formatInboxInstant(at, "en", "dmy")).toBe(expected);
+  expect(formatReminderDate("2027-03-14T09:00", "en", "dmy")).toContain("14 Mar 2027");
+  expect(formatInboxInstant(at, "en", "mdy")).not.toBe(expected);
+  expect(formatInboxInstant(at, "fr", "dmy")).toContain("mars");
 });
 
 it.each([
@@ -354,10 +234,10 @@ it.each([
   const { engine, replica } = await fixture();
   const due = reminder("due", "download", now + 5000);
   await replica.write((tx) => writePersonalBatch(tx, state("one"), undefined, [], [due]));
-  await queueInboxAction(engine, due);
-  expect((await engine.readReminderInbox()).reminders).toEqual([]);
+  await dismiss(engine, due);
+  expect(await shown(engine)).toEqual([]);
   await replica.write((tx) => tx.run({ table: "sync_outbox" }, "UPDATE sync_outbox SET " + assignment, [value]));
-  expect((await engine.readReminderInbox()).reminders).toEqual([due]);
+  expect(await shown(engine)).toEqual([due]);
 });
 
 it("fences both projections during recovery", async () => {
@@ -373,7 +253,7 @@ it("fences both projections during recovery", async () => {
   });
   expect(await engine.readDownloadedReminders()).toHaveLength(1);
   await replica.write((tx) => tx.run({ table: "sync_recovery" }, "INSERT INTO sync_recovery(singleton, reason, phase) VALUES (1, 'signed_out', 'purge')"));
-  expect((await engine.readReminderInbox()).reminders).toEqual([]);
+  expect(await shown(engine)).toEqual([]);
   expect(await engine.readDownloadedReminders()).toEqual([]);
 });
 
@@ -383,11 +263,11 @@ it("fences a personal cursor from another incarnation and reports projection lim
   await replica.write((tx) =>
     writePersonalBatch(tx, { ...state("one"), cursor: { ...state("one").cursor, generation: "f".repeat(32) } }, undefined, [], [due]),
   );
-  expect((await engine.readReminderInbox()).reminders).toEqual([]);
+  expect(await shown(engine)).toEqual([]);
   await replica.write((tx) =>
     writePersonalBatch(tx, { ...state("two"), limited: [{ category: "reminders", reason: "projection_limit" }] }, undefined, [], [due]),
   );
-  expect((await engine.readReminderInbox()).limited).toBe(true);
+  expect((await engine.readInbox()).limited).toBe(true);
 });
 
 it("filters a projected dismissed reminder even without a journal row", async () => {
@@ -395,14 +275,14 @@ it("filters a projected dismissed reminder even without a journal row", async ()
   const due = reminder("due", "download", now + 5000);
   due.target!.fields.dismissed!.value = true;
   await replica.write((tx) => writePersonalBatch(tx, state("one"), undefined, [], [due]));
-  expect((await engine.readReminderInbox()).reminders).toEqual([]);
+  expect(await shown(engine)).toEqual([]);
 });
 
 it("rejects a target for another reminder without entering the journal", async () => {
   const { engine, replica } = await fixture();
   const due = reminder("due", "download", now + 5000);
   await replica.write((tx) => writePersonalBatch(tx, state("one"), undefined, [], [due]));
-  await expect(queueInboxAction(engine, { ...due, target: { ...due.target!, id: "another" } })).resolves.toBeUndefined();
+  await expect(dismiss(engine, { ...due, target: { ...due.target!, id: "another" } })).resolves.toBeUndefined();
   expect(await replica.read("SELECT id FROM sync_outbox")).toEqual([]);
 });
 
@@ -410,9 +290,9 @@ it("rolls back the journal if the row moved pages or the account became inactive
   const { engine, replica } = await fixture();
   const due = reminder("due", "download", now + 5000);
   await replica.write((tx) => writePersonalBatch(tx, state("one"), undefined, [], [due]));
-  await expect(queueInboxAction(engine, { ...due, pageId: "catalog-only" })).rejects.toThrow("The inbox item changed");
+  await expect(dismiss(engine, { ...due, pageId: "catalog-only" })).rejects.toThrow("The inbox item changed");
   const active = vi.fn().mockReturnValueOnce(true).mockReturnValueOnce(true).mockReturnValue(false);
-  await expect(queueInboxAction(engine, due, active)).rejects.toThrow("The inbox item changed");
+  await expect(dismiss(engine, due, active)).rejects.toThrow("The inbox item changed");
   expect(await replica.read("SELECT id FROM sync_outbox")).toEqual([]);
 });
 
@@ -447,7 +327,7 @@ it("only retires comments after a comment refresh and drops inbox receipts on pa
   const { engine, replica } = await fixture();
   const due = reminder("due", "download", now + 5000);
   await replica.write((tx) => writePersonalBatch(tx, state("one"), undefined, [], [due]));
-  await queueInboxAction(engine, due);
+  await dismiss(engine, due);
   await replica.write(function* (tx) {
     yield* tx.run({ table: "sync_outbox" }, "UPDATE sync_outbox SET state = 'applied'");
     yield* tx.run(
@@ -465,7 +345,7 @@ it("describes retryable reminder refusals and blocks generic resubmission of oth
   const { engine, replica } = await fixture();
   const due = reminder("due", "download", now + 5000);
   await replica.write((tx) => writePersonalBatch(tx, state("one"), undefined, [], [due]));
-  const id = (await queueInboxAction(engine, due))!;
+  const id = (await dismiss(engine, due))!;
   await replica.write((tx) => tx.run({ table: "sync_outbox" }, "UPDATE sync_outbox SET state = 'not_sent', reason = 'expired'"));
   await expect(engine.resubmitNotSent(id)).rejects.toThrow("Refresh the action definition");
   const [held] = await engine.readNotSent();

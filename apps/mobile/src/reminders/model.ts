@@ -1,62 +1,27 @@
 import { dateFromString } from "../reuse/database";
 import { dateTimeFormat, intlLocale } from "../reuse/i18n";
-import type { MobilePersonalCommand, MobilePersonalFrame } from "../reuse/personal";
-import type { CommandContext } from "../sync/types";
+import type { MobilePersonalCommand } from "../reuse/personal";
+import type { Inbox } from "../notices/model";
 
-export type InboxFrame = Extract<MobilePersonalFrame, { kind: "reminder" | "notification" }>;
-export type ReminderFrame = Extract<InboxFrame, { kind: "reminder" }>;
-export type ActivityFrame = Extract<InboxFrame, { kind: "notification" }>;
+/** `notification.read` was how apps before the one inbox marked a mention as read. One may still be waiting. */
 export type InboxCommand = Extract<MobilePersonalCommand, { type: "reminder.dismiss" | "notification.read" }>;
 
 export function isInboxCommand(command: { type: string }): command is InboxCommand {
   return command.type === "reminder.dismiss" || command.type === "notification.read";
 }
 
-export type Inbox = {
-  reminders: ReminderFrame[];
-  activity: ActivityFrame[];
-  limited: boolean;
-  context?: CommandContext;
-};
-
-/** Count all unread activity, including items beyond the inbox preview. */
-export function reminderBadge(inbox: Inbox, now: number) {
-  let count = inbox.activity.filter(({ value }) => !value.read).length;
-  let next: number | undefined;
-  for (const { value } of inbox.reminders) {
-    const due = Date.parse(value.remindAt);
-    if (due <= now) count++;
-    else if (due > now && (next === undefined || due < next)) next = due;
-  }
-  return { count, next };
-}
-
-export function inboxSections(inbox: Inbox, now: number) {
-  const reminders = [...inbox.reminders].sort((a, b) => Date.parse(a.value.remindAt) - Date.parse(b.value.remindAt) || (a.tieOrder ?? 0) - (b.tieOrder ?? 0));
-  return {
-    activity: [...inbox.activity].sort((a, b) => b.value.createdAt.localeCompare(a.value.createdAt)).slice(0, 20),
-    due: reminders.filter(({ value }) => Date.parse(value.remindAt) <= now),
-    upcoming: reminders.filter(({ value }) => Date.parse(value.remindAt) > now),
-  };
-}
-
-export function localReminders(inbox: Inbox, isDownloaded: (pageId: string) => boolean) {
-  return inbox.reminders
-    .filter(({ pageId }) => isDownloaded(pageId))
-    .map(({ id, pageId, value }) => ({ reminderId: id, pageId, dueAt: Math.ceil(Date.parse(value.remindAt) / 1000) }));
-}
-
-export function visitedUnread(activity: readonly ActivityFrame[], previous?: ReadonlySet<string>) {
-  return new Set([...(previous ?? []), ...activity.filter(({ value }) => !value.read).map(({ id }) => id)]);
+/** What this iPad reminds of by itself, on pages that it holds. */
+export function localReminders({ items }: Inbox, isDownloaded: (pageId: string) => boolean) {
+  return items
+    .filter(({ reminder, pageId, notice }) => reminder && notice.doneAt === null && isDownloaded(pageId))
+    .map(({ id, pageId, notice }) => ({ reminderId: id, pageId, dueAt: Math.ceil(Date.parse(notice.came) / 1000) }));
 }
 
 type DatePreferences = Parameters<typeof intlLocale>;
 
-export function reminderTimes({ date, remindAt }: ReminderFrame["value"], ...preferences: DatePreferences) {
-  return {
-    date: dateTimeFormat({ dateStyle: "medium", ...(date.includes("T") && { timeStyle: "short" }) }, intlLocale(...preferences)).format(dateFromString(date)),
-    due: formatInboxInstant(remindAt, ...preferences),
-  };
+/** The date a reminder is about. */
+export function formatReminderDate(date: string, ...preferences: DatePreferences) {
+  return dateTimeFormat({ dateStyle: "medium", ...(date.includes("T") && { timeStyle: "short" }) }, intlLocale(...preferences)).format(dateFromString(date));
 }
 
 export function formatInboxInstant(value: string, ...preferences: DatePreferences) {

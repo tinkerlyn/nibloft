@@ -120,6 +120,9 @@ component that receives the current target. The shell saves the last tab per pag
 group with `registerToolbar({ id, placement, items })`. Each item declares its ID, title, SF Symbol, and action.
 Both registrations return a cleanup function for the feature to call on unmount.
 
+The bell (`src/notices/watching/WatchBell.tsx`) is such a group on every page and item, but not on databases or Home: filled
+when one watches the page. It opens a sheet that watches or stops, and says why one watches it and who else does.
+
 ## 4. Sidebar
 
 The iPad sidebar honours the account's hidden items (`user.sidebarHidden`, My account › Appearance › Sidebar) and the guest variant.
@@ -168,8 +171,8 @@ as a button; a tap shows an alert with the item's name and "Available in the bro
 yet, because the stored item carries no address. An item
 hidden in the browser stays hidden. These items are not in the iPad's shortcut editor and keep the server's order.
 
-The Reminders badge counts due reminders and unread activity from the local inbox. It displays up to 99+
-and exposes the full count to VoiceOver. A running Timer shows a dot. Tap the tile for the sheet or hold
+The Notifications badge counts what is open and unread in the local inbox, due reminders included, as on the web. What was
+put off counts again from its time on, also without a connection. It displays up to 99+ and exposes the full count to VoiceOver. A running Timer shows a dot. Tap the tile for the sheet or hold
 for available controls. The optional brand header starts at the window-control-aware safe area. It opens Home
 and keeps its plain appearance at rest, on touch-down and under the pointer. Shortcuts
 start below it and scroll independently of the page tree.

@@ -380,6 +380,9 @@ final class ShellView: ExpoView, UISplitViewControllerDelegate, UIDropInteractio
       let item = UIBarButtonItem(title: entry.title, image: UIImage(systemName: entry.symbol),
                                  primaryAction: UIAction { [weak self] _ in self?.route(entry.id) })
       item.isEnabled = entry.disabled != true
+      // Like the buttons beside it.
+      item.accessibilityLabel = entry.title
+      item.tintColor = .secondaryLabel
       return item
     }, representativeItem: nil)
   }

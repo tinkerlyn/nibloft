@@ -3,12 +3,14 @@ import {
   MOBILE_PERSONAL_CATEGORIES,
   MOBILE_PERSONAL_FRAME_MAX,
   t,
+  type Locale,
   type MobilePersonalOperation,
   type MobilePersonalPage,
   type PageRole,
 } from "@nibloft/shared";
 import type { Db, DbLike } from "../../db/index.js";
 import { HttpError } from "../../http.js";
+import { deviceNotices, deviceReminders } from "../../inbox.js";
 import { readablePageLabels } from "../../item-links.js";
 import { pageRolesForReaders } from "../../permissions.js";
 import type { MobileTimerHandlers } from "../../plugins.js";
@@ -18,7 +20,7 @@ import { catalogClockQuery, observeMobileWatermark, type CatalogClock } from "..
 import { deviceSavedSearches } from "../library/saved-searches.js";
 import type { MobilePrincipal } from "../sessions/store.js";
 import { personalSequence } from "./generation.js";
-import { PERSONAL_PAGE_BYTES, projectPersonal } from "./projection.js";
+import { PERSONAL_PAGE_BYTES, projectPersonal, type PersonalNotices } from "./projection.js";
 import { personalReminderBadge } from "./sidebar.js";
 import { taskMentionDirectory } from "./task-assignees.js";
 import { timerClocks } from "./timer.js";
@@ -34,6 +36,7 @@ type Batch = {
   id: string;
   checkedThrough: string;
   savedSearchStamp?: string;
+  noticeStamp?: string;
   timerAvailable: boolean | undefined;
   taskDirectory: string;
   pages: Map<string, PageRole | null>;
@@ -59,6 +62,8 @@ const TASKS_TRUNCATED = HAS_PAGE_REFERENCES << 1;
 const invalid = () => new HttpError(400, "invalid_input", t("error.invalidInput"));
 const digest = (fingerprints: string[]) => createHash("sha256").update(fingerprints.sort().join("")).digest("base64url").slice(0, 22);
 const searchStamp = (searches: ReturnType<typeof deviceSavedSearches>) => createHash("sha256").update(JSON.stringify(searches)).digest("base64url");
+const noticeStampOf = ({ notices, limited, reminders }: PersonalNotices) =>
+  createHash("sha256").update(JSON.stringify([notices, limited, [...reminders]])).digest("base64url");
 const limitations = (mask: number): MobilePersonalPage["limited"] =>
   MOBILE_PERSONAL_CATEGORIES.flatMap((category, i) => (mask & (1 << i) ? [{ category, reason: "projection_limit" }] : []));
 
@@ -78,6 +83,9 @@ export function createPersonalStream(db: Db, secret: string, timerService: (tx: 
     directoryVersion = version;
     directoryStamps.set(key, stamp);
   };
+  const databaseClock = db.$client.prepare<[], string>("SELECT CAST(seq AS TEXT) FROM mobile_database_clock WHERE id = 1").pluck();
+  // What an account's notices say follows from these clocks, so they are read again only when one of them has moved.
+  const noticeStamps = new Map<string, { version: string; stamp: string }>();
   const grants = db.$client
     .prepare<[string, string, string, string], string>(
       `
@@ -168,8 +176,17 @@ export function createPersonalStream(db: Db, secret: string, timerService: (tx: 
       baseline,
       includeTimer,
       includeSavedSearches,
+      includeNotices,
       reminderBadge: includeBadge,
-    }: { limit: number; cursor?: Cursor; baseline?: string; includeTimer?: true; includeSavedSearches?: true; reminderBadge?: true },
+    }: {
+      limit: number;
+      cursor?: Cursor;
+      baseline?: string;
+      includeTimer?: true;
+      includeSavedSearches?: true;
+      includeNotices?: true;
+      reminderBadge?: true;
+    },
   ): MobilePersonalPage {
     let rememberDirectory = () => {};
     const { result, batch, mark, personal } = db.transaction(
@@ -190,18 +207,34 @@ export function createPersonalStream(db: Db, secret: string, timerService: (tx: 
         }
         const directoryStamp = (directoryVersion === version ? directoryStamps.get(directoryKey) : undefined) ?? directory().stamp;
         const now = Date.now();
+        let currentNotices: PersonalNotices | undefined;
+        const notices = () => {
+          const { id, locale } = principal.user;
+          return (currentNotices ??= { ...deviceNotices(tx, id, locale as Locale, now), reminders: deviceReminders(tx, id) });
+        };
+        function noticeStamp() {
+          const { id, locale } = principal.user;
+          const version = JSON.stringify([incarnation, mark.seq, databaseClock.get(), replicaClock.get(), grants.get(id, id, id, id), directoryStamp, locale]);
+          const known = noticeStamps.get(id);
+          if (known?.version === version) return known.stamp;
+          const stamp = noticeStampOf(notices());
+          if (noticeStamps.size >= DIRECTORY_CACHE_ACCOUNTS) noticeStamps.clear();
+          noticeStamps.set(id, { version, stamp });
+          return stamp;
+        }
         if (cursor && cursor.generation !== incarnation) reset(principal, "generation_changed");
         const position = cursor && positions.read(principal, cursor);
         if (cursor && !position) throw invalid();
         const page = position && pending.exec(position);
         if (page) {
-          if (baseline !== undefined || includeTimer !== undefined || includeSavedSearches !== undefined) throw invalid();
+          if (baseline !== undefined || includeTimer !== undefined || includeSavedSearches !== undefined || includeNotices !== undefined) throw invalid();
           const batch = batches.get(principal.sessionId);
           if (!batch || batch.id !== page[1] || batch.mode !== mode || batch.expires <= now) reset(principal, "batch_unavailable");
           const userId = principal.user.id;
           if (batch.timerAvailable !== undefined && batch.timerAvailable !== !!timerService(tx, userId)) reset(principal, "access_changed");
           if (batch.savedSearchStamp !== undefined && batch.savedSearchStamp !== searchStamp(deviceSavedSearches(db, principal, incarnation, secret)))
             reset(principal, "access_changed");
+          if (batch.noticeStamp !== undefined && batch.noticeStamp !== noticeStamp()) reset(principal, "access_changed");
           if (batch.taskDirectory !== directoryStamp || batch.referenceStamp !== referenceStamp(tx, userId, batch.references))
             reset(principal, "access_changed");
           if (batch.checkedThrough !== mark.seq) {
@@ -230,6 +263,7 @@ export function createPersonalStream(db: Db, secret: string, timerService: (tx: 
                 "page-reference-access-v3",
                 locale,
                 ...(includeSavedSearches ? [savedSearchStamp] : []),
+                ...(includeNotices ? [["notices", noticeStamp()]] : []),
                 referenceState,
                 ...(includeTimer ? [timer ? [timer.prefsRev, timer.stateRev] : null] : []),
               ]),
@@ -263,7 +297,7 @@ export function createPersonalStream(db: Db, secret: string, timerService: (tx: 
           }
         } else if (cursor || baseline !== undefined) throw invalid();
 
-        const { frames, limited, next, references, tasksTruncated } = projectPersonal(db, principal, incarnation, secret, now, directory(), timer, searches?.searches);
+        const { frames, limited, next, references, tasksTruncated } = projectPersonal(db, principal, incarnation, secret, now, directory(), timer, searches?.searches, includeNotices && notices());
         const seen = new Set<string>();
         const mask = Buffer.alloc(Math.ceil(previous.length / 8));
         const current = new Set(frames.map(({ fingerprint }) => fingerprint));
@@ -293,6 +327,7 @@ export function createPersonalStream(db: Db, secret: string, timerService: (tx: 
           id,
           checkedThrough: mark.seq,
           savedSearchStamp,
+          noticeStamp: includeNotices && noticeStamp(),
           timerAvailable: includeTimer && !!timer,
           taskDirectory: directoryStamp,
           pages,

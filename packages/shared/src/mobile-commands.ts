@@ -29,6 +29,7 @@ import { mobileActionPayloads, mobileActionResultSchema, type MobileActionType }
 import { commentBodyInput, resolveThreadInput } from "./comments.js";
 import { setTaskColumnsInput, taskColumnIds } from "./task-columns.js";
 import { checkTaskInput } from "./tasks.js";
+import { NOTICES_READ, watchInput } from "./notices.js";
 import { createPageInput, movePageInput, reorderFavoritesInput, savedSearchInput, updatePageInput } from "./pages.js";
 import { mobileTimerLogDestination, mobileTimerPreferencesPatch } from "./mobile-timer.js";
 import { reorderWorkspacesInput } from "./workspaces.js";
@@ -224,6 +225,20 @@ const savedSearchCommands = [
 ] as const;
 export type MobileSavedSearchCommand = z.infer<(typeof savedSearchCommands)[number]>;
 
+/**
+ * What a person does with their notices, any number at once, and whether they watch a page. None has a base: the state is
+ * theirs alone, and the time of the command decides against what happened later.
+ */
+const noticeIds = z.array(id).min(1).max(NOTICES_READ);
+const allNotices = z.literal("notices");
+const noticeCommands = [
+  command("notices.read", z.strictObject({ id: allNotices, ids: noticeIds })),
+  command("notices.done", z.strictObject({ id: allNotices, ids: noticeIds })),
+  command("notices.later", z.strictObject({ id: allNotices, ids: noticeIds, until: z.iso.datetime({ offset: true }).nullable() })),
+  command("page.watch", watchInput.extend({ id })),
+] as const;
+export type MobileNoticeCommand = z.infer<(typeof noticeCommands)[number]>;
+
 const personalCommands = [
   ...savedSearchCommands,
   command("task.check", checkTaskInput.strict().extend({ id })),
@@ -242,6 +257,7 @@ const personalCommands = [
   command("reminder.dismiss", z.strictObject({ id })),
   command("notification.read", z.strictObject({ id })),
   command("notification.dismiss", z.strictObject({ id })),
+  ...noticeCommands,
 ] as const;
 const timerCommand = <T extends "timer.start" | "timer.stop">(type: T) =>
   command(type, z.strictObject({ id: commandId, input: z.record(z.string(), z.json()) }));

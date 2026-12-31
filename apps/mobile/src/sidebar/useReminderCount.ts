@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { AppState } from "react-native";
-import { reminderBadge } from "../reminders/model";
+import { inboxBadge } from "../notices/model";
 import type { SyncEngine } from "../sync";
 
 export function useReminderCount(engine: SyncEngine | undefined) {
@@ -15,11 +15,11 @@ export function useReminderCount(engine: SyncEngine | undefined) {
     const refresh = () => {
       const read = ++version;
       clearTimeout(timer);
-      void engine.readReminderInbox().then(
+      void engine.readInbox().then(
         (inbox) => {
           if (read !== version) return;
           const now = Date.now();
-          const { count, next } = reminderBadge(inbox, now);
+          const { count, next } = inboxBadge(inbox, now);
           setBadge((previous) => (previous?.engine === engine && previous.count === count ? previous : { engine, count }));
           if (next !== undefined) timer = setTimeout(refresh, Math.min(next - now, 2_147_483_647));
         },

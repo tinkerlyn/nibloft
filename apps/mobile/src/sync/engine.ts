@@ -47,7 +47,13 @@ import { needsTaskRefresh, queueTaskEditIn, queueTaskIn, readTasks, reconcileTas
 import { assigneeDirectories, deviceTimeZone, rebaseAssignees } from "../tasks/assignees";
 import { readDiscussion } from "./personal/discussion";
 import { isInboxCommand } from "../reminders/model";
-import { queueInboxAction, readDownloadedReminders, readReminderInbox } from "../reminders/replica";
+import { dismissReminder, readDownloadedReminders } from "../reminders/replica";
+import { isNoticeCommand } from "../notices/commands";
+import { emptyInbox, type Inbox } from "../notices/model";
+import { queueNoticesIn, readInbox, type NoticeAction } from "../notices/replica";
+import { askWatching, queueWatchingIn, readShownWatching } from "../notices/watching/replica";
+import { watchingTable } from "../notices/watching/store";
+import type { WatchInfo } from "../reuse/notices";
 import { isCommentWrite, isPersonalCommand } from "./personal/commands";
 import { queueDiscussionIn, type DiscussionAction, type DiscussionAuthor } from "./personal/journal";
 import { pageDispatch, type PageCheck } from "./personal/foreground";
@@ -429,10 +435,40 @@ export class SyncEngine {
     return personal.taskAssignees(pageId, await this.services.transport.session(), signal);
   }, 64, () => this.replica);
 
-  readReminderInbox = async () => {
+  readInbox = async (): Promise<Inbox> => {
     await this.checkPolicyDeadlines();
-    return readReminderInbox(this.replica, () => !this.frozen && !this.replica.restoredFromBackup);
+    if (!this.personalDataAvailable()) return emptyInbox;
+    const inbox = await this.replica.readSnapshot(readInbox);
+    return this.personalDataAvailable() ? inbox : emptyInbox;
   };
+  /** Whether this server has the one inbox: every kind of notice, and watching pages. */
+  supportsNotices = () => this.services.transport.personal?.support().notices === true;
+
+  queueNotices(action: NoticeAction) {
+    if (!this.personalDataAvailable()) return Promise.reject(new Error("Finish account recovery before editing."));
+    return this.replica.write((tx) => queueNoticesIn(tx, this.services, action));
+  }
+
+  readWatching = async (pageId: string, me: { id: string; name?: string }) => {
+    await this.checkPolicyDeadlines();
+    if (!this.personalDataAvailable()) return;
+    const shown = await this.replica.readSnapshot((tx) => readShownWatching(tx, pageId, me));
+    return this.personalDataAvailable() ? shown : undefined;
+  };
+
+  queueWatching(pageId: string, watching: boolean) {
+    if (!this.personalDataAvailable()) return Promise.reject(new Error("Finish account recovery before editing."));
+    return this.replica.write((tx) => queueWatchingIn(tx, this.services, pageId, watching));
+  }
+
+  askWatching = (pageId: string, ask: (pageId: string) => Promise<WatchInfo>) =>
+    askWatching(this.replica, { active: this.personalDataAvailable, context: this.onlineWriteContext, ask }, pageId);
+
+  subscribeWatching = (listener: () => void) =>
+    this.replica.subscribe(({ changes }) => {
+      if (changes.some(({ table }) => table === watchingTable || table === "sync_outbox" || table === "sync_frames" || table === "sync_recovery")) listener();
+    });
+
   readDownloadedReminders = () => readDownloadedReminders(this.replica, () => !this.frozen && !this.replica.restoredFromBackup, this.now());
 
   supportsCommentWrites = () => this.services.transport.personal?.support().commentWrites === true;
@@ -677,17 +713,29 @@ export class SyncEngine {
       const intent = { id: observed.id, observed, checked: command.payload.checked, today: command.payload.today ?? taskToday(at) };
       return this.replica.write((tx) => queueTaskIn(tx, this.services, intent, this.personalDataAvailable, id));
     }
-    if (isInboxCommand(command) && entry.reason === "inbox_unavailable") {
+    if ((isInboxCommand(command) || isNoticeCommand(command)) && entry.reason === "inbox_unavailable") {
       // Automatic replay will use its original command once discovery permits it.
       await this.sync();
       return null;
     }
+    if (isNoticeCommand(command)) {
+      await this.replica.write((tx) =>
+        command.type === "page.watch"
+          ? queueWatchingIn(tx, this.services, command.payload.id, command.payload.watching, id)
+          : queueNoticesIn(tx, this.services, command, id),
+      );
+      return null;
+    }
+    if (command.type === "notification.read") {
+      // From before the one inbox. Now a notice is read like the others.
+      await this.replica.write((tx) => queueNoticesIn(tx, this.services, { type: "notices.read", payload: { ids: [command.payload.id] } }, id));
+      return null;
+    }
     if (isInboxCommand(command) && entry.reason === "conflicted") {
-      const inbox = await this.readReminderInbox();
-      const items = command.type === "reminder.dismiss" ? inbox.reminders : inbox.activity;
-      const item = items.find(({ id, pageId }) => id === command.payload.id && pageId === entry.effect.personal?.pageId);
+      const inbox = await this.readInbox();
+      const item = inbox.items.find(({ id, pageId, reminder }) => reminder && id === command.payload.id && pageId === entry.effect.personal?.pageId);
       if (!item || !inbox.context) throw new Error("Refresh the inbox before retrying this action.");
-      return (await queueInboxAction(this, item, () => !this.frozen, inbox.context, id)) ?? null;
+      return (await dismissReminder(this, item, () => !this.frozen, inbox.context, id)) ?? null;
     }
     if (
       command.type === "button.press" ||

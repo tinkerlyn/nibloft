@@ -29,6 +29,7 @@ import { fenceReferencedInk, purgeSourceInk } from "../../ink/sync/cache";
 import { endRowBodies } from "../../document/edit/rows";
 import { forgetDirectories } from "../../people/store";
 import { forgetUnreadablePageFiles } from "../files/page/store";
+import { forgetUnreadableWatching } from "../../notices/watching/store";
 import { copyFreshFor, copyStop, noteCopyStopped, noteCopyUpdated, readCopyRow } from "./copyState";
 import { forgetMemberships, heldRows, pruneMemberships } from "./membershipStore";
 import { forgetRelatedGroups } from "./relatedGroupsStore";
@@ -747,6 +748,7 @@ function* deleteSelection(tx: WriteTransaction, key: string): Task<void> {
   if (selection.rowId) yield* forgetDirectories(tx, selection.rowId, "row");
   else if (!selection.owner) yield* forgetDirectories(tx, selection.databaseId, "database");
   yield* forgetUnreadablePageFiles(tx);
+  yield* forgetUnreadableWatching(tx);
 }
 
 class DraftChanged extends Error {}
@@ -908,6 +910,7 @@ function* publishProjection(
   const held = changesRows ? yield* heldRows(tx, key) : undefined;
   yield* putBatch(tx, selection, key, batch, viewReceiptsOnly, revisions);
   if (batch.replace) yield* forgetUnreadablePageFiles(tx);
+  if (changesRows) yield* forgetUnreadableWatching(tx);
   // A kept saved-view list never names a row this batch removed, and keeps showing the rows it brought.
   if (changesRows) yield* pruneMemberships(tx, key, held);
   const state = JSON.stringify(batch.environment);

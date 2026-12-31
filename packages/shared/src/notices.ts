@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { ReactionSign } from "./comments.js";
 import type { DatabaseViewInfo, DateValue, SelectOption } from "./databases.js";
+import type { MessageKey } from "./i18n/index.js";
 
 /** Watching pages and rows, and the inbox (docs/TRACKER_CONTRACTS.md, "Watching and notices"). */
 
@@ -25,6 +26,13 @@ export interface WatchInfo {
   /** An item of a task list: watchers are also told when its status, assignee or due date changes. */
   changes: boolean;
 }
+/** The answer, for a reader that checks what it gets. */
+export const watchInfoSchema: z.ZodType<WatchInfo> = z.object({
+  watching: z.boolean(),
+  reason: z.enum(WATCH_REASONS).nullable(),
+  people: z.array(z.object({ id: z.string().min(1), name: z.string(), avatarUrl: z.string().nullable() })),
+  changes: z.boolean(),
+});
 export const watchInput = z.strictObject({ watching: z.boolean() });
 
 /** Somebody who can be added to those who watch a page (`GET /api/pages/:id/watch/people`). */
@@ -43,8 +51,9 @@ export interface WatchedView {
 /** What a notice of watching, of an assignment or of reactions to a comment can be about, the strongest first. */
 export const WATCH_NOTICE_KINDS = ["assigned", "added", "entered", "status", "due", "assignee", "comment", "reaction"] as const;
 export type WatchNoticeKind = (typeof WATCH_NOTICE_KINDS)[number];
-/** Mentions, replies and reminders have been there longer. The iPad knows only these (`mobile-personal.ts`). */
-export type NoticeKind = WatchNoticeKind | "mention" | "reply" | "page_mention" | "reminder";
+/** Mentions, replies and reminders have been there longer. An app that doesn't ask for `notices` is sent only these (`mobile-personal.ts`). */
+export const NOTICE_KINDS = [...WATCH_NOTICE_KINDS, "mention", "reply", "page_mention", "reminder"] as const;
+export type NoticeKind = (typeof NOTICE_KINDS)[number];
 
 /** An option as it is called now. No name: it is gone, or this reader isn't sent it. */
 export type NoticeOption = Pick<SelectOption, "color"> & { name: string | null };
@@ -83,6 +92,31 @@ export interface Notice {
   date?: string;
 }
 
+type Translate = (key: MessageKey, params?: Record<string, string | number>) => string;
+
+/** What happened, in a sentence. `formatted`: how the reader's language writes the date of a reminder. */
+export function noticeSentence(
+  { kind, actorName: name, comment, reactions, date, items }: Pick<Notice, "kind" | "actorName" | "comment" | "reactions" | "date" | "items">,
+  t: Translate,
+  formatted: (date: string) => string,
+): string {
+  if (kind === "reminder") return t("notices.reminder", { when: formatted(date!) });
+  if (kind === "mention" || kind === "reply" || kind === "page_mention") {
+    const key = kind === "reply" ? "comments.repliedToYou" : kind === "mention" ? "comments.mentionedYou" : "mentions.mentionedYou";
+    return t(key, { name: name ?? t("mentions.someone") });
+  }
+  if (items) {
+    const what = kind === "entered" ? "importedView" : "imported";
+    return name ? t(`notices.by.${what}`, { name, count: items }) : t(`notices.no.${what}`, { count: items });
+  }
+  if (reactions && reactions.people > 1) return t("notices.peopleReacted", { count: reactions.people });
+  const count = comment?.count ?? 1;
+  return name ? t(`notices.by.${kind}`, { name, count }) : t(`notices.no.${kind}`, { count });
+}
+
+/** Those one is told of because one watches. */
+export const watchedNotice = (kind: NoticeKind) => kind === "added" || kind === "status" || kind === "due" || kind === "assignee" || kind === "comment";
+
 /** The notices about one page or row, latest first. */
 export interface NoticeGroup {
   pageId: string;
@@ -96,6 +130,57 @@ export interface NoticeGroup {
 
 export const NOTICE_LISTS = ["open", "later", "done"] as const;
 export type NoticeList = (typeof NOTICE_LISTS)[number];
+
+/** What has become of a notice, as it is stored. In which list it is follows from the time (`noticeState`). */
+export interface NoticeTimes {
+  /** When it was given; of a reminder, when it is due. */
+  came: string;
+  read: boolean;
+  /** Until when it was put off, also if that has passed. */
+  laterUntil: string | null;
+  doneAt: string | null;
+}
+
+/** In which list a notice is now, whether it is unread, and when it came or came back. */
+export function noticeState(kind: NoticeKind, { came, read, laterUntil, doneAt }: NoticeTimes, now: number): { list: NoticeList; unread: boolean; at: string } {
+  const later = laterUntil === null ? null : Date.parse(laterUntil);
+  const back = later !== null && later <= now;
+  const list = doneAt !== null ? "done" : later !== null && !back ? "later" : "open";
+  return {
+    list,
+    // Reminders are unread until they are done or put off.
+    unread: list === "done" ? false : kind === "reminder" ? list === "open" : !read || back,
+    at: back && later > Date.parse(came) ? laterUntil! : came,
+  };
+}
+
+/** A notice as a device keeps it: what it says, and what its state follows from without a connection. */
+export type DeviceNotice = Omit<Notice, "at" | "unread" | "laterUntil" | "done"> & NoticeTimes & { page: DeviceNoticePage };
+/** The page or item it is about, as the reader may know it. */
+export interface DeviceNoticePage {
+  title: string;
+  icon: string | null;
+  kind: "page" | "row" | "database";
+  key: string | null;
+  /** The database an item is in, which an app needs to open it. */
+  databaseId: string | null;
+  /** What they reach an item by: its database, or a project of it that is shared with them. Null when that is the page itself. */
+  source: string | null;
+}
+
+/** When "remind me later" can be, for somebody who asks now: the keys of their names, and the times. */
+export function laterChoices(now = new Date()): { key: "inAnHour" | "thisEvening" | "tomorrow" | "nextWeek"; at: Date }[] {
+  const day = (days: number, hour: number) => new Date(now.getFullYear(), now.getMonth(), now.getDate() + days, hour);
+  const toMonday = (8 - now.getDay()) % 7 || 7;
+  return [
+    { key: "inAnHour" as const, at: new Date(now.getTime() + 3600_000) },
+    // Not when it is nearly evening, or evening already.
+    ...(now.getHours() < 17 ? [{ key: "thisEvening" as const, at: day(0, 18) }] : []),
+    { key: "tomorrow" as const, at: day(1, 9) },
+    // On a Sunday that is tomorrow.
+    ...(toMonday > 1 ? [{ key: "nextWeek" as const, at: day(toMonday, 9) }] : []),
+  ];
+}
 /** Answer of `GET /api/notices`: groups, latest first. `more`: there are others after these. */
 export interface NoticesAnswer {
   groups: NoticeGroup[];

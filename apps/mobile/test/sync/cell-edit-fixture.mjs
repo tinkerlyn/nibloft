@@ -35,6 +35,9 @@ export async function fixture(cleanup, { legacy = false, devicePolicy = true, mi
   const requests = [];
   /** Every refusal the device got (status 400 and up): its path, status and the server's error code. */
   const answers = [];
+  /** Every command that the device sent of a person's own things: notices, comments, reminders. */
+  const personalCalls = [];
+  let losePersonal = false;
   let beforeSend,
     intercept,
     onReply,
@@ -111,6 +114,13 @@ export async function fixture(cleanup, { legacy = false, devicePolicy = true, mi
         const unsupported = commands && !exactBases && JSON.parse(request.body).commands.some((command) => command.payload.exactBases);
         const response = unsupported ? { status: 400, headers: {}, body: '{"error":"invalid_input"}' } : await local.transport(request);
         requests.push({ method: request.method ?? "GET", path: new URL(request.url).pathname, status: response.status });
+        if (request.url.endsWith(mobileApiPrefix + "/personal/commands")) {
+          personalCalls.push(...JSON.parse(request.body).commands);
+          if (losePersonal) {
+            losePersonal = false;
+            throw new ConnectionError("timeout", { delivery: "unknown" });
+          }
+        }
         if (response.status >= 400) {
           let error;
           try {
@@ -200,6 +210,11 @@ export async function fixture(cleanup, { legacy = false, devicePolicy = true, mi
     /** Wraps each device upload request: `(request, forward) => response`. Clear with nothing. */
     uploads: (hook) => {
       uploads = hook;
+    },
+    personalCalls,
+    /** The server does the next command of a person's own things, but its answer is lost. */
+    dropPersonalReply: () => {
+      losePersonal = true;
     },
     dropReply: () => {
       onReply = () => {

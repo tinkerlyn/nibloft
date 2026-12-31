@@ -206,7 +206,7 @@ it.each(["before", "after"])(
   "converges when the browser reply arrives %s offline reply and resolve replay",
   async (order) => {
     const f = await fixture();
-    const inbox = await f.engine.personal.readFrames("notification", f.page);
+    const inbox = await f.engine.personal.readFrames("notice", f.page);
     expect(inbox.map(({ value }) => value.kind)).toEqual(["mention"]);
     expect((await f.engine.personal.readFrames("thread", f.page)).map(({ id }) => id)).toEqual([f.thread.id]);
     expect((await f.engine.readDiscussion(f.page)).threads.map(({ id }) => id).sort()).toEqual([f.thread.id, f.otherThread.id].sort());
