@@ -152,7 +152,7 @@ function watchNotices(db: DbLike, userId: string) {
       if (!last) return null;
       // Whoever can read the page sees in the comment who wrote it and whom it names.
       const author = commentNames(db, [last.authorId]).get(last.authorId);
-      const excerpt = commentTexts(db, userId, [last])[0]!.slice(0, EXCERPT);
+      const excerpt = commentTexts(db, userId, [last], { fit: (text) => text.slice(0, EXCERPT) })[0]!;
       return { kind: "comment", actorName: author?.name ?? null, comment: { threadId: last.threadId, excerpt, count: comments.length } };
     }
     const by = actorId ? (names([actorId])[0] ?? null) : null;

@@ -8,6 +8,7 @@ import { makeTestTempDir, removeTestTempDirSync } from "../../../scripts/test-te
 import { openDb, schema, type Db } from "../src/db/index.js";
 import {
   attachments,
+  commentAttachments,
   pages,
   storageAllocations,
   storageMemberCounters,
@@ -670,6 +671,59 @@ it("keeps member counters equal to a recount through cascades, moves and ownersh
   db.delete(workspaces).where(eq(workspaces.id, "two")).run();
   expect(db.select().from(storageMemberCounters).all()).toEqual([]);
   expectConsistent();
+});
+
+it("counts the files of comments as their writers'", () => {
+  const add = (createdBy: string, size: number, pageId = "one", createdAt = new Date()) => {
+    const id = `file-${++seq}`;
+    db.insert(commentAttachments).values({ id, pageId, filename: "f", mimeType: "text/plain", size, sha256: "", createdBy, createdAt }).run();
+    return id;
+  };
+  const used = (...bytes: number[]) => {
+    expect(["ana", "ben", "cy"].map((id) => member(id).usedBytes)).toEqual(bytes);
+    expectConsistent();
+  };
+  setPool(1000);
+  addFile("ana", 100);
+  const first = add("ana", 20);
+  add("ben", 3);
+  used(120, 3, 0);
+  db.delete(commentAttachments).where(eq(commentAttachments.id, first)).run();
+  used(100, 3, 0);
+
+  // With the page to another space of the team, out of it and in again, for as long as it is there.
+  db.insert(pages).values({ id: "mixed", workspaceId: "personal", title: "Mixed" }).run();
+  add("cy", 7, "mixed");
+  used(100, 3, 0);
+  move("mixed", "two");
+  used(100, 3, 7);
+  move("mixed", "personal");
+  used(100, 3, 0);
+  move("mixed", "one");
+  allocate({ cy: 6 });
+  move("mixed", "personal");
+  setPool(110);
+  expect(() => move("mixed", "one")).toThrow(refused);
+  setPool(null);
+  allocate({ cy: null });
+  move("mixed", "one");
+  db.delete(pages).where(eq(pages.id, "mixed")).run();
+  used(100, 3, 0);
+
+  // With the space to another owner and back, and with a member who comes back.
+  db.update(workspaceOwnership).set({ teamId: "other" }).where(eq(workspaceOwnership.workspaceId, "one")).run();
+  used(0, 0, 0);
+  db.update(workspaceOwnership).set({ teamId: "studio" }).where(eq(workspaceOwnership.workspaceId, "one")).run();
+  used(100, 3, 0);
+  db.delete(workspaceOwnership).where(eq(workspaceOwnership.workspaceId, "one")).run();
+  db.insert(workspaceOwnership).values({ workspaceId: "one", teamId: "studio" }).run();
+  used(100, 3, 0);
+  leave("ben");
+  expectConsistent();
+  const later = Date.now() + 60_000;
+  add("ben", 11, "one", new Date(later + 1000));
+  db.insert(teamMembers).values({ teamId: "studio", userId: "ben", role: "member", createdAt: new Date(later) }).run();
+  used(100, 11, 0);
 });
 
 it("repairs drifted member counters without touching files", () => {

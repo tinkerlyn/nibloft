@@ -51,7 +51,7 @@ export async function fullBackupZip(app: FastifyInstance) {
     let originals: string[];
     try {
       prepareBackupDatabase(copy);
-      originals = copy.prepare<[], { id: string }>("SELECT id FROM attachments ORDER BY id").all().map(({ id }) => id).filter(isFileId);
+      originals = copy.prepare<[], { id: string }>("SELECT id FROM attachments UNION ALL SELECT id FROM comment_attachments ORDER BY id").all().map(({ id }) => id).filter(isFileId);
     } finally {
       copy.close();
     }

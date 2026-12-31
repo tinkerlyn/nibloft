@@ -23,10 +23,12 @@ const RECOUNT_MS = 24 * 60 * 60_000;
 const drawingBytes = sql`length(CAST(i.payload AS BLOB)) + coalesce(length(i.data), 0) + 128`;
 const drawingItems = sql`i.payload IS NOT NULL AND i.type NOT IN ('text', 'sticky')`;
 
-/** Same rows as the backfill of storage_member_counters in migration 0086. */
+/** Same rows as the backfill of storage_member_counters in migration 0086, and the files of comments (0107). */
 const memberBytes = sql`
   SELECT o.workspace_id, e.account_id, c.bytes FROM (
     SELECT p.workspace_id, a.created_by AS account_id, a.created_at AS at, a.size AS bytes FROM attachments a JOIN pages p ON p.id = a.page_id
+    UNION ALL
+    SELECT p.workspace_id, f.created_by, f.created_at, f.size FROM comment_attachments f JOIN pages p ON p.id = f.page_id
     UNION ALL
     SELECT p.workspace_id, i.created_by, max(i.created_at, s.created_at), ${drawingBytes}
     FROM surface_items i JOIN surface_scopes s ON s.pk = i.scope JOIN surface_heads h ON h.pk = i.head JOIN pages p ON p.id = h.page_id
@@ -37,13 +39,15 @@ const memberBytes = sql`
 `;
 
 /**
- * Committed bytes per holder, read from the metadata the storage_counters triggers follow: workspaces hold files and
+ * Committed bytes per holder, read from the metadata the storage_counters triggers follow: workspaces hold files (of pages and of comments) and
  * drawings, including trashed pages and retained drawings in deleted sheets; accounts hold plugin data, avatars and
- * icons; the instance holds the logo and icons whose creator was removed. Same rows as the backfill in migration 0074.
+ * icons; the instance holds the logo and icons whose creator was removed. Same rows as the backfill in migration 0074, and the files of comments (0107).
  */
 const committedBytes = sql`
   SELECT 'workspace' AS kind, w.id AS owner_id, a.size AS bytes
   FROM attachments a JOIN pages p ON p.id = a.page_id JOIN workspaces w ON w.id = p.workspace_id
+  UNION ALL
+  SELECT 'workspace', w.id, f.size FROM comment_attachments f JOIN pages p ON p.id = f.page_id JOIN workspaces w ON w.id = p.workspace_id
   UNION ALL
   SELECT 'workspace', w.id, ${drawingBytes}
   FROM surface_items i JOIN surface_heads h ON h.pk = i.head JOIN pages p ON p.id = h.page_id JOIN workspaces w ON w.id = p.workspace_id
@@ -247,6 +251,8 @@ export function checkStorageTransfer(tx: DbLike, pageIds: string[], workspaceId:
     ), content(workspace_id, account_id, at, bytes) AS (
       SELECT p.workspace_id, a.created_by, a.created_at, a.size FROM moved p JOIN attachments a ON a.page_id = p.id
       UNION ALL
+      SELECT p.workspace_id, f.created_by, f.created_at, f.size FROM moved p JOIN comment_attachments f ON f.page_id = p.id
+      UNION ALL
       SELECT p.workspace_id, i.created_by, max(i.created_at, s.created_at), ${drawingBytes}
       FROM moved p JOIN surface_heads h ON h.page_id = p.id JOIN surface_items i ON i.head = h.pk JOIN surface_scopes s ON s.pk = i.scope
       WHERE ${drawingItems}
@@ -400,6 +406,7 @@ export function retainsAttachmentObject(db: DbLike, id: string): boolean {
   const now = Date.now();
   return !!db.get(sql`
     SELECT 1 FROM attachments WHERE id = ${id}
+    UNION ALL SELECT 1 FROM comment_attachments WHERE id = ${id}
     UNION ALL SELECT 1 FROM storage_reservations WHERE id = ${id} AND expires_at > ${now}
     UNION ALL SELECT 1 FROM file_cell_uploads WHERE attachment_id = ${id} AND committed = 0 AND expires_at > ${now}
     LIMIT 1

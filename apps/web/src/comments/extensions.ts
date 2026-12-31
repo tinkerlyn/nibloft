@@ -1,4 +1,4 @@
-import { Extension, getChangedRanges, Mark, markInputRule, type AnyExtension, type Editor } from "@tiptap/core";
+import { Extension, getChangedRanges, Mark, markInputRule, Node, type AnyExtension, type Editor } from "@tiptap/core";
 import Link from "@tiptap/extension-link";
 import { Placeholder } from "@tiptap/extensions";
 import { closeHistory } from "@tiptap/pm/history";
@@ -11,6 +11,7 @@ import { NOT_AN_EDIT } from "../editor/blockAttrs";
 import { afterLink, finishedKeys, keysIn, whenComposed } from "../editor/keyLinks";
 import { PageLink, UserMention } from "../editor/nodes";
 import type { PageTitleLookup } from "../editor/pageLinks";
+import { filesIn } from "./pastedFiles";
 
 /**
  * The marks of a comment, apart from Tiptap's. What is typed becomes one where the text would be read as one: "2 * 3 * 4",
@@ -35,8 +36,58 @@ const Bold = mark("bold", "strong", "b", ["strong", "b"], /(?<!\*)\*\*(?!\s)([^*
 const Italic = mark("italic", "em", "i", ["em", "i"], /(?<![*\w])\*(?!\s)([^*]*[^*\s])\*$/);
 const Code = mark("code", "code", "e", ["code"], /(?<!`)`([^`]+)`$/);
 
+/**
+ * A picture or a file of the comment, known by its key in files.ts. From what is pasted, only one of the same comment is taken
+ * (`mine`), moved within it: a picture of a web page would be loaded from there for everybody who reads the comment. Pasted
+ * and dropped files come through `CommentPaste`.
+ */
+export const CommentFileNode = Node.create<{ mine: (key: string) => boolean }>({
+  name: "commentFile",
+  group: "inline",
+  inline: true,
+  atom: true,
+  marks: "",
+  addOptions: () => ({ mine: () => false }),
+  addAttributes: () => ({ key: { default: "", rendered: false } }),
+  parseHTML() {
+    const key = (el: HTMLElement) => el.getAttribute("data-file-key") ?? "";
+    return [{ tag: "span[data-file-key]", getAttrs: (el) => this.options.mine(key(el)) && { key: key(el) } }];
+  },
+  renderHTML: ({ node }) => ["span", { "data-file-key": node.attrs.key as string }],
+});
+
+/** The keys of the files in a text, each once. */
+export function filesInDocument(doc: PMNode): string[] {
+  const found = new Set<string>();
+  doc.descendants((node) => void (node.type.name === "commentFile" && found.add(node.attrs.key as string)));
+  return [...found];
+}
+
+/** Puts files where the caret is, or where they were dropped; behind the block of code if that is in one. */
+export function insertCommentFiles(editor: Editor, fileKeys: string[], at?: number) {
+  const { state, view } = editor;
+  const { commentFile, paragraph } = state.schema.nodes;
+  const tr = closeHistory(state.tr);
+  if (at === undefined && !state.selection.$from.parent.type.spec.code) tr.deleteSelection();
+  const place = tr.doc.resolve(at ?? tr.selection.to);
+  const nodes = fileKeys.map((key) => commentFile!.create({ key }));
+  let caret: number;
+  if (place.parent.inlineContent && !place.parent.type.spec.code) {
+    tr.insert(place.pos, nodes);
+    caret = place.pos + nodes.length;
+  } else {
+    const after = place.depth ? place.after() : place.pos;
+    tr.insert(after, paragraph!.create(null, nodes));
+    caret = after + 1 + nodes.length;
+  }
+  view.dispatch(tr.setSelection(TextSelection.create(tr.doc, caret)).scrollIntoView());
+  view.focus();
+}
+
 /** What a comment can hold: the blocks and marks of `@nibloft/shared/comment-format`, and nothing else. */
-export const commentSchema = (options: { source?: string; titleFor?: PageTitleLookup; placeholder?: string; before?: string } = {}): AnyExtension[] => [
+export const commentSchema = (
+  options: { source?: string; titleFor?: PageTitleLookup; placeholder?: string; before?: string; file?: AnyExtension } = {},
+): AnyExtension[] => [
   StarterKit.configure({
     heading: false,
     horizontalRule: false,
@@ -65,6 +116,7 @@ export const commentSchema = (options: { source?: string; titleFor?: PageTitleLo
   }),
   PageLink.configure({ source: options.source, titleFor: options.titleFor }),
   UserMention,
+  options.file ?? CommentFileNode,
   Placeholder.configure({ placeholder: options.placeholder ?? "" }),
 ];
 
@@ -130,7 +182,10 @@ export function toggleCodeBlock(editor: Editor): boolean {
             ? `${location.origin}/page/${leaf.attrs.pageId}`
             : (leaf.attrs.title ?? ""),
     );
-    tr.replaceWith(range.start, range.end, codeBlock!.create(null, text ? state.schema.text(text) : null));
+    // Its files can't be in it, so they come after it.
+    const files: PMNode[] = [];
+    state.doc.nodesBetween(range.start, range.end, (node) => void (node.type.name === "commentFile" && files.push(node)));
+    tr.replaceWith(range.start, range.end, [codeBlock!.create(null, text ? state.schema.text(text) : null), ...(files.length ? [paragraph!.create(null, files)] : [])]);
     tr.setSelection(TextSelection.create(tr.doc, range.start + 1 + text.length));
   }
   editor.view.dispatch(tr.scrollIntoView());
@@ -144,17 +199,28 @@ interface Pasted {
   to: number;
 }
 
-export const CommentPaste = Extension.create<object, { lines: Pasted | null }>({
+export interface CommentPasteOptions {
+  onFiles: (files: File[], at?: number) => void;
+}
+
+export const CommentPaste = Extension.create<CommentPasteOptions, { lines: Pasted | null }>({
   name: "commentPaste",
+  addOptions: () => ({ onFiles: () => {} }),
   addStorage: () => ({ lines: null }),
   onTransaction({ transaction: tr }) {
     if (tr.docChanged) this.storage.lines = pastedLines(tr);
   },
   addProseMirrorPlugins() {
-    const { editor } = this;
+    const { editor, options } = this;
     return [
       new Plugin({
         props: {
+          handleDrop(view, event, _slice, moved) {
+            const files = moved ? [] : filesIn(event.dataTransfer);
+            if (!files.length) return false;
+            options.onFiles(files, view.posAtCoords({ left: event.clientX, top: event.clientY })?.pos);
+            return true;
+          },
           // One paragraph for each line, the empty ones too, with the spaces before it.
           clipboardTextParser(text, _context, _plain, view) {
             const { schema } = view.state;
@@ -162,6 +228,11 @@ export const CommentPaste = Extension.create<object, { lines: Pasted | null }>({
             return new Slice(Fragment.from(lines.map((line) => schema.nodes.paragraph!.create(null, line ? schema.text(line) : null))), 1, 1);
           },
           handlePaste(view, event) {
+            const files = filesIn(event.clipboardData);
+            if (files.length) {
+              options.onFiles(files);
+              return true;
+            }
             const pageId = commentPageId(event.clipboardData?.getData("text/plain").trim() ?? "", location.origin);
             if (!pageId || !view.state.selection.empty || view.state.selection.$from.parent.type.spec.code) return false;
             return editor.commands.insertPageLink({ pageId });

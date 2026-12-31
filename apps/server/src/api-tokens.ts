@@ -136,6 +136,8 @@ const ALLOWED: [methods: string, path: RegExp][] = [
   ["POST", /^\/api\/pages\/[^/]+\/(move|restore|apply-template)$/],
   ["GET", /^\/api\/pages\/[^/]+\/(activity|body|backlinks|history(\/[^/]+)?)$/],
   ["GET POST", /^\/api\/pages\/[^/]+\/comments$/],
+  ["POST", /^\/api\/pages\/[^/]+\/comments\/files$/],
+  ["GET DELETE", /^\/api\/comments\/files\/[^/]+$/],
   ["POST", /^\/api\/comments\/threads\/[^/]+\/(replies|resolve)$/],
   // A comment by its id; "notifications" (the user's own, from every space) stays out of a token's reach.
   ["PATCH DELETE", /^\/api\/comments\/(?!notifications$)[^/]+$/],
@@ -180,6 +182,7 @@ const ACTIONS: Record<string, AgentAction> = {
   "POST /api/pages/:id/content": "content.append",
   "POST /api/pages/:id/attachments": "file.upload",
   "POST /api/pages/:pageId/comments": "comment.add",
+  "POST /api/pages/:pageId/comments/files": "file.upload",
   "POST /api/comments/threads/:threadId/replies": "comment.add",
   "POST /api/comments/threads/:threadId/resolve": "comment.resolve",
   "PUT /api/pages/:id/recurrence": "recurrence.set",

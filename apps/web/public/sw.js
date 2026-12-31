@@ -16,7 +16,8 @@ const LIVE_POLICY = /^\/api\/(?:auth\/(?:me|workspaces\/[^/]+)|mobile\/v1\/(?:ac
 const LIVE_PUBLIC_LINK = /^\/api\/pages\/[^/]+\/public-link\/?$/;
 const LIVE_TEAM_INVITATIONS = /^\/api\/auth\/team-invitations(?:\/|$)/;
 // Downloads, answers that depend on what is typed, and the live event stream are never kept.
-const NOT_KEPT = /^\/api\/(health|events|search|items\/|covers\/search|auth\/(?!me$)|admin\/backup|import\/)|\/export(\/|$|\?)/;
+// Nor are files of comments: nothing here would notice that the comment is gone.
+const NOT_KEPT = /^\/api\/(comments\/files\/|health|events|search|items\/|covers\/search|auth\/(?!me$)|admin\/backup|import\/)|\/export(\/|$|\?)/;
 // Files the server names by version (ETag). Asked for anew each time, so the server checks who may have them, but one the
 // browser already holds is not sent again.
 const VERSIONED_FILE = /^\/api\/(?:(?:public\/[^/]+\/)?attachments\/[^/]+|users\/[^/]+\/avatar|icons\/[^/]+\/image|plugins\/[^/]+\/(?:client\.js|assets\/.+))$/;

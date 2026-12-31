@@ -4,10 +4,12 @@ import { parseComment, tidyComment, writeComment, type CommentBlock, type Commen
 
 /*
  * Between the text of a comment and the document of its editor. A paragraph there is a line of the comment: an empty one
- * stands for the empty line between two paragraphs.
+ * stands for the empty line between two paragraphs. A picture or a file is known in it by a key (files.ts), which for one
+ * the comment has already is its id.
  */
 
 type Name = (userId: string) => string | undefined;
+type FileId = (key: string) => string | undefined;
 type Marks = NonNullable<JSONContent["marks"]>;
 
 const MENTION = new RegExp(`<@(${MENTION_ID})>`);
@@ -56,6 +58,7 @@ function inlineOf(item: Exclude<CommentInline, { type: "break" }>, name: Name): 
     ...(item.type === "code" ? [{ type: "code" }] : []),
   ];
   if (item.type === "mention") return mention(item.userId, name, marks);
+  if (item.type === "file") return { type: "commentFile", attrs: { key: item.fileId } };
   if (item.type === "page") return { type: "pageLink", attrs: { pageId: item.pageId }, ...(marks.length && { marks }) };
   return { type: "text", text: item.text, ...(marks.length && { marks }) };
 }
@@ -63,11 +66,12 @@ function inlineOf(item: Exclude<CommentInline, { type: "break" }>, name: Name): 
 /**
  * What is stored of what was written. Without anything but lines of text and people named in it, it is text as it stands
  * ("plain"), as all comments were before they had formatting: so one of those stays what it is until somebody uses some.
+ * `fileId`: of the file with this key. One without an id is left out.
  */
-export function commentOf(doc: JSONContent): CommentText {
+export function commentOf(doc: JSONContent, fileId: FileId = (key) => key): CommentText {
   const lines = (doc.content ?? []).map((node) => (node.type === "paragraph" ? plainText(node.content ?? []) : null));
   if (lines.every((text) => text !== null)) return { body: lines.join("\n").trim(), format: "plain" };
-  return { body: writeComment(blocksOf(doc.content ?? [])), format: "markdown" };
+  return { body: writeComment(blocksOf(doc.content ?? [], fileId)), format: "markdown" };
 }
 
 /** Null for a line with formatting, or with text that would be read as somebody's name. */
@@ -84,31 +88,35 @@ function plainText(content: JSONContent[]): string | null {
   return text;
 }
 
-function blocksOf(nodes: JSONContent[]): CommentBlock[] {
+function blocksOf(nodes: JSONContent[], fileId: FileId): CommentBlock[] {
   const blocks: CommentBlock[] = [];
   let lines: CommentInline[] | null = null;
   for (const { type, content = [], attrs } of nodes) {
     if (type === "paragraph") {
       if (lines) lines.push({ type: "break" });
       else blocks.push({ type: "paragraph", content: (lines = []) });
-      lines.push(...content.flatMap(inlinesOf));
+      lines.push(...content.flatMap((node) => inlinesOf(node, fileId)));
       continue;
     }
     lines = null;
     if (type === "codeBlock") blocks.push({ type: "code", language: (attrs?.language as string | null) ?? null, text: content.map(({ text = "" }) => text).join("") });
-    else if (type === "blockquote") blocks.push({ type: "quote", content: blocksOf(content) });
+    else if (type === "blockquote") blocks.push({ type: "quote", content: blocksOf(content, fileId) });
     else if (type === "bulletList" || type === "orderedList")
       blocks.push({
         type: "list",
         start: type === "orderedList" ? Number(attrs?.start ?? 1) : null,
-        items: content.map((item) => blocksOf(item.content ?? [])),
+        items: content.map((item) => blocksOf(item.content ?? [], fileId)),
       });
   }
   return tidyComment(blocks);
 }
 
-function inlinesOf(node: JSONContent): CommentInline[] {
+function inlinesOf(node: JSONContent, idOf: FileId): CommentInline[] {
   if (node.type === "hardBreak") return [{ type: "break" }];
+  if (node.type === "commentFile") {
+    const fileId = idOf(String(node.attrs?.key));
+    return fileId ? [{ type: "file", fileId }] : [];
+  }
   const has = (type: string) => node.marks?.find((mark) => mark.type === type);
   const marks = { ...(has("bold") && { bold: true as const }), ...(has("italic") && { italic: true as const }) };
   const href = has("link")?.attrs?.href as string | undefined;

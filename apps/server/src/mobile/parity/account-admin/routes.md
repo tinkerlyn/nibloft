@@ -249,6 +249,8 @@ The owning area names the device contract, where one exists. For outside routes,
 | `HEAD` | `/api/pages/:pageId/comments` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |
 | `GET`, `POST` | `/api/pages/:pageId/comments` | Outside device scope | Legacy route policy | — | Legacy browser and API handler outside device scope. |
 | `GET`, `HEAD` | `/api/pages/:pageId/comments/links` | Outside device scope | Legacy route policy | — | What the links in comments show, in the browser. The iPad shows a comment as its text. |
+| `POST` | `/api/pages/:pageId/comments/files` | Outside device scope | Legacy route policy | — | Sends a picture or a file for a comment, in the browser. The iPad shows a comment's files as a sign (C23.4). |
+| `GET`, `HEAD`, `DELETE` | `/api/comments/files/:id` | Outside device scope | Legacy route policy | — | Opens a file of a comment, or puts one aside that no comment has taken, in the browser. The iPad can't open them yet (C23.4). |
 | `POST` | `/api/pages/:pageId/synced-blocks` | Outside device scope | Legacy route policy | — | Legacy browser and API handler outside device scope. |
 | `HEAD` | `/api/pages/all` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |
 | `GET` | `/api/pages/all` | Outside device scope | Legacy route policy | — | Legacy browser and API handler outside device scope. |

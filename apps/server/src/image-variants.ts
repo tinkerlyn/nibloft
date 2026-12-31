@@ -3,7 +3,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import type { FastifyReply } from "fastify";
 import { IMAGE_WIDTHS } from "@nibloft/shared";
-import type { AttachmentRow } from "./attachments.js";
+import type { AttachmentRow, StoredFile } from "./attachments.js";
 import { fileStore } from "./files.js";
 import { isNoStore, isNotModified, KEPT_FILE } from "./http.js";
 
@@ -158,7 +158,7 @@ async function makeVariant(dataDir: string, a: Pick<AttachmentRow, "id" | "size"
  * It must not return the reply itself: `await` on a reply waits for the end of the answer and gives undefined, so the
  * caller would take a copy it has just sent for none, and open the original too.
  */
-export async function sendImageVariant(reply: FastifyReply, dataDir: string, a: AttachmentRow, width: number): Promise<boolean> {
+export async function sendImageVariant(reply: FastifyReply, dataDir: string, a: StoredFile, width: number): Promise<boolean> {
   let stat: fs.Stats;
   let file: string | null;
   try {

@@ -63,6 +63,12 @@ export class InstanceBackupError extends Error {
   }
 }
 
+/** Every file in the store: those of pages, and those of comments, which a copy from before there were any doesn't have. */
+function storedFiles(database: Database.Database, columns: string) {
+  const tables = database.prepare<[], string>("SELECT name FROM sqlite_schema WHERE type = 'table' AND name IN ('attachments', 'comment_attachments')").pluck().all();
+  return `${tables.map((table) => `SELECT ${columns} FROM ${table}`).join(" UNION ALL ")} ORDER BY id`;
+}
+
 function readSnapshot(file: string, verify: boolean) {
   const snapshot = new Database(file, { readonly: true, fileMustExist: true });
   try {
@@ -72,7 +78,7 @@ function readSnapshot(file: string, verify: boolean) {
       deepStrictEqual(snapshot.pragma("journal_mode", { simple: true }), "delete");
       deepStrictEqual(snapshot.prepare("SELECT rotate_on_start FROM sync_instance WHERE id = 1").pluck().get(), 1);
     }
-    const attachments = snapshot.prepare<[], Attachment>("SELECT id, size AS bytes, sha256, mime_type AS mimeType FROM attachments ORDER BY id").all();
+    const attachments = snapshot.prepare<[], Attachment>(storedFiles(snapshot, "id, size AS bytes, sha256, mime_type AS mimeType")).all();
     const localRefs = snapshot
       .prepare<[], LocalReference>(
         `
@@ -163,7 +169,7 @@ async function copySnapshot(app: FastifyInstance, destination: string, folderAtt
       ? inventory(
           app.config.dataDir,
           source
-            .prepare("SELECT id FROM attachments")
+            .prepare(storedFiles(source, "id"))
             .pluck()
             .all()
             .map((id) => {

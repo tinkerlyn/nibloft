@@ -1,8 +1,7 @@
-import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MutableRefObject } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type MutableRefObject } from "react";
 import { Check, MessageSquare, MoreHorizontal, RotateCcw, TextQuote, X } from "lucide-react";
 import type { JSONContent } from "@tiptap/core";
 import { intlLocale, t, type CommentFormat, type CommentInfo, type CommentThread, type UserDirectoryEntry } from "@nibloft/shared";
-import type { CommentText } from "@nibloft/shared/comment-format";
 import { api } from "../lib/api";
 import { useUserDirectory } from "../lib/queries";
 import { useSession } from "../lib/session";
@@ -17,6 +16,7 @@ import { toastError } from "../components/Toasts";
 import { code } from "../lib/screens";
 import type { CommentStart } from "./CommentEditor";
 import { MentionedPerson } from "./MentionedPerson";
+import { filesIn } from "./pastedFiles";
 
 /** With the first comment that has formatting. */
 const formatted = code(() => import("./FormattedComment"));
@@ -27,6 +27,8 @@ const commentEditor = code(() => import("./CommentEditor"));
 interface Written {
   body: string;
   format?: CommentFormat;
+  /** By id. Without them, a comment keeps those it has. */
+  files?: string[];
 }
 
 /** A passage picked in the page, waiting for its first comment. */
@@ -311,9 +313,9 @@ function Comment({ comment, pageId, threadId, canComment }: { comment: CommentIn
             setEditing(false);
           }}
         />
-      ) : comment.format === "markdown" ? (
+      ) : comment.format === "markdown" || filesOf(comment).length ? (
         <div className="pl-7 text-neutral-800 dark:text-neutral-200">
-          <Formatted body={comment.body} pageId={pageId} />
+          <Formatted comment={comment} pageId={pageId} />
         </div>
       ) : (
         <PlainText body={comment.body} className="pl-7 text-neutral-800 dark:text-neutral-200" />
@@ -357,13 +359,24 @@ function PlainText({ body, className = "" }: { body: string; className?: string 
   );
 }
 
-/** One with formatting. Until the code for it is there, and if it can't be loaded, the text with its signs can be read. */
-function Formatted({ body, pageId }: { body: string; pageId: string }) {
+/** None in a copy that was kept for offline before comments had files. */
+const filesOf = (comment: CommentInfo): CommentInfo["files"] => comment.files ?? [];
+
+/** One with formatting or files. Until the code for it is there, and if it can't be loaded, the text with its signs can be read. */
+function Formatted({ comment, pageId }: { comment: CommentInfo; pageId: string }) {
+  const { body, format } = comment;
   const { module } = usePart(formatted);
   if (!module) return <PlainText body={body} />;
+  if (format !== "markdown")
+    return (
+      <>
+        <PlainText body={body} />
+        <module.FilesUnder files={filesOf(comment)} placed={[]} />
+      </>
+    );
   return (
     <div className="nt-comment" data-comment-formatted>
-      <module.FormattedComment body={body} pageId={pageId} />
+      <module.FormattedComment body={body} files={filesOf(comment)} pageId={pageId} />
     </div>
   );
 }
@@ -389,7 +402,7 @@ function Composer({
   onCancel?: () => void;
   placeholder?: string;
   /** The comment that is edited. */
-  initial?: CommentText;
+  initial?: CommentInfo;
   submitLabel?: string;
   autoFocus?: boolean;
   /** What its text is kept under, while the page keeps drafts. */
@@ -409,7 +422,7 @@ function Composer({
   const [editor, setEditor] = useState<CommentStart | null>(() => {
     if (!commentEditor.loaded()) return null;
     if (kept?.doc) return { comment: { body: "", format: "plain" }, doc: kept.doc, focus: !!autoFocus };
-    return autoFocus && !kept ? { comment: { body: initial, format: edited?.format ?? "plain" }, focus: true } : null;
+    return autoFocus && !kept ? { comment: { body: initial, format: edited?.format ?? "plain" }, focus: true, files: edited && filesOf(edited) } : null;
   });
   useEffect(() => {
     // The editor keeps its own (`onChange`).
@@ -473,6 +486,15 @@ function Composer({
   const [wanted, setWanted] = useState(0);
   const composing = useRef(false);
   const takeOver = useRef(() => {});
+  // Files are for the editor: it takes them over.
+  const dropped = useRef<File[]>([]);
+  function onFiles(e: ClipboardEvent | DragEvent, data: DataTransfer) {
+    const files = filesIn(data);
+    if (!files.length) return;
+    e.preventDefault();
+    dropped.current.push(...files);
+    setWanted((n) => n + 1);
+  }
   takeOver.current = () => {
     const field = ref.current;
     if (!field || composing.current || busy || editor || !commentEditor.loaded()) return;
@@ -482,8 +504,11 @@ function Composer({
     setEditor({
       comment: { body: written.current ? withIds(text) : initial, format: edited?.format ?? "plain" },
       caret: written.current ? caret : undefined,
-      focus: document.activeElement === field,
+      focus: document.activeElement === field || !!dropped.current.length,
+      files: edited && filesOf(edited),
+      added: dropped.current,
     });
+    dropped.current = [];
   };
   useEffect(() => {
     if (!wanted) return;
@@ -581,6 +606,8 @@ function Composer({
         onChange={(e) => onChange(e.target.value, e.target.selectionStart)}
         onKeyDown={onKeyDown}
         onFocus={() => setWanted((n) => n + 1)}
+        onPaste={(e) => onFiles(e, e.clipboardData)}
+        onDrop={(e) => onFiles(e, e.dataTransfer)}
         onCompositionStart={() => (composing.current = true)}
         onCompositionEnd={() => {
           composing.current = false;

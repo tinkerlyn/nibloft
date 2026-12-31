@@ -1,6 +1,6 @@
 import { eq, sql } from "drizzle-orm";
 import { t, type MobileCommandOutcome, type MobileCommandTarget, type MobilePersonalCommand } from "@nibloft/shared";
-import { commentToStore } from "../../comments.js";
+import { commentToStore, filesOfComments } from "../../comments.js";
 import type { DbLike } from "../../db/index.js";
 import { commentThreads } from "../../db/schema.js";
 import { HttpError } from "../../http.js";
@@ -129,7 +129,9 @@ function writeComment(ctx: CommandContext, command: Write, appUrl: string): Appl
   const { comment, thread } = ownedComment(tx, actor.userId, id);
   const location = { threadId: thread.id, commentId: id, pageId: thread.pageId };
   if (command.type === "comment.delete") {
+    const files = filesOfComments(tx, [id]).get(id);
     deleteComment(tx, comment);
+    if (files) enqueueEffect(tx, actor, command.id, { type: "personal_comment_files", removed: files.map((file) => file.id) });
     return { ...location, target: revisions.project(id, comment.createdAt.getTime(), 0, new Map()).snapshot() };
   }
 

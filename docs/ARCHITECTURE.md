@@ -141,6 +141,13 @@ The text of a comment is a small part of Markdown (or plain text) that `packages
 writes; every list of comments comes from `comments.ts` on the server, and the web draws them with `comments/FormattedComment.tsx`,
 without the editor. See [TRACKER_CONTRACTS.md](TRACKER_CONTRACTS.md), "Keys in texts".
 
+The pictures and files of comments (`comment-files.ts`, table `comment_attachments`) are kept apart from those of pages, since
+whoever may comment can add them, also without editing the page. A file is given out when `comments.ts` gives its
+comment to the person who asks, at that moment, and by nothing else: not as an attachment of the page, not to a public link.
+What a comment is told as in a notification, an e-mail, the activity or a backlink says that it has some, not what they are
+called. They are in the same store as attachments and count the same way (migration 0107); the sweep that removes files
+nobody has any more also deletes those that waited a day for a comment.
+
 Server-side writes to an existing Document (including the API's Markdown and MCP content tools) use
 `writeContent` or `appendContent` in `collab.ts`, so that people with the page open see the change arrive like anyone
 else's. `markdown.ts` and `markdown-in.ts` turn content into Markdown and back; `history.ts` keeps versions.

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { COMMENT_FORMATS, type CommentFormat, type CommentInfo, type CommentNotification, type CommentThread } from "./comments.js";
+import { COMMENT_FORMATS, type CommentFile, type CommentFormat, type CommentInfo, type CommentNotification, type CommentThread } from "./comments.js";
 import { mobileCommandFieldRevisionSchema } from "./mobile-catalog.js";
 import { savedSearchInput, type SavedSearch } from "./pages.js";
 import type { Reminder } from "./dates.js";
@@ -66,9 +66,16 @@ export type MobilePersonalCategory = (typeof MOBILE_PERSONAL_CATEGORIES)[number]
 export type MobilePersonalLimit = { category: MobilePersonalCategory; reason: "projection_limit" };
 
 type Editable = { target: MobileCommandTarget | null };
-/** `format` comes only with a comment that isn't plain. An app that doesn't know it shows the text with its marks. */
-type DeviceComment = Omit<CommentInfo, "format"> & { format?: CommentFormat };
-export const deviceComment = ({ format, ...comment }: CommentInfo): DeviceComment => (format === "plain" ? comment : { ...comment, format });
+/**
+ * `format` comes only with a comment that isn't plain, and `files` only with one that has some. An app that doesn't know them
+ * shows the text with its marks.
+ */
+type DeviceComment = Omit<CommentInfo, "format" | "files"> & { format?: CommentFormat; files?: CommentFile[] };
+export const deviceComment = ({ format, files, ...comment }: CommentInfo): DeviceComment => ({
+  ...comment,
+  ...(format !== "plain" && { format }),
+  ...(files.length && { files }),
+});
 export type MobilePersonalComment = DeviceComment & Editable;
 export type MobilePersonalCommentThread = Omit<CommentThread, "comments"> & Editable & { comments: MobilePersonalComment[] };
 type Thread = Omit<CommentThread, "comments">;
@@ -118,6 +125,19 @@ const comment = z.object({
   authorAvatarUrl: z.string().nullable(),
   body: z.string(),
   format: z.enum(COMMENT_FORMATS).optional(),
+  files: z
+    .array(
+      z.object({
+        id: pageId,
+        filename: z.string(),
+        mimeType: z.string(),
+        size: z.number(),
+        url: z.string(),
+        width: z.number().nullable(),
+        height: z.number().nullable(),
+      }),
+    )
+    .optional(),
   createdAt: z.string(),
   editedAt: z.string().nullable(),
 });

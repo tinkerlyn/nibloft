@@ -1,12 +1,13 @@
 import { and, asc, desc, eq, gte, inArray, sql, type SQL } from "drizzle-orm";
-import { commentBodyInput } from "@nibloft/shared";
-import { commentAsText, mentionedIn, pagesLinkedIn, storedComment, type CommentText } from "@nibloft/shared/comment-format";
+import { commentBodyInput, commentFileUrl, currentLocale, isCommentPicture, tIn, type CommentFile, type Locale } from "@nibloft/shared";
+import { commentAsText, commentFileSign, mentionedIn, pagesLinkedIn, storedComment, type CommentText } from "@nibloft/shared/comment-format";
 import type { DbLike } from "./db/index.js";
-import { commentLinks, comments, commentThreads, users } from "./db/schema.js";
+import { commentAttachments, commentLinks, comments, commentThreads, users } from "./db/schema.js";
 import { parseBody } from "./http.js";
 import { readablePageLabels } from "./item-links.js";
 
 export type CommentRow = typeof comments.$inferSelect;
+export type CommentFileRow = typeof commentAttachments.$inferSelect;
 type Which = { page: string } | { threads: string[] } | { ids: string[] } | { linkingTo: string };
 type Asked = Which & {
   /** Who gets to read them. That they may read the page is asked before. */
@@ -54,6 +55,34 @@ export function listComments(db: DbLike, { since, order = "oldest", after, limit
     .all();
 }
 
+/** The files of comments that somebody was given (`listComments`), by comment, each in the order of its comment. */
+export function filesOfComments(db: DbLike, commentIds: string[]): Map<string, CommentFileRow[]> {
+  const found = new Map<string, CommentFileRow[]>();
+  if (!commentIds.length) return found;
+  const rows = db
+    .select()
+    .from(commentAttachments)
+    .where(sql`${commentAttachments.commentId} IN (SELECT value FROM json_each(${JSON.stringify(commentIds)}))`)
+    .orderBy(asc(commentAttachments.position))
+    .all();
+  for (const row of rows) {
+    const list = found.get(row.commentId!);
+    if (list) list.push(row);
+    else found.set(row.commentId!, [row]);
+  }
+  return found;
+}
+
+export const toCommentFile = ({ id, filename, mimeType, size, width, height }: CommentFileRow): CommentFile => ({
+  id,
+  filename,
+  mimeType,
+  size,
+  url: commentFileUrl(id),
+  width,
+  height,
+});
+
 type CommentUser = { id: string; name: string; avatar: string | null };
 export type CommentNames = ReadonlyMap<string, CommentUser>;
 
@@ -73,16 +102,45 @@ export function commentNames(db: DbLike, ids: string[]): CommentNames {
  * These comments as text without formatting, as a person reads them: whom they mention by name, and the pages they link to
  * by key and title as far as that person may see them, and the token of the request if it was made with one: what is made
  * for somebody else goes through `withoutTokenScope`. For every place that shows a comment without its formatting.
+ *
+ * That it has pictures or files is said after the text, never what they are called. `fit` shortens the text before that, so
+ * that it isn't cut off. The words are in `locale`, that of the request if not given.
  */
-export function commentTexts(db: DbLike, userId: string, list: CommentText[]): string[] {
+export function commentTexts(
+  db: DbLike,
+  userId: string,
+  list: (CommentText & { id: string })[],
+  { fit = (text) => text, locale = currentLocale() }: { fit?: (text: string) => string; locale?: Locale } = {},
+): string[] {
   const names = commentNames(db, list.flatMap(mentionedIn));
   const linked = new Set(list.flatMap(pagesLinkedIn));
   const labels = linked.size ? readablePageLabels(db, userId, linked) : new Map<string, string>();
-  return list.map((comment) => commentAsText(comment, { person: (id) => names.get(id)?.name, page: (id) => labels.get(id) }));
+  const files = filesOfComments(
+    db,
+    list.map(({ id }) => id),
+  );
+  return list.map((comment) => {
+    const text = fit(commentAsText(comment, { person: (id) => names.get(id)?.name, page: (id) => labels.get(id), file: () => "" }));
+    const has = files.get(comment.id);
+    return has ? `${text}${text && " "}[${sayFiles(has, locale)}]` : text;
+  });
 }
 
-/** What is stored of a comment somebody sends. */
-export function commentToStore(sent: CommentText, appUrl: string): CommentText {
+/** "2 pictures, file" */
+function sayFiles(files: CommentFileRow[], locale: Locale): string {
+  const pictures = files.filter(isCommentPicture).length;
+  return [
+    ...(pictures ? [tIn(locale, "comments.somePictures", { count: pictures })] : []),
+    ...(files.length > pictures ? [tIn(locale, "comments.someFiles", { count: files.length - pictures })] : []),
+  ].join(", ");
+}
+
+/**
+ * What is stored of a comment somebody sends. One of nothing but files is the places of these files, so that no comment is
+ * without a text, for whoever reads only that.
+ */
+export function commentToStore(sent: CommentText, appUrl: string, files: string[] = []): CommentText {
+  if (!sent.body && files.length) return { body: files.map(commentFileSign).join("\n"), format: "markdown" };
   const { body, format } = storedComment(sent, appUrl);
   // Written anew, it can have become longer than a comment may be.
   return body === sent.body ? { body, format } : { ...parseBody(commentBodyInput, { body }), format };

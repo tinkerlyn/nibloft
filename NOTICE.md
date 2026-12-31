@@ -273,3 +273,5 @@ Newest last. Keep this list up to date with each significant change.
   columns, the header with its pinned properties, layouts for the rows with certain values, and sections with views. Sections of plugins, which the iPad can't show yet, stay.
 - 2026-12-31: somebody who was given only a row of a database is no longer sent the steps of the database's buttons, such as the
   address of a webhook. They can press the buttons as before.
+- 2026-12-31: comments can have pictures and files on the web: paste, drop or pick them, up to ten in a comment. Whoever may comment
+  can add them, whoever can read the comment can open them, and they are deleted with it.

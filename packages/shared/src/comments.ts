@@ -16,9 +16,31 @@ export interface CommentInfo {
   body: string;
   /** "plain": shown as it is written, whatever is in it. */
   format: CommentFormat;
+  /** In the order of the comment. Those without a place in its text are shown under it. */
+  files: CommentFile[];
   createdAt: string;
   editedAt: string | null;
 }
+
+/** A picture or a file of a comment. Whoever can read the comment can open it, and nobody else. */
+export interface CommentFile {
+  id: string;
+  filename: string;
+  mimeType: string;
+  /** Bytes. */
+  size: number;
+  url: string;
+  /** Of a picture, as it is shown. Null for any other file. */
+  width: number | null;
+  height: number | null;
+}
+
+/** What a comment shows as a picture. Every other file is offered to be saved. */
+export const isCommentPicture = ({ mimeType }: Pick<CommentFile, "mimeType">) => COMMENT_PICTURES.has(mimeType);
+const COMMENT_PICTURES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp", "image/avif"]);
+export const commentFileUrl = (id: string) => `/api/comments/files/${id}`;
+/** Files of one comment. */
+export const COMMENT_FILES_MAX = 10;
 
 export interface CommentThread {
   id: string;
@@ -53,18 +75,26 @@ export const COMMENT_MAX = 10_000;
 const body = z.string().trim().min(1).max(COMMENT_MAX);
 const format = z.enum(COMMENT_FORMATS);
 const position = z.string().min(1).max(2000);
+/** A comment with files needs no words. */
+const words = z.string().trim().max(COMMENT_MAX);
+/** The comment's files from now on, by the ids that sending them gave. */
+const files = z.array(z.uuid()).max(COMMENT_FILES_MAX);
+const saysSomething = ({ body, files }: { body: string; files?: string[] }) => !!body || !!files?.length;
 
-export const createThreadInput = z.object({
-  body,
-  format: format.default("plain"),
-  anchor: z.object({ start: position, end: position }).nullable().default(null),
-  quote: z.string().max(1000).default(""),
-});
+export const createThreadInput = z
+  .object({
+    body: words,
+    format: format.default("plain"),
+    files: files.default([]),
+    anchor: z.object({ start: position, end: position }).nullable().default(null),
+    quote: z.string().max(1000).default(""),
+  })
+  .refine(saysSomething, { path: ["body"] });
 /** As the iPad sends it: what it writes is plain, and what it changes keeps its format. */
 export const commentBodyInput = z.object({ body });
-export const replyInput = z.object({ body, format: format.default("plain") });
-/** Without `format`, the comment keeps the one it has. */
-export const editCommentInput = z.object({ body, format: format.optional() });
+export const replyInput = z.object({ body: words, format: format.default("plain"), files: files.default([]) }).refine(saysSomething, { path: ["body"] });
+/** Without `format`, the comment keeps the one it has, and without `files` those it has. */
+export const editCommentInput = z.object({ body: words, format: format.optional(), files: files.optional() }).refine(saysSomething, { path: ["body"] });
 export const resolveThreadInput = z.object({ resolved: z.boolean() });
 
 export const MENTION_ID = "[A-Za-z0-9-]{1,64}";

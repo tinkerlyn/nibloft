@@ -3,7 +3,7 @@ import { z } from "zod";
 import { and, eq, sql } from "drizzle-orm";
 import { atLeast, deviceComment, mobilePersonalCommentHeads, mobilePersonalCommentPage, t, type MobilePersonalCommentThread } from "@nibloft/shared";
 import type { DbLike } from "../../db/index.js";
-import { commentNames, listComments } from "../../comments.js";
+import { commentNames, filesOfComments, listComments } from "../../comments.js";
 import { commentThreads } from "../../db/schema.js";
 import { HttpError } from "../../http.js";
 import { commentPageAccess, projectCommentThread } from "../../routes/comments.js";
@@ -85,6 +85,10 @@ export function personalCommentPage(db: DbLike, principal: MobilePrincipal, quer
       row,
       items.map(({ row: comment }) => comment),
       names,
+      filesOfComments(
+        db,
+        items.map(({ row: comment }) => comment.id),
+      ),
     );
     const target = editable ? threadState(db, revisions, row).snapshot() : null;
     const fragment: MobilePersonalCommentThread = { ...projected, comments: [], target };

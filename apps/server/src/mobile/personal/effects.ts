@@ -1,4 +1,5 @@
 import type { FastifyInstance } from "fastify";
+import { cleanDeletedAttachments } from "../../attachments.js";
 import { readContent } from "../../collab.js";
 import { deliverCommentPushes, type CommentPush } from "../../routes/comments.js";
 import { personalEventRecipients } from "./recipients.js";
@@ -6,6 +7,7 @@ import { personalEventRecipients } from "./recipients.js";
 export type PersonalEffect =
   | { type: "personal_task"; pageId: string }
   | { type: "personal_comment"; deliveries: CommentPush[] }
+  | { type: "personal_comment_files"; removed: string[] }
   | {
       type: "personal_timer";
       userId: string;
@@ -26,6 +28,7 @@ export function deliverPersonalEffect(app: FastifyInstance, effect: PersonalEffe
     }
     return;
   }
+  if (effect.type === "personal_comment_files") return cleanDeletedAttachments(app.db, app.config.dataDir, effect.removed);
   return deliverCommentPushes(
     app,
     effect.deliveries.filter(({ userId, pageId }) => personalEventRecipients(app.db, { kind: "reminder", userId, pageId }).size),
