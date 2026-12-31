@@ -1,8 +1,33 @@
 import ExpoModulesCore
+import React
 import UIKit
 
+/// Holds a column's React content. React Native hears touches through one recognizer on its root view. In a narrow window
+/// UIKit shows the inspector as a sheet, outside that root view, so the slot brings a recognizer of its own. It listens
+/// only while no view above the slot has one: two of them would hear every tap twice.
+private final class ReactSlot: UIView {
+  private let touches = RCTSurfaceTouchHandler()
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    touches.isEnabled = false
+    touches.attach(to: self)
+  }
+
+  @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+
+  /// UIKit moves the column between the split view and the sheet, not always with a call to the views inside. It looks
+  /// for the touched view before it picks the recognizers, so decide here, for each touch.
+  override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+    let above = sequence(first: superview, next: { $0?.superview }).compactMap { $0 }
+    let heard = above.contains { $0.gestureRecognizers?.contains { $0 is RCTSurfaceTouchHandler } == true }
+    if touches.isEnabled == heard { touches.isEnabled = !heard }
+    return super.hitTest(point, with: event)
+  }
+}
+
 private final class ContentColumn: UIViewController {
-  let slot = UIView()
+  let slot = ReactSlot()
   var didLayout: () -> Void = {}
 
   override func viewWillAppear(_ animated: Bool) {
@@ -73,6 +98,8 @@ final class ShellView: ExpoView, UISplitViewControllerDelegate, UIDropInteractio
   private let dropLabel = UILabel()
   private let page = ContentColumn()
   private let inspector = ContentColumn()
+  /// What lay on top of the inspector's sheet when the window grew, lowest first.
+  private var onInspector: [UIViewController] = []
   private let pageDownload = PageDownloadButton()
   private lazy var back = button("back", symbol: "chevron.left", label: "back")
   private lazy var forward = button("forward", symbol: "chevron.right", label: "forward")
@@ -122,7 +149,11 @@ final class ShellView: ExpoView, UISplitViewControllerDelegate, UIDropInteractio
     dropLabel.autoresizingMask = [.flexibleWidth, .flexibleHeight]
     dropHighlight.addSubview(dropLabel)
     page.didLayout = { [weak self] in self?.reportBounds() }
-    inspector.didLayout = { [weak self] in self?.reportBounds() }
+    inspector.didLayout = { [weak self] in
+      guard let self else { return }
+      reportBounds()
+      if !onInspector.isEmpty { DispatchQueue.main.async { [weak self] in self?.returnSheets() } }
+    }
     sidebar.send = { [weak self] in self?.onShellEvent($0) }
     split.send = { [weak self] id in self?.route(id) }
   }
@@ -251,6 +282,7 @@ final class ShellView: ExpoView, UISplitViewControllerDelegate, UIDropInteractio
     let inspectorOpen = config.inspector != "closed"
     if !inspectorOpen && split.viewController(for: .inspector) != nil {
       split.hide(.inspector)
+      onInspector = []
     }
     if split.isCollapsed {
       if compactVersion != config.compactVersion {
@@ -271,6 +303,8 @@ final class ShellView: ExpoView, UISplitViewControllerDelegate, UIDropInteractio
     if inspectorOpen {
       if split.viewController(for: .inspector) == nil {
         split.setViewController(inspector, for: .inspector)
+        // A collapsed split view ignores `show` for a column it has not laid out yet, and the sheet would not open.
+        if split.isCollapsed { split.view.layoutIfNeeded() }
       }
       if !split.isShowing(.inspector) { split.show(.inspector) }
     }
@@ -460,7 +494,34 @@ final class ShellView: ExpoView, UISplitViewControllerDelegate, UIDropInteractio
     reportBounds()
   }
 
+  /// UIKit is about to turn the inspector's sheet into a column again.
+  func splitViewController(_ svc: UISplitViewController, displayModeForExpandingToProposedDisplayMode proposed: UISplitViewController.DisplayMode) -> UISplitViewController.DisplayMode {
+    onInspector = []
+    var next = inspector.presentedViewController
+    // A popover has lost its anchor by then; the view it belongs to opens it again.
+    while let sheet = next, !sheet.isBeingDismissed, sheet.modalPresentationStyle != .popover {
+      onInspector.append(sheet)
+      next = sheet.presentedViewController
+    }
+    return proposed
+  }
+
+  /// Along with the inspector's sheet UIKit drops what lies on top of it and does not tell React Native. A sheet that is
+  /// open for React would be gone, with what was typed in it, so it comes back once the column is on screen.
+  private func returnSheets() {
+    guard let sheet = onInspector.first, sheet.presentingViewController == nil, inspector.view.window != nil else { return }
+    onInspector.removeFirst()
+    var top: UIViewController = inspector
+    while let next = top.presentedViewController { top = next }
+    top.present(sheet, animated: false) { [weak self] in self?.returnSheets() }
+  }
+
   func splitViewControllerDidExpand(_ svc: UISplitViewController) {
+    DispatchQueue.main.async { [weak self] in
+      // A sheet that UIKit left alone must not come back after it was closed.
+      self?.onInspector.removeAll { $0.presentingViewController != nil }
+      self?.returnSheets()
+    }
     reportBounds()
   }
 
@@ -474,6 +535,9 @@ final class ShellView: ExpoView, UISplitViewControllerDelegate, UIDropInteractio
 
   func splitViewController(_ svc: UISplitViewController, didHide column: UISplitViewController.Column) {
     if column == .primary { reportSidebarVisibility() }
+    // The sheet was swiped down: React must know, or the next tap on the inspector's button would only close it "again".
+    // With more than one column UIKit also hides it for a moment while the window changes size.
+    if column == .inspector, split.isCollapsed, let config, config.inspector != "closed" { onShellEvent(["action": "inspectorHidden"]) }
   }
 
   private func reportSidebarVisibility() {

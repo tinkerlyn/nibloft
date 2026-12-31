@@ -300,7 +300,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
   const [notice, setNotice] = useState(0);
   const [pendingPage, setPendingPage] = useState<{ id: string; pane: PaneId }>();
   const [closed, setClosed] = useState<ReadonlySet<string>>(() => new Set(collapsedSpaces(sceneKey)));
-  const [sharingId, setSharingId] = useState<string>();
+  const [sharingTarget, setSharingTarget] = useState<{ id: string; /** Opened with the inspector's own button. */ inspector?: boolean }>();
   const spaceTransition = preferences.beforeAccountChange;
   const [spaceSettings, setSpaceSettings] = useState<{ id?: string }>();
   const [move, setMove] = useState<PageFrame>();
@@ -506,18 +506,32 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
     : [];
   if (inferenceAction) titleMenu.push({ id: inferenceAction, title: t("inference.title"), group: 1 });
   const sharing = supportsSharing(server?.descriptor.operations);
-  const sharingPage = sharing && sharingId ? catalog.pages.get(sharingId) : undefined;
+  const sharingPage = sharing && sharingTarget ? catalog.pages.get(sharingTarget.id) : undefined;
   const shareClient = useMemo(() => sharingClient(connection.forAccount(account.identity).request), [account.identity]);
   const syncSharing = useCallback(async () => {
     await replica.engine?.sync();
   }, [replica.engine]);
+  const sharingSheet = sharingPage && canReadShares(sharingPage.role) && replica.engine && (
+    <SharingSheet
+      // The page's bell beside it has the page's ID as its key.
+      key={"sharing:" + sharingPage.id}
+      pageId={sharingPage.id}
+      accountId={account.identity.userId}
+      title={pageTitle(sharingPage, t)}
+      permission={{ role: sharingPage.role, guest, online: replica.canPrefetch }}
+      client={shareClient}
+      cache={replica.engine.sharing}
+      sync={syncSharing}
+      close={() => setSharingTarget(undefined)}
+    />
+  );
   const types = useMemo(() => PAGE_TYPES.filter((type) => server?.descriptor.pageTypes.creatable.includes(type)), [server]);
   const rowTypes = useMemo(() => types.filter((type) => type === "file" || operations?.commands?.rows), [types, operations]);
   const plugins = usePluginCatalog();
   const filePages = useFilePages(replica.engine, replica.tree.fileCreates, replica.offline, t, focusedPane, ensureExpanded, setPendingPage, operations?.commands?.offlineFile === true);
-  function openSharing(frame: PageFrame) {
+  function openSharing(frame: PageFrame, inspector = false) {
     const destination = pageShareDestination(frame.role, guest, sharing);
-    if (destination === "private") setSharingId(frame.id);
+    if (destination === "private") setSharingTarget({ id: frame.id, inspector });
     if (destination === "link") void Share.share({ url: account.identity.issuer + "/page/" + encodeURIComponent(frame.id) }).catch(() => undefined);
   }
 
@@ -1180,6 +1194,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
       });
       return;
     }
+    if (action === "inspectorHidden") return shell.inspector.hide();
     if (action === "restoreWorkspace") return setPendingRestore({ snapshot: event.text });
     if (action === "sidebarVisibility") {
       if (event.sidebar === sidebarVisible) return;
@@ -2359,7 +2374,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
           tabs={inspectorTabItems}
           selected={inspectedRow ? undefined : tab}
           onSelect={showInspector}
-          onShare={page && canReadShares(page.role) ? () => openSharing(page) : undefined}
+          onShare={page && canReadShares(page.role) ? () => openSharing(page, true) : undefined}
         >
           {inspectorVisible && inspectedRow ? (
             <DatabaseRowPage
@@ -2389,6 +2404,8 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
           ) : (
             <UnavailableInspector title={activeTab?.title ?? t("mobileSidebar.inspector")} symbol="sidebar.right" />
           )}
+          {/* In a narrow window the inspector is a sheet itself, and only from inside it can another one open on top. */}
+          {sharingTarget?.inspector && sharingSheet}
         </InspectorPane>
       </NativeShell>
       <SidebarTimer shell={nativeShell} />
@@ -2489,19 +2506,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
         />
       )}
       {!timerOpen && <TimerFeedback />}
-      {sharingPage && canReadShares(sharingPage.role) && replica.engine && (
-        <SharingSheet
-          key={sharingPage.id}
-          pageId={sharingPage.id}
-          accountId={account.identity.userId}
-          title={pageTitle(sharingPage, t)}
-          permission={{ role: sharingPage.role, guest, online: replica.canPrefetch }}
-          client={shareClient}
-          cache={replica.engine.sharing}
-          sync={syncSharing}
-          close={() => setSharingId(undefined)}
-        />
-      )}
+      {!sharingTarget?.inspector && sharingSheet}
       {coverPage && canEditPageTitle(coverPage) && pageEdits && operations?.commands?.setCover && (
         <CoverSheet
           key={coverPage.id}
