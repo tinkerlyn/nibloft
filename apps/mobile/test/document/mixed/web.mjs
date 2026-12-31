@@ -375,7 +375,8 @@ function webTab(page) {
     async comment(from, to, body) {
       await tab.selectText(from, to);
       await page.locator("[data-comment-button]").click();
-      const box = page.locator("[data-comment-draft] textarea");
+      // A plain field stands there until the editor for comments is loaded, and that takes its place.
+      const box = page.locator('[data-comment-draft] [data-comment-input][contenteditable="true"]');
       await box.fill(body);
       await box.press("Enter");
       await page.locator("[data-comment-draft]").waitFor({ state: "detached" });
