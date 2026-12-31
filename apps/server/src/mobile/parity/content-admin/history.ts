@@ -16,8 +16,16 @@ import {
 import { requestChange } from "../../../change-context.js";
 import type { DbLike } from "../../../db/index.js";
 import { pages } from "../../../db/schema.js";
-import { finishHistoryRestore, getSnapshot, listVersions, prepareHistoryRestore, recordSnapshot, requireHistoryPage, shownSnapshot } from "../../../history.js";
-import { HttpError, notFound, parseBody } from "../../../http.js";
+import {
+  finishHistoryRestore,
+  listVersions,
+  prepareHistoryRestore,
+  recordSnapshot,
+  requireHistoryPage,
+  requireVersion,
+  shownSnapshot,
+} from "../../../history.js";
+import { HttpError, parseBody } from "../../../http.js";
 import { getPageMeta } from "../../../pages.js";
 import { syncReminders } from "../../../reminders.js";
 import { recordChanges } from "../../../row-changes.js";
@@ -76,7 +84,7 @@ export function historyRoutes(app: FastifyInstance) {
       recheckMobileAccess(tx, req);
       requireHistoryPage(tx, req.mobilePrincipal!.user.id, id, "viewer");
       const incarnation = mobileGeneration(tx);
-      const versions = listVersions(tx, id, { limit: limit + 1, offset });
+      const versions = listVersions(tx, req.mobilePrincipal!.user.id, id, { limit: limit + 1, offset });
       return {
         versions: versions.slice(0, limit),
         nextOffset: versions.length > limit ? offset + limit : null,
@@ -91,8 +99,7 @@ export function historyRoutes(app: FastifyInstance) {
     return db.transaction((tx) => {
       recheckMobileAccess(tx, req);
       requireHistoryPage(tx, req.mobilePrincipal!.user.id, id, "viewer");
-      const snapshot = getSnapshot(tx, id, versionId);
-      if (!snapshot) throw notFound();
+      const snapshot = requireVersion(tx, req.mobilePrincipal!.user.id, id, versionId);
       return { ...shownSnapshot(tx, req.mobilePrincipal!.user.id, snapshot), title: snapshot.title };
     });
   });

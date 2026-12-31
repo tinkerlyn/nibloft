@@ -104,8 +104,10 @@ it("leaves access to a part of a database switched off, but for the tests that a
   // The value in the code: this file never turns it on.
   expect(partialDatabases).toEqual({ on: false });
   expect(uses(/partialDatabases/g)).toEqual({
-    "src/access-columns.ts": 2,
-    "src/permissions.ts": 2,
+    // Setting the column, and showing the past of an item to those who came to it later.
+    "src/access-columns.ts": 4,
+    // Also the names of tokens, and that others have access from above: what is told of a page shared by itself stays as it is.
+    "src/permissions.ts": 4,
     // Writing with rights on a part: nowhere else is asked whether they count.
     "src/row-rights.ts": 10,
   });

@@ -74,6 +74,7 @@ test("every kind, source and change of a cell has its sentence in every language
     ),
     { type: "comment", id: "c", at: "", person: anna, threadId: "t", reply: true, text: "" },
     { type: "text", id: "t", at: "", person: anna, agent: "Claude", restored: false },
+    { type: "text", id: "t", at: "", person: anna, agent: "", restored: false },
   ];
   for (const locale of LOCALES)
     for (const entry of entries) {
@@ -121,6 +122,11 @@ test("says who and by which way", () => {
   assert.deepEqual(said({ source: "github", via: { type: "github", name: null }, person: null }), ["whoGithub"]);
   assert.deepEqual(said({ source: "import" }), ["Anna", "wayImport"]);
   assert.deepEqual(said({ source: "unknown", person: null }), [null]);
+  const text = (agent: string | null) => activityLine({ type: "text", id: "t", at: "", person: anna, agent, restored: false }).ways;
+  assert.deepEqual(text("Claude"), [{ text: "itemActivity.wayToken", name: "Claude" }]);
+  // An app wrote it, and the reader isn't told what its owner calls it.
+  assert.deepEqual(text(""), [{ text: "itemActivity.wayApi" }]);
+  assert.deepEqual(text(null), []);
 });
 
 test("a list that a new type emptied was emptied by that, not by hand", () => {

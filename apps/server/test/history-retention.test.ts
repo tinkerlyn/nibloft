@@ -95,7 +95,7 @@ describe("history retention review", () => {
     expect(db.select().from(auditEvents).all()).toEqual([]);
     patchPolicy(db, account, 0, { limits: { historyDays: 2 } });
     expect(recordSnapshot(db, "document", { content: { type: "doc" }, now: new Date(time) })).toBe(true);
-    expect(listVersions(db, "document")).toHaveLength(2);
+    expect(listVersions(db, "bob", "document")).toHaveLength(2);
     expect(getSnapshot(db, "document", "old")?.content).toEqual(body);
   });
 
@@ -113,12 +113,12 @@ describe("history retention review", () => {
     expect(preview.versions.map(({ id }) => id)).toEqual(["old", "at-cutoff"]);
     expect(() => active.apply("alice", { previewId: preview.id } as ReturnType<typeof approval>)).toThrow(expect.objectContaining({ code: "invalid_input" }));
     expect(() => active.apply("alice", approval(preview.id))).toThrow(expect.objectContaining({ code: "history_retention_grace_period" }));
-    expect(listVersions(db, "document")).toHaveLength(3);
+    expect(listVersions(db, "bob", "document")).toHaveLength(3);
 
     time = active.eligibleAt;
     preview.versions.push({ id: "recent", pageId: "document", createdAt: START - DAY });
     expect(active.apply("alice", approval(preview.id))).toEqual({ removed: 2 });
-    expect(listVersions(db, "document").map(({ id }) => id)).toEqual(["recent"]);
+    expect(listVersions(db, "bob", "document").map(({ id }) => id)).toEqual(["recent"]);
     expect(db.select().from(pages).where(eq(pages.id, "document")).get()).toMatchObject({ title: "Current", contentJson: body });
     expect(() => active.apply("alice", approval(preview.id))).toThrow(stale);
   });
@@ -155,13 +155,13 @@ describe("history retention review", () => {
     const applyPreview = active.preview("alice");
     expect(active.apply("alice", approval(applyPreview.id))).toEqual({ removed: 3 });
     expect(
-      listVersions(db, "document")
+      listVersions(db, "bob", "document")
         .map(({ id }) => id)
         .sort(),
     ).toEqual(["newest-a", "newest-b"].sort());
-    expect(listVersions(db, "sole").map(({ id }) => id)).toEqual(["only"]);
-    expect(listVersions(db, "row").map(({ id }) => id)).toEqual(["row-latest"]);
-    for (const page of ["other-doc", "typed", "unknown", "database", "trash", "trash-child"]) expect(listVersions(db, page)).toHaveLength(2);
+    expect(listVersions(db, "bob", "sole").map(({ id }) => id)).toEqual(["only"]);
+    expect(listVersions(db, "bob", "row").map(({ id }) => id)).toEqual(["row-latest"]);
+    for (const page of ["other-doc", "typed", "unknown", "database", "trash", "trash-child"]) expect(listVersions(db, "bob", page)).toHaveLength(2);
   });
 
   it("requires team ownership and space ownership, then checks them again when applying", () => {
@@ -188,7 +188,7 @@ describe("history retention review", () => {
     expect(() => active.apply("bob", approval(preview.id))).toThrow(expect.objectContaining({ statusCode: 404 }));
     db.update(workspaceMembers).set({ role: "editor" }).where(eq(workspaceMembers.userId, "alice")).run();
     expect(() => active.apply("alice", approval(preview.id))).toThrow(expect.objectContaining({ statusCode: 404 }));
-    expect(listVersions(db, "document")).toHaveLength(2);
+    expect(listVersions(db, "bob", "document")).toHaveLength(2);
   });
 
   it.each(["owner policy", "instance policy", "ownership", "removed snapshot", "new older snapshot", "trashed page", "expired preview", "replaced preview"])(
@@ -232,12 +232,12 @@ describe("history retention review", () => {
     expect(first.hasMore).toBe(true);
     expect(first.versions).toHaveLength(100);
     expect(active.apply("alice", approval(first.id))).toEqual({ removed: 100 });
-    expect(listVersions(db, "document")).toHaveLength(6);
+    expect(listVersions(db, "bob", "document")).toHaveLength(6);
     const last = active.preview("alice");
     expect(last.hasMore).toBe(false);
     expect(last.versions).toHaveLength(5);
     expect(active.apply("alice", approval(last.id))).toEqual({ removed: 5 });
-    expect(listVersions(db, "document").map(({ id }) => id)).toEqual(["latest"]);
+    expect(listVersions(db, "bob", "document").map(({ id }) => id)).toEqual(["latest"]);
   });
 
   it("keeps the approved cutoff when time advances and rolls back a partial deletion", () => {
@@ -254,11 +254,11 @@ describe("history retention review", () => {
 
     db.$client.exec(`CREATE TEMP TRIGGER omit_snapshot BEFORE DELETE ON page_snapshots WHEN OLD.id = 'old-b' BEGIN SELECT RAISE(IGNORE); END`);
     expect(() => active.apply("alice", approval(preview.id))).toThrow(stale);
-    expect(listVersions(db, "document")).toHaveLength(4);
+    expect(listVersions(db, "bob", "document")).toHaveLength(4);
     db.$client.exec("DROP TRIGGER omit_snapshot");
 
     expect(active.apply("alice", approval(preview.id))).toEqual({ removed: 2 });
-    expect(listVersions(db, "document").map(({ id }) => id)).toEqual(["latest", "boundary"]);
+    expect(listVersions(db, "bob", "document").map(({ id }) => id)).toEqual(["latest", "boundary"]);
   });
 
   it("persists grace and the one-use preview across independent connections and restarts", () => {
@@ -282,7 +282,7 @@ describe("history retention review", () => {
     db.$client.close();
     db = openDb(file);
     expect(() => active.apply("alice", approval(preview.id))).toThrow(stale);
-    expect(listVersions(db, "document").map(({ id }) => id)).toEqual(["latest"]);
+    expect(listVersions(db, "bob", "document").map(({ id }) => id)).toEqual(["latest"]);
     expect(db.select({ action: auditEvents.action, details: auditEvents.details }).from(auditEvents).orderBy(auditEvents.id).all()).toEqual([
       { action: "workspace.history_retention_started", details: { historyDays: 2, startedAt: START, eligibleAt: START + DAY } },
       { action: "workspace.history_retention_applied", details: { historyDays: 2, cutoff: preview.cutoff, removed: 1 } },

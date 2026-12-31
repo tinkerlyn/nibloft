@@ -179,7 +179,7 @@ export function activityLine(entry: ActivityEntry): ActivityLine {
   if (entry.type !== "change") {
     const who: ActivityWho = entry.person ? { person: entry.person } : { text: "itemActivity.whoSomeone" };
     if (entry.type === "comment") return { who, key: entry.reply ? "itemActivity.replied" : "itemActivity.commented", cells: [], ways: [] };
-    const ways: ActivityLine["ways"] = entry.agent ? [{ text: "itemActivity.wayToken", name: entry.agent }] : [];
+    const ways: ActivityLine["ways"] = entry.agent === null ? [] : [named("itemActivity.wayToken", "itemActivity.wayApi", entry.agent || null)];
     return { who, key: entry.restored ? "itemActivity.textRestored" : "itemActivity.textEdited", cells: [], ways };
   }
   const { kind, source, cells } = entry;

@@ -23,7 +23,7 @@ import { itemMarks } from "./item-links.js";
 import { listPageMentions } from "./mentions.js";
 import { knownTo, narrowedToRow } from "./narrowing.js";
 import { knownSince, reactionsLeft, strongest, untoldComments, type NoticeContent } from "./notices.js";
-import { pageReader, pageRolesForReaders, projectSharedWith } from "./permissions.js";
+import { historyStarts, pageReader, pageRolesForReaders, projectSharedWith } from "./permissions.js";
 import { listReminders } from "./reminders.js";
 import { viewFor } from "./view-watching.js";
 import { listNotifications } from "./routes/comments.js";
@@ -84,7 +84,7 @@ function linesOf(db: DbLike, userId: string, { is, order, notDue }: Selection, n
       SELECT 'watch' AS source, id, page_id AS pageId, delivered_at AS came, created_at AS since, read_at AS readAt, later_until AS laterUntil, done_at AS doneAt
         FROM notifications WHERE user_id = ${userId} AND delivered_at IS NOT NULL
       UNION ALL
-      SELECT 'comment', n.id, t.page_id, n.created_at, n.created_at, n.read_at, n.later_until, d.dismissed_at
+      SELECT 'comment', n.id, t.page_id, n.created_at, c.created_at, n.read_at, n.later_until, d.dismissed_at
         FROM comment_notifications n JOIN comments c ON c.id = n.comment_id JOIN comment_threads t ON t.id = c.thread_id
         LEFT JOIN mobile_personal_notification_dismissals d ON d.user_id = n.user_id AND d.notification_id = n.id
         WHERE n.user_id = ${userId}
@@ -102,6 +102,9 @@ function linesOf(db: DbLike, userId: string, { is, order, notDue }: Selection, n
     WHERE ${is}
     ORDER BY ${order}, id LIMIT ${NOTICES_READ} OFFSET ${from}`);
   const found: Line[] = [];
+  const start = historyStarts(db, userId);
+  // A date in the text is a present one. All else tells of something that happened, which can be from before the page came to them.
+  const isTheirs = ({ source, pageId, since }: Line) => source === "reminder" || since >= (start(pageId) ?? Infinity);
   // Those on pages that they can't read any more take nobody's place, up to a limit.
   for (let round = 0; round < 10 && found.length < NOTICES_READ; round++) {
     const lines = portion(round * NOTICES_READ);
@@ -110,7 +113,7 @@ function linesOf(db: DbLike, userId: string, { is, order, notDue }: Selection, n
       userId,
       lines.map(({ pageId }) => pageId),
     );
-    found.push(...lines.filter(({ pageId }) => canRead(pageId)));
+    found.push(...lines.filter((line) => canRead(line.pageId) && isTheirs(line)));
     if (lines.length < NOTICES_READ) break;
   }
   return found.slice(0, NOTICES_READ);

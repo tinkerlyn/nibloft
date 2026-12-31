@@ -1,6 +1,8 @@
 import { PAGE_ROLES, WORKSPACE_ROLES } from "@nibloft/shared";
+import { sql } from "drizzle-orm";
 import type { Db } from "../../db/index.js";
 import { guestWorkspaceAllowedSql } from "../../guest-policy-sql.js";
+import { historyStart } from "../../permissions.js";
 import { inheritedTeamShareAllowedSql } from "../../team-access-sql.js";
 import type { MobilePrincipal } from "../sessions/store.js";
 
@@ -13,12 +15,12 @@ const badgeQuery = `
     WHERE user_id = @userId AND remind_at <= @now AND dismissed_at IS NULL GROUP BY page_id
   ),
   replies AS MATERIALIZED (
-    SELECT t.page_id, n.created_at, n.read_at FROM comment_notifications n
+    SELECT t.page_id, n.created_at, n.read_at, c.created_at AS since FROM comment_notifications n
     JOIN comments c ON c.id = n.comment_id JOIN comment_threads t ON t.id = c.thread_id
     JOIN pages p ON p.id = t.page_id WHERE n.user_id = @userId ORDER BY n.created_at DESC LIMIT 50
   ),
   mentions AS MATERIALIZED (
-    SELECT m.page_id, m.created_at, m.read_at FROM page_mentions m JOIN pages p ON p.id = m.page_id
+    SELECT m.page_id, m.created_at, m.read_at, m.created_at AS since FROM page_mentions m JOIN pages p ON p.id = m.page_id
     WHERE m.user_id = @userId AND p.deleted_at IS NULL ORDER BY m.created_at DESC LIMIT 50
   ),
   candidates(id) AS (
@@ -48,6 +50,7 @@ const badgeQuery = `
       SELECT *, 0 AS source, row_number() OVER () AS ordinal FROM replies
       UNION ALL SELECT *, 1 AS source, row_number() OVER () AS ordinal FROM mentions
     ) n JOIN readable r ON r.id = n.page_id
+    WHERE NOT EXISTS (SELECT 1 FROM json_each(@starts) s WHERE s.value ->> 0 = n.page_id AND n.since < s.value ->> 1)
     ORDER BY n.created_at DESC, n.source, n.ordinal LIMIT 50
   )
   SELECT coalesce((SELECT sum(d.reminders) FROM due d JOIN readable r ON r.id = d.page_id), 0)
@@ -56,13 +59,23 @@ const badgeQuery = `
       ORDER BY remind_at LIMIT 1) AS nextDue
 `;
 
+/** The items that came to somebody after others told them something there: what they were told before isn't counted (`historyStart`). */
+function laterItems(db: Db, userId: string) {
+  const told = db.all<{ id: string }>(sql`
+    SELECT id FROM (SELECT t.page_id AS id FROM comment_notifications n
+      JOIN comments c ON c.id = n.comment_id JOIN comment_threads t ON t.id = c.thread_id
+      WHERE n.user_id = ${userId} ORDER BY n.created_at DESC LIMIT 50)
+    UNION SELECT id FROM (SELECT page_id AS id FROM page_mentions WHERE user_id = ${userId} ORDER BY created_at DESC LIMIT 50)`);
+  return told.map(({ id }) => [id, historyStart(db, userId, id)] as const).filter(([, start]) => start);
+}
+
 export function personalReminderBadge(db: Db) {
-  const count = db.$client.prepare<{ userId: string; guest: number; now: number }, { count: number; nextDue: number | null }>(badgeQuery);
+  const count = db.$client.prepare<{ userId: string; guest: number; now: number; starts: string }, { count: number; nextDue: number | null }>(badgeQuery);
   const cache = new Map<string, { stamp: string; count: number; checkedAt: number; nextDue: number | null }>();
   return ({ user }: MobilePrincipal, now: number, stamp: string) => {
     const existing = cache.get(user.id);
     if (existing?.stamp === stamp && now >= existing.checkedAt && (existing.nextDue === null || now < existing.nextDue)) return existing.count;
-    const updated = count.get({ userId: user.id, guest: Number(user.role === "guest"), now })!;
+    const updated = count.get({ userId: user.id, guest: Number(user.role === "guest"), now, starts: JSON.stringify(laterItems(db, user.id)) })!;
     cache.delete(user.id);
     if (cache.size >= 4096) cache.delete(cache.keys().next().value!);
     cache.set(user.id, { ...updated, stamp, checkedAt: now });

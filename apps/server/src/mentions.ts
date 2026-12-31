@@ -7,7 +7,7 @@ import { findGroup, groupMemberIds } from "./groups.js";
 import type { DbLike } from "./db/index.js";
 import { pageTitlesOf, prosemirrorToText, readContent, readStoredContents, type ProseMirrorNode } from "./collab.js";
 import { withStoredTitles } from "./page-links.js";
-import { getPageRole, pageReader, pageRolesForReaders } from "./permissions.js";
+import { getPageRole, historyStarts, pageReader, pageRolesForReaders } from "./permissions.js";
 import { itemMarks, linkLabel, readablePageLabels } from "./item-links.js";
 import { withoutTokenScope } from "./api-tokens.js";
 import { watchByItself } from "./watching.js";
@@ -197,7 +197,8 @@ export function listPageMentions(db: DbLike, userId: string, locale: Locale, ref
     .limit(only ? -1 : 50)
     .all();
   const canReadSource = pageReader(db, userId, rows.map(({ m }) => m.pageId));
-  const readable = rows.filter(({ m }) => canReadSource(m.pageId));
+  const start = historyStarts(db, userId);
+  const readable = rows.filter(({ m }) => canReadSource(m.pageId) && m.createdAt.getTime() >= (start(m.pageId) ?? Infinity));
   const bodies = readStoredContents(db, readable.filter(({ m }) => !m.excerptSource && m.excerpt).map(({ m }) => m.pageId));
   const legacy = new Map([...bodies].map(([id, body]) => [id, findMentions(body)]));
   const ids = new Set<string>();

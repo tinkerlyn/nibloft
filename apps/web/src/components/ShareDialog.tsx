@@ -39,6 +39,8 @@ const GUEST_ROLES_DESC = [...GUEST_PAGE_ROLES].reverse();
 interface SharesResponse {
   shares: PageShare[];
   groupShares: PageGroupShare[];
+  /** Others have access through pages above that this person can't open. */
+  othersAbove?: true;
   pendingGuests: PendingGuest[];
   guestsAllowed: boolean;
   team?: ShareTeam;
@@ -275,7 +277,8 @@ function ScopedShareDialog({ page, onClose, scope }: { page: PageDetail; onClose
               </div>
             </li>
           ))}
-          {shares?.length === 0 && !groupShares.length && !shareData?.pendingGuests.length && <li className="py-2 text-sm text-neutral-500">{t("share.nobody")}</li>}
+          {shareData?.othersAbove && <li className="py-2 text-sm text-neutral-500">{t("share.othersAbove")}</li>}
+          {shares?.length === 0 && !groupShares.length && !shareData?.pendingGuests.length && !shareData?.othersAbove && <li className="py-2 text-sm text-neutral-500">{t("share.nobody")}</li>}
         </ul>
         {canShare && me?.role !== "guest" && (
           <>
