@@ -13,12 +13,14 @@ import {
   ListFilter,
   MessageSquare,
   Settings,
+  SmilePlus,
   Undo2,
   UserCheck,
   Users,
   type LucideIcon,
 } from "lucide-react";
 import {
+  COMMENT_REACTIONS,
   formatDate,
   intlLocale,
   NOTICE_LISTS,
@@ -54,6 +56,7 @@ const ICONS: Record<NoticeKind, LucideIcon> = {
   due: CalendarDays,
   assignee: Users,
   comment: MessageSquare,
+  reaction: SmilePlus,
   reply: MessageSquare,
   mention: AtSign,
   page_mention: AtSign,
@@ -61,7 +64,7 @@ const ICONS: Record<NoticeKind, LucideIcon> = {
 };
 
 /** What happened, in a sentence. */
-function sentence({ kind, actorName: name, comment, date, items }: Notice): string {
+function sentence({ kind, actorName: name, comment, reactions, date, items }: Notice): string {
   if (kind === "reminder") return t("notices.reminder", { when: formatMentionDate(date!) });
   if (kind === "mention" || kind === "reply" || kind === "page_mention") {
     const key = kind === "reply" ? "comments.repliedToYou" : kind === "mention" ? "comments.mentionedYou" : "mentions.mentionedYou";
@@ -71,6 +74,7 @@ function sentence({ kind, actorName: name, comment, date, items }: Notice): stri
     const what = kind === "entered" ? "importedView" : "imported";
     return name ? t(`notices.by.${what}`, { name, count: items }) : t(`notices.no.${what}`, { count: items });
   }
+  if (reactions && reactions.people > 1) return t("notices.peopleReacted", { count: reactions.people });
   const count = comment?.count ?? 1;
   return name ? t(`notices.by.${kind}`, { name, count }) : t(`notices.no.${kind}`, { count });
 }
@@ -91,7 +95,7 @@ const Change = ({ before, after }: { before: ReactNode; after: ReactNode }) => (
   </span>
 );
 
-function Details({ notice: { kind, views, status, due, assignees, comment, excerpt } }: { notice: Notice }) {
+function Details({ notice: { kind, views, status, due, assignees, comment, reactions, excerpt } }: { notice: Notice }) {
   const people = (key: "added" | "removed") => {
     const { names, others } = assignees![key];
     const all = [...names, ...(others ? [t("notices.others", { count: others })] : [])];
@@ -107,6 +111,18 @@ function Details({ notice: { kind, views, status, due, assignees, comment, excer
       {/* That one was added oneself is what the sentence says. */}
       {assignees && kind !== "assigned" && people("added")}
       {assignees && people("removed")}
+      {reactions && (
+        <span className="flex flex-wrap gap-x-3">
+          {reactions.signs.map(({ sign, names }) => (
+            <span key={sign}>
+              <span role="img" aria-label={t(`comments.reaction.${sign}`)}>
+                {COMMENT_REACTIONS[sign]}
+              </span>{" "}
+              {names.join(", ")}
+            </span>
+          ))}
+        </span>
+      )}
       {text && <span className="line-clamp-2 break-words">{text}</span>}
     </>
   );

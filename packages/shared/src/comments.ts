@@ -18,6 +18,8 @@ export interface CommentInfo {
   format: CommentFormat;
   /** In the order of the comment. Those without a place in its text are shown under it. */
   files: CommentFile[];
+  /** In the order of `COMMENT_REACTIONS`, only those that somebody gave. */
+  reactions: CommentReaction[];
   createdAt: string;
   editedAt: string | null;
 }
@@ -41,6 +43,31 @@ const COMMENT_PICTURES = new Set(["image/png", "image/jpeg", "image/gif", "image
 export const commentFileUrl = (id: string) => `/api/comments/files/${id}`;
 /** Files of one comment. */
 export const COMMENT_FILES_MAX = 10;
+
+/** The signs that a comment can be given, in the order they are offered and shown. They are stored by name. */
+export const COMMENT_REACTIONS = {
+  thumbs_up: "👍",
+  thumbs_down: "👎",
+  heart: "❤️",
+  party: "🎉",
+  smile: "😄",
+  confused: "😕",
+  eyes: "👀",
+  rocket: "🚀",
+  check: "✅",
+  thanks: "🙏",
+  clap: "👏",
+  thinking: "🤔",
+} as const;
+export type ReactionSign = keyof typeof COMMENT_REACTIONS;
+export const REACTION_SIGNS = Object.keys(COMMENT_REACTIONS) as [ReactionSign, ...ReactionSign[]];
+export const reactionSign = z.enum(REACTION_SIGNS);
+
+/** One sign under a comment, and who gave it, the first one first. */
+export interface CommentReaction {
+  sign: ReactionSign;
+  people: { id: string; name: string }[];
+}
 
 export interface CommentThread {
   id: string;

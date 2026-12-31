@@ -169,7 +169,7 @@ it.each([
   const { comments: browserComments, ...thread } = browserThread;
   expect(frame(frames, "thread", threadId).value).toEqual(thread);
   expect(frames.filter((item) => item.kind === "comment" && item.pageId === pageId).map((item) => item.value)).toEqual(
-    browserComments.map(({ format, files, ...comment }: CommentInfo) => (expect([format, files]).toEqual(["plain", []]), { ...comment, threadId })),
+    browserComments.map(({ format, files, reactions, ...comment }: CommentInfo) => (expect([format, files, reactions]).toEqual(["plain", [], []]), { ...comment, threadId })),
   );
   if (label !== "owner" && label !== "member") expect(frames.map((entry) => entry.pageId)).not.toContain(privatePage);
 
@@ -1018,11 +1018,11 @@ it("limits the replica to personal comment activity and pages other threads unde
     comments: comments.map(({ target: _target, ...comment }) => comment),
   }));
   expect(new Set(paged.map(({ id }) => id))).toEqual(new Set([mentioned, unrelated]));
-  // Only a comment with formatting or files says so to a device.
+  // Only a comment with formatting or files says so to a device. Reactions aren't sent.
   expect(paged).toEqual(
     (json(await viewer.get(`/api/pages/${pageId}/comments`)).threads as CommentThread[]).map((thread) => ({
       ...thread,
-      comments: thread.comments.map(({ format: _format, files: _files, ...comment }) => comment),
+      comments: thread.comments.map(({ format: _format, files: _files, reactions: _reactions, ...comment }) => comment),
     })),
   );
 
@@ -2163,8 +2163,12 @@ it("sends the files of a comment, keeps them when a device changes the text, and
   const [body, without] = [`<@${ownerId}> ${sign}`, `<@${ownerId}>`];
   json(await admin.post(`/api/pages/${pageId}/comments`, { body, format: "markdown", files: [file.id] }));
   json(await admin.post(`/api/pages/${pageId}/comments`, { body: without }));
+  // No app shows reactions, so none is sent.
+  const [{ comments: [first] }] = json(await admin.get(`/api/pages/${pageId}/comments`)).threads as [CommentThread];
+  expect(json(await admin.put(`/api/comments/${first!.id}/reactions/heart`, {})).thread.comments[0].reactions).toHaveLength(1);
   const device = await signIn(admin);
   const { frames, generation } = await snapshot(device);
+  expect(JSON.stringify(frames)).not.toMatch(/reactions|"heart"/);
   const said = frames.filter((found) => found.kind === "comment").map(({ value }) => value);
   const value = said.find((comment) => comment.body === body)!;
   expect(value).toMatchObject({ files: [file] });

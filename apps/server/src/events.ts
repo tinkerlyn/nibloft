@@ -432,6 +432,16 @@ export function createLiveEvents(db: Db, log?: { error: (obj: unknown, msg?: str
       BEGIN SELECT nibloft_changed('comments', page_id) FROM main.comment_threads WHERE id = ${row}.thread_id; END;`;
       })
       .join("")}
+    -- Taken back, a reaction is no news any more: the author's notice of it goes, or says less.
+    ${(["INSERT", "DELETE"] as const)
+      .map((op) => {
+        const row = op === "DELETE" ? "OLD" : "NEW";
+        return `
+    CREATE TEMP TRIGGER IF NOT EXISTS live_reaction_${op.toLowerCase()} AFTER ${op} ON main.comment_reactions
+      BEGIN SELECT nibloft_changed('comments', t.page_id), nibloft_changed('inbox', CASE WHEN c.author_id <> ${row}.user_id THEN c.author_id END)
+        FROM main.comments c JOIN main.comment_threads t ON t.id = c.thread_id WHERE c.id = ${row}.comment_id; END;`;
+      })
+      .join("")}
     ${Object.entries(inbox)
       .map(([table, { made, columns }]) => {
         const tell = "BEGIN SELECT nibloft_changed('inbox', NEW.user_id); END;";

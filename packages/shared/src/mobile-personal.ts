@@ -68,10 +68,11 @@ export type MobilePersonalLimit = { category: MobilePersonalCategory; reason: "p
 type Editable = { target: MobileCommandTarget | null };
 /**
  * `format` comes only with a comment that isn't plain, and `files` only with one that has some. An app that doesn't know them
- * shows the text with its marks.
+ * shows the text with its marks. Reactions aren't sent: no app shows them yet, and a new one doesn't tell a device that
+ * the comments of a page changed (`mobile_personal_comment_heads`).
  */
-type DeviceComment = Omit<CommentInfo, "format" | "files"> & { format?: CommentFormat; files?: CommentFile[] };
-export const deviceComment = ({ format, files, ...comment }: CommentInfo): DeviceComment => ({
+type DeviceComment = Omit<CommentInfo, "format" | "files" | "reactions"> & { format?: CommentFormat; files?: CommentFile[] };
+export const deviceComment = ({ format, files, reactions: _, ...comment }: CommentInfo): DeviceComment => ({
   ...comment,
   ...(format !== "plain" && { format }),
   ...(files.length && { files }),

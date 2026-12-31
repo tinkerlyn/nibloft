@@ -17,6 +17,7 @@ import { code } from "../lib/screens";
 import type { CommentStart } from "./CommentEditor";
 import { MentionedPerson } from "./MentionedPerson";
 import { filesIn } from "./pastedFiles";
+import { AddReaction, Reactions } from "./Reactions";
 
 /** With the first comment that has formatting. */
 const formatted = code(() => import("./FormattedComment"));
@@ -286,18 +287,23 @@ function Comment({ comment, pageId, threadId, canComment }: { comment: CommentIn
           {when(comment.createdAt)}
           {comment.editedAt && ` · ${t("comments.edited")}`}
         </span>
-        {mine && !editing && (
-          <button
-            data-print-hide
-            onClick={(e) => {
-              e.stopPropagation();
-              setMenu(e.currentTarget);
-            }}
-            className="ml-auto rounded p-0.5 text-neutral-400 opacity-0 group-hover:opacity-100 hover:bg-neutral-100 focus:opacity-100 touch:opacity-100 dark:hover:bg-neutral-800"
-            aria-label={t("comments.options")}
-          >
-            <MoreHorizontal size={14} />
-          </button>
+        {canComment && !editing && (
+          <span className="ml-auto flex gap-1">
+            <AddReaction comment={comment} pageId={pageId} />
+            {mine && (
+              <button
+                data-print-hide
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setMenu(e.currentTarget);
+                }}
+                className="rounded p-0.5 text-neutral-400 opacity-0 group-hover:opacity-100 hover:bg-neutral-100 focus:opacity-100 touch:opacity-100 dark:hover:bg-neutral-800"
+                aria-label={t("comments.options")}
+              >
+                <MoreHorizontal size={14} />
+              </button>
+            )}
+          </span>
         )}
       </div>
       {editing ? (
@@ -320,6 +326,7 @@ function Comment({ comment, pageId, threadId, canComment }: { comment: CommentIn
       ) : (
         <PlainText body={comment.body} className="pl-7 text-neutral-800 dark:text-neutral-200" />
       )}
+      <Reactions comment={comment} pageId={pageId} canReact={canComment} />
       {menu && (
         <Popover anchor={menu} onClose={() => setMenu(null)} width={180}>
           <button

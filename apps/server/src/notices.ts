@@ -1,14 +1,14 @@
 import { AsyncResource } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { setImmediate as nextTurn } from "node:timers/promises";
-import { atLeast, t, WATCH_NOTICE_KINDS, type DateValue, type WatchNoticeKind } from "@nibloft/shared";
+import { atLeast, REACTION_SIGNS, t, WATCH_NOTICE_KINDS, type DateValue, type ReactionSign, type WatchNoticeKind } from "@nibloft/shared";
 import { CHANGE_SOURCES, type CellChange } from "@nibloft/shared/row-events";
 import { taskColumns } from "@nibloft/shared/task-columns";
 import { and, eq, gte, isNotNull, isNull, lt, sql } from "drizzle-orm";
 import { canReadAs, listProperties } from "./databases.js";
 import { listComments } from "./comments.js";
 import type { Db, DbLike } from "./db/index.js";
-import { notifications, pages, users } from "./db/schema.js";
+import { commentReactions, notifications, pages, users } from "./db/schema.js";
 import { announceEvent, type EventHandler, type OtherOffer, type RowOffer, type Wish } from "./event-handlers.js";
 import type { PersonalEvent } from "./event-readers.js";
 import { getPageRole, historyStart, kept } from "./permissions.js";
@@ -17,8 +17,8 @@ import { broughtInto, viewsEntered, viewsShowing, viewsWatched, type WatchersOfV
 import { isWatching, watchByItself, watcherIds } from "./watching.js";
 
 /**
- * Notices: somebody was given an item, something they watch was changed or commented on, or an item came into a view they
- * watch. How they work, and who is told of
+ * Notices: somebody was given an item, something they watch was changed or commented on, an item came into a view they
+ * watch, or a comment of theirs got reactions. How they work, and who is told of
  * what, is in docs/TRACKER_CONTRACTS.md, "Watching and notices".
  *
  * An event (event-handlers.ts) becomes a line for each person who may know of it. The line waits, so that several changes by
@@ -50,6 +50,8 @@ export interface NoticeContent {
   due?: Change<DateValue>;
   assignee?: { column: string; removed: string[]; added: string[] };
   comments?: string[];
+  /** Their own comment, and who gave it which sign. Only what the comment still has is told (`reactionsLeft`). */
+  reactions?: { comment: string; by: [userId: string, sign: ReactionSign][] };
   /**
    * They were made responsible by an import, or it brought items into the view in `entered`. One notice for all of its items
    * in a database, and that is its page. `from`: a line of the change record that isn't after the first of them. `items`: how
@@ -68,7 +70,15 @@ export const NOTICE_GIVEN = "notice.given";
 export type GivenNotice = { userId: string; about: ("assigned" | "watched")[] } & ({ noticeId: string } | { batch: string });
 
 export const strongest = (content: NoticeContent): WatchNoticeKind | undefined =>
-  WATCH_NOTICE_KINDS.find((kind) => (kind === "comment" ? content.comments?.length : kind === "entered" ? content.entered?.length : content[kind]));
+  WATCH_NOTICE_KINDS.find((kind) =>
+    kind === "comment"
+      ? content.comments?.length
+      : kind === "entered"
+        ? content.entered?.length
+        : kind === "reaction"
+          ? content.reactions?.by.length
+          : content[kind],
+  );
 
 // --- The question, in the transaction of the change ---
 
@@ -309,6 +319,36 @@ type AboutPage = Pick<PersonalEvent, "userId" | "pageId" | "actorId" | "at">;
 /** Somebody was added to those who watch a page. Called in the transaction in which they were. */
 export const noteAdded = (tx: DbLike, about: AboutPage) => addToLine(tx, about, { added: true });
 
+/**
+ * Somebody gave a comment of this person a sign. All reactions to one comment are one notice until it is read, whoever they
+ * are of. A sign that was told of once isn't told again when it is taken back and given anew.
+ */
+export function noteReaction(tx: DbLike, { userId, pageId, actorId, at }: AboutPage & { actorId: string }, comment: string, sign: ReactionSign) {
+  if (!mayKnow(tx, userId, pageId, at)) return;
+  const groupKey = `${comment} reactions`;
+  const lines = tx
+    .select()
+    .from(notifications)
+    .where(and(eq(notifications.userId, userId), eq(notifications.pageId, pageId), eq(notifications.groupKey, groupKey)))
+    .all();
+  // As in `addToLine`: a line from an earlier stay won't be given or shown.
+  const known = lines.filter(({ createdAt }) => mayKnow(tx, userId, pageId, createdAt.getTime()));
+  for (const { id, deliveredAt } of lines)
+    if (!deliveredAt && !known.some((line) => line.id === id)) tx.delete(notifications).where(eq(notifications.id, id)).run();
+  if (known.some(({ content }) => content.reactions?.by.some(([who, what]) => who === actorId && what === sign))) return;
+  const open = known.find(({ deliveredAt }) => !deliveredAt) ?? known.find(({ readAt, doneAt }) => !readAt && !doneAt);
+  const by: [string, ReactionSign][] = [...(open?.content.reactions?.by ?? []), [actorId, sign]];
+  const content: NoticeContent = { reactions: { comment, by } };
+  if (open) tx.update(notifications).set({ content, actorId }).where(eq(notifications.id, open.id)).run();
+  else
+    tx.insert(notifications)
+      .values({
+        ...{ id: randomUUID(), userId, kind: "reaction", pageId, actorId, content, groupKey },
+        ...{ createdAt: new Date(at), readyAt: new Date(at + NOTICE_WAIT) },
+      })
+      .run();
+}
+
 /** Adds to the line that waits for more of the same, or begins one. */
 function addToLine(tx: DbLike, { userId, pageId, actorId, at }: AboutPage, content: NoticeContent) {
   const kind = strongest(content)!;
@@ -453,6 +493,21 @@ export function untoldComments(db: DbLike, userId: string, pageId: string, comme
   return listComments(db, { userId, ids: commentIds }).flatMap((found) => (found.pageId === pageId && !told.has(found.row.id) ? [found.row] : []));
 }
 
+/** Their comment, if they are still given it, and those of these reactions that it still has. */
+export function reactionsLeft(db: DbLike, userId: string, pageId: string, { comment, by }: NonNullable<NoticeContent["reactions"]>) {
+  const [found] = listComments(db, { userId, ids: [comment] });
+  if (found?.pageId !== pageId) return null;
+  const there = db.select().from(commentReactions).where(eq(commentReactions.commentId, comment)).all();
+  const has = new Set(there.map((one) => `${one.userId} ${one.sign}`));
+  const left = by.filter(([who, sign]) => has.has(`${who} ${sign}`));
+  if (!left.length) return null;
+  const signs = REACTION_SIGNS.flatMap((sign) => {
+    const people = left.flatMap(([who, what]) => (what === sign ? [who] : []));
+    return people.length ? [{ sign, people }] : [];
+  });
+  return { comment: found.row, by: left, signs };
+}
+
 /** The rows of an import that are still there and still this person's. */
 const importedQuery = `
   SELECT count(*) AS items, min(p.id) AS one FROM row_changes c JOIN pages p ON p.id = c.row_id
@@ -474,6 +529,10 @@ function leftToTell(tx: DbLike, line: typeof notifications.$inferSelect): Left |
   const { userId, pageId, content } = line;
   const account = tx.select({ disabled: users.disabled }).from(users).where(eq(users.id, userId)).get();
   if (!account || account.disabled || !mayKnow(tx, userId, pageId, line.createdAt.getTime())) return null;
+  if (content.reactions) {
+    const still = reactionsLeft(tx, userId, pageId, content.reactions);
+    return still && { pageId, content: { reactions: { comment: still.comment.id, by: still.by } } };
+  }
   const left: NoticeContent = content.automatic ? { automatic: true } : {};
   const { imported, assigned } = content;
   if (imported && assigned) {

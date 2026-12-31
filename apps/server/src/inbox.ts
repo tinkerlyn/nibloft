@@ -11,14 +11,14 @@ import {
 } from "@nibloft/shared";
 import { and, eq, inArray, isNotNull, isNull, lte, or, sql } from "drizzle-orm";
 import { withoutTokenScope } from "./api-tokens.js";
-import { commentNames, commentTexts } from "./comments.js";
+import { commentNames, commentTexts, type CommentRow } from "./comments.js";
 import { canReadAs, listProperties, readableColumns } from "./databases.js";
 import type { DbLike } from "./db/index.js";
 import { commentNotifications, notifications, pageMentions, pages, reminders } from "./db/schema.js";
 import { itemMarks } from "./item-links.js";
 import { listPageMentions } from "./mentions.js";
 import { knownTo, narrowedToRow } from "./narrowing.js";
-import { mayKnow, strongest, untoldComments, type NoticeContent } from "./notices.js";
+import { mayKnow, reactionsLeft, strongest, untoldComments, type NoticeContent } from "./notices.js";
 import { pageReader, pageRolesForReaders } from "./permissions.js";
 import { listReminders } from "./reminders.js";
 import { viewFor } from "./view-watching.js";
@@ -143,17 +143,33 @@ function watchNotices(db: DbLike, userId: string) {
     return ids.flatMap((id) => found.get(id)?.name ?? []);
   };
 
+  /** Whoever can read the page sees in a comment who wrote it and whom it names, and who gave it a sign. */
+  const excerptOf = (comment: CommentRow) => commentTexts(db, userId, [comment], { fit: (text) => text.slice(0, EXCERPT) })[0]!;
+
   return (line: Line, stored: { content: NoticeContent; actorId: string | null }): (Partial<Notice> & Pick<Notice, "kind" | "actorName">) | null => {
     const { content, actorId } = stored;
     if (!mayKnow(db, userId, line.pageId, line.since)) return null;
+    if (content.reactions) {
+      const left = reactionsLeft(db, userId, line.pageId, content.reactions);
+      if (!left) return null;
+      const people = commentNames(
+        db,
+        left.by.map(([id]) => id),
+      );
+      const last = left.by.at(-1)![0];
+      return {
+        kind: "reaction",
+        actorName: people.get(last)?.name ?? null,
+        comment: { threadId: left.comment.threadId, excerpt: excerptOf(left.comment), count: 1 },
+        reactions: { people: people.size, signs: left.signs.map(({ sign, people: ids }) => ({ sign, names: ids.flatMap((id) => people.get(id)?.name ?? []) })) },
+      };
+    }
     if (content.comments) {
       const comments = untoldComments(db, userId, line.pageId, content.comments);
       const last = comments.at(-1);
       if (!last) return null;
-      // Whoever can read the page sees in the comment who wrote it and whom it names.
       const author = commentNames(db, [last.authorId]).get(last.authorId);
-      const excerpt = commentTexts(db, userId, [last], { fit: (text) => text.slice(0, EXCERPT) })[0]!;
-      return { kind: "comment", actorName: author?.name ?? null, comment: { threadId: last.threadId, excerpt, count: comments.length } };
+      return { kind: "comment", actorName: author?.name ?? null, comment: { threadId: last.threadId, excerpt: excerptOf(last), count: comments.length } };
     }
     const by = actorId ? (names([actorId])[0] ?? null) : null;
     const automatic = !!content.automatic;

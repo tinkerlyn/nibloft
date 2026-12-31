@@ -1235,6 +1235,7 @@ with `PUT /api/account/watching`. What is watched already stays. Lines of a file
 | A new comment | those who watch and have no mention or reply for it | comment |
 | A mention, a reply | that person, as before | mention, reply |
 | Added to those who watch by somebody (`POST /api/pages/:id/watch/people`) | that person | added |
+| Somebody reacted to a comment | its author, watching or not | reaction, with who gave which sign |
 | An item came into a saved view | those who watch the view, whether they watch the item or not | entered, with the views |
 
 Of an automation or a recurrence (`depth` above 0, or that source) only assignments and the status are told, without a name;
@@ -1263,6 +1264,13 @@ that is closed or opened again), an item that is restored, and a change of the v
 only because of who edited it last, or when: how that was before isn't recorded. *An import* is one line for each view, counted as
 its rows are delivered, and once more when it is given (`broughtInto`): those that the view shows then with the watcher's rights, and
 didn't show before the import. A single one becomes a notice of that item; if none is left, nothing is told.
+
+**Reactions to a comment** (`noteReaction`) are written into their line in the transaction of the reaction, without an event. The
+line is the comment's (`group_key`: its id), so all of them, whoever they are of, are one notice: while it waits, and after it was
+given until it is read. It holds who gave which sign. `reactionsLeft` compares that with what the comment still has, when the
+notice is given and each time it is read, so one that was taken back is told nowhere, and a notice of which nothing is left isn't
+there. A sign that is in a line already isn't told again when it is taken back and given anew. By e-mail it belongs to `watched`, and only
+while they watch the page. Nothing is pushed.
 
 **Adding others** needs the role commenter. Offered and accepted are only people whom the one who adds knows and who can read the
 page then (`addableWatchers`); anybody else is refused alike (`not_addable`), whether they exist or not. Whoever watches already
