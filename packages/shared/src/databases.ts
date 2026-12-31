@@ -435,13 +435,31 @@ export interface DatabaseRow {
   createdAt: string;
   updatedAt: string;
   createdBy: string | null;
+  /** What the reader may do with this row, where that is more than their role on the database (`roleOfRow`). */
+  role?: PageRole;
 }
+
+/** What somebody may do with a row of a database they were sent. */
+export const roleOfRow = (database: Pick<DatabaseData, "role">, row: Pick<DatabaseRow, "role"> | null | undefined): PageRole => row?.role ?? database.role;
+
+/**
+ * The id of the view that somebody with a part of a database gets where no view is stored that they may see: a plain table, of
+ * the rows of the page it is on. Nothing can be changed or asked by this id: the first change makes a view (`newViewInput`).
+ */
+export const UNSAVED_VIEW = "";
 
 export interface DatabaseData {
   id: string;
   title: string;
   icon: string | null;
   role: PageRole;
+  /**
+   * The reader has no role on the database, only some projects whose rows it holds: `rows`, columns, options and views are cut
+   * down to what these tell, and the database itself can't be opened as a page. `role` is "viewer" then.
+   */
+  partial?: true;
+  /** With `partial`: the projects in which they may make rows. */
+  createIn?: string[];
   /** Columns and views can't be changed (rows still can). */
   locked: boolean;
   properties: DatabaseProperty[];
@@ -633,6 +651,9 @@ export const createViewInput = z.object({
   /** A view of a linked view: the page showing it and the block's id there. */
   owner: viewOwnerSchema.optional(),
 });
+
+/** The same as the web and the API send it. `config`: the settings it starts with, those of a view that wasn't stored yet (`UNSAVED_VIEW`). */
+export const newViewInput = createViewInput.extend({ config: viewConfigSchema.optional() }).refine((input) => !input.config || !input.duplicateOf, { path: ["config"] });
 
 const UNSAFE_URL = /^(javascript|data|vbscript|file|blob):/i;
 

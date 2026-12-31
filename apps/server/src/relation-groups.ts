@@ -26,41 +26,33 @@ import {
   toRow,
   type CanRead,
 } from "./databases.js";
+import { readPart, viewInSection, viewOfPart, type ReadPart } from "./database-part.js";
 import type { DbLike } from "./db/index.js";
 import { pages } from "./db/schema.js";
 import { requireFormulas, turnNow } from "./formula-turns.js";
 import { HttpError, notFound } from "./http.js";
-import { narrowedTo } from "./narrowing.js";
 import type { ShownView } from "./presentations.js";
-import { databaseAccess } from "./permissions.js";
+import { databaseAccess, type DatabaseAccess } from "./permissions.js";
 import { canWriteRelation, findProperty } from "./row-creation.js";
 
 /** Rows of a related database offered as groups at once. */
 export const GROUPS_PAGE = 100;
 
-/** The database, for whoever may see it as one. Not for somebody who was only given rows of it: to them it is not there. */
-export function groupsAccess(db: DbLike, userId: string, databaseId: string) {
-  const access = databaseAccess(db, userId, databaseId);
-  if (!access || (access.kind === "part" && !access.opens)) throw notFound();
-  return access;
-}
-
 /** The columns this person gets of the database. */
-function columnsFor(db: DbLike, userId: string, databaseId: string, access: ReturnType<typeof groupsAccess>, canRead: CanRead) {
-  const all = listProperties(db, databaseId);
-  if (access.kind === "whole") return all;
-  const rows = listRowPages(db, databaseId, { ids: access.rows.keys() }).map((row) => ({ role: access.rows.get(row.id)!, values: toRow(row, all).values }));
-  return narrowedTo(db, userId, databaseId, rows, { canRead, properties: all }).properties;
+function columnsFor(db: DbLike, userId: string, databaseId: string, access: DatabaseAccess, canRead: CanRead) {
+  return access.kind === "whole" ? listProperties(db, databaseId) : readPart(db, userId, access, canRead).properties;
 }
 
 /** Which of its two groupings a view gives to this column, if any. */
 const axisOf = ({ config }: DatabaseViewInfo, prop: DatabaseProperty): GroupAxis | undefined =>
   config.groupBy === prop.id ? "groupBy" : config.subGroupBy === prop.id ? "subGroupBy" : undefined;
 
-/** The rows of a related database that a row of this one links to: ids, whoever may read them. */
-const linkedFrom = (db: DbLike, databaseId: string, propertyId: string) =>
+/** The rows of a related database that a row of this one links to, or one of `rows`: ids, whoever may read them. */
+const linkedFrom = (db: DbLike, databaseId: string, propertyId: string, rows?: Iterable<string>) =>
   db
-    .all<{ id: string }>(sql`SELECT DISTINCT link.value AS id FROM ${pages}, json_each(${pages.props}, ${`$."${propertyId}"`}) link WHERE ${liveRowOf(databaseId)}`)
+    .all<{ id: string }>(
+      sql`SELECT DISTINCT link.value AS id FROM ${pages}, json_each(${pages.props}, ${`$."${propertyId}"`}) link WHERE ${rows ? liveRowsNamed(databaseId, rows) : liveRowOf(databaseId)}`,
+    )
     .map(({ id }) => id);
 
 /**
@@ -73,22 +65,23 @@ export function relationGroups(
   db: DbLike,
   userId: string,
   databaseId: string,
-  access: ReturnType<typeof groupsAccess>,
+  access: DatabaseAccess,
   input: { property: string; viewId?: string; cursor: number },
   /** On the page of a row: the section that shows the view. */
   shown?: ShownView,
+  /** What somebody with a part of the database gets of it. Without, a view is unknown to them. */
+  part?: ReadPart,
 ): RelatedGroupsPage {
   const canRead = canReadAs(db, userId);
-  const prop = findProperty(columnsFor(db, userId, databaseId, access, canRead), input.property);
+  const prop = findProperty(part?.properties ?? columnsFor(db, userId, databaseId, access, canRead), input.property);
   if (!prop) throw new HttpError(400, "unknown_property", t("error.unknownColumnName", { name: input.property }));
   if (prop.type !== "relation") throw new HttpError(400, "not_a_relation", t("error.notARelation", { name: prop.name }));
-  // The views belong to the whole database.
-  const found =
-    input.viewId && access.kind === "whole"
-      ? shown
-        ? shown.view?.id === input.viewId && { view: shown.view }
-        : findView(db, userId, databaseId, input.viewId)
-      : undefined;
+  const viewNamed = (viewId: string) => {
+    if (part) return shown ? { view: viewInSection(part, viewId, shown) } : viewOfPart(part, viewId);
+    if (access.kind === "part") return undefined;
+    return shown ? shown.view?.id === viewId && { view: shown.view } : findView(db, userId, databaseId, viewId);
+  };
+  const found = input.viewId ? viewNamed(input.viewId) : undefined;
   if (input.viewId && !found) throw notFound();
   const axis = found && axisOf(found.view, prop);
   const target = prop.config.databaseId;
@@ -113,13 +106,13 @@ export function relationGroups(
   const more = page.length > GROUPS_PAGE;
   const listed = new Set(rows.map(({ id }) => id));
   const mayRead = readable && new Set(readable);
-  // Which rows have a card is only said to whoever reads all cards.
+  // Which rows have a card is only said of the cards they read.
   const later =
     more && found && !input.cursor && typeof chosen !== "object"
       ? db
           .select({ id: pages.id })
           .from(pages)
-          .where(liveRowsNamed(target, linkedFrom(db, databaseId, prop.id).filter((id) => !listed.has(id) && (!mayRead || mayRead.has(id)))))
+          .where(liveRowsNamed(target, linkedFrom(db, databaseId, prop.id, access.kind === "part" ? access.rows.keys() : undefined).filter((id) => !listed.has(id) && (!mayRead || mayRead.has(id)))))
           .orderBy(pages.position, pages.createdAt)
           .all()
           .map(({ id }) => id)

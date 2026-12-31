@@ -4,6 +4,7 @@ import { ArrowDownUp, Plus } from "lucide-react";
 import { canMoveBetweenGroups, categoryOfGroup, moveInputs, newRowValues, t, type RowGroup, type DatabaseData, type DatabaseProperty, type DatabaseRow, type DatabaseViewInfo, type ViewColumn, type ViewContext } from "@nibloft/shared";
 import { MoveCard } from "../components/LateDialogs";
 import { ReadOnlyCell } from "./Cell";
+import { mayChange } from "./rowRights";
 import { BlockedMark } from "./blocked";
 import { OptionChip } from "./OptionPicker";
 import { isEmpty } from "./BoardView";
@@ -63,11 +64,12 @@ export function RowCards({
   const movable = !!groupProp && canMoveBetweenGroups(groupProp.type);
   const sorts = sortedBy(data, view);
   const canOrder = editable && !!actions && !sorts.length;
-  const canRegroup = editable && !!actions && movable && !!groups && groups.length > 1;
+  const canRegroup = !!actions && movable && !!groups && groups.length > 1;
   const [moving, setMoving] = useState<{ row: DatabaseRow; group: RowGroup | null; anchor: HTMLElement } | null>(null);
   const regroup = (row: DatabaseRow, from: string, to: string) =>
     actions?.updateCell.mutate({ rowId: row.id, values: moveInputs(data.properties, row, [{ prop: groupProp!, from, to }]) });
 
+  const moves = (row: DatabaseRow, group: RowGroup | null) => (canOrder && (group?.rows ?? rows).length > 1) || (canRegroup && mayChange(data, row));
   const card = (row: DatabaseRow, group: RowGroup | null) => (
     <div key={row.id} role="listitem">
       <article
@@ -79,7 +81,7 @@ export function RowCards({
         data-prefetch={rowHref(row)}
         className="relative cursor-pointer rounded-lg border border-neutral-200 bg-white px-3 py-2 active:bg-neutral-50 dark:border-neutral-800 dark:bg-neutral-900 dark:active:bg-neutral-800"
       >
-        {((canOrder && (group?.rows ?? rows).length > 1) || canRegroup) && (
+        {moves(row, group) && (
           <button
             type="button"
             data-print-hide
@@ -91,7 +93,7 @@ export function RowCards({
             <ArrowDownUp size={16} />
           </button>
         )}
-        <div className={`font-medium ${editable ? "pr-8" : ""}`}>
+        <div className={`font-medium ${editable || moves(row, group) ? "pr-8" : ""}`}>
           <BlockedMark rowId={row.id} className="mr-1 align-[-2px]" />
           <RowTitle row={row} />
         </div>

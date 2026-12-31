@@ -145,9 +145,9 @@ export function listViews(db: DbLike, databaseId: string, owner?: ViewOwner | nu
 /**
  * Any view of a database, its own or a linked view's (the API and exports name views by id). A linked view belongs to
  * the page showing it: someone who cannot read that page gets a 404, as if it did not exist. `page` is that page, for
- * "this page" in its filters.
+ * "this page" in its filters. `own`: it is one of the database itself.
  */
-export function findView(db: DbLike, userId: string, databaseId: string, viewId: string): { view: DatabaseViewInfo; page: string | null } | undefined {
+export function findView(db: DbLike, userId: string, databaseId: string, viewId: string): { view: DatabaseViewInfo; page: string | null; own: boolean } | undefined {
   const v = db
     .select()
     .from(databaseViews)
@@ -155,7 +155,7 @@ export function findView(db: DbLike, userId: string, databaseId: string, viewId:
     .get();
   const host = v?.ownerPageId ? requirePageRole(db, userId, v.ownerPageId, "viewer").page : null;
   // Made for a section of the pages of a database's rows: which of them is "this page" is only known there (`shownInSection`).
-  return v && { view: toViewInfo(v), page: host?.kind === "database" ? null : v.ownerPageId };
+  return v && { view: toViewInfo(v), page: host?.kind === "database" ? null : v.ownerPageId, own: !v.ownerPageId };
 }
 
 /**
@@ -339,6 +339,8 @@ export type CanRead = ((databaseId: string) => boolean) & {
    * what gives them that part. Whoever has a part gets the columns narrowed to it (`narrowRelated`).
    */
   grants: (databaseId: string) => boolean | string;
+  /** With a part of a database: the rows that `row` is true for, row templates too. Null when they may read all of it, or nothing. */
+  part: (databaseId: string) => ReadonlySet<string> | null;
   /**
    * Whether they may be told of what a condition on a column names: a row of the related database, or a person. `column`: null
    * when it is gone or can't control anything any more. `databaseId`: the one whose options have the condition.
@@ -351,7 +353,7 @@ export type CanRead = ((databaseId: string) => boolean) & {
 };
 /** For a reader who may read all rows of a database or none of them. */
 export const wholeOrNothing = (reads: (databaseId: string) => boolean): CanRead =>
-  Object.assign((databaseId: string) => reads(databaseId), { row: (databaseId: string) => reads(databaseId), grants: reads, page: reads, knows: (column: Pick<DatabaseProperty, "config"> | null) => reads(column?.config.databaseId ?? "") });
+  Object.assign((databaseId: string) => reads(databaseId), { row: (databaseId: string) => reads(databaseId), grants: reads, part: () => null, page: reads, knows: (column: Pick<DatabaseProperty, "config"> | null) => reads(column?.config.databaseId ?? "") });
 /** `databaseId`: of a related row; the asker knows that of the others. */
 export type ProjectRow = (row: DatabaseRow, properties: DatabaseProperty[], databaseId?: string) => void;
 
@@ -479,10 +481,10 @@ function withKept(before: string[], saved: string[], known: ReadonlySet<string>)
 
 /**
  * Settings saved by somebody, with what `readableGroups` kept from them: they didn't take it out. Conditions on the rows of
- * one database go when the view is grouped by another: a device sends the grouping alone, and doesn't know of them.
+ * one database go when the view is grouped by another: a device sends the grouping alone, and doesn't know of them. `sent`: the
+ * stored settings as they got them.
  */
-export function keepUnreadGroups(db: DbLike, databaseId: string, properties: DatabaseProperty[], stored: DatabaseViewInfo, saved: ViewConfig, canRead: CanRead): ViewConfig {
-  const sent = readableGroups(db, databaseId, properties, [stored], canRead)[0]!.config;
+export function keepUnreadGroups(db: DbLike, databaseId: string, properties: DatabaseProperty[], stored: DatabaseViewInfo, saved: ViewConfig, canRead: CanRead, sent = readableGroups(db, databaseId, properties, [stored], canRead)[0]!.config): ViewConfig {
   const config = { ...saved };
   for (const axis of ["groupBy", "subGroupBy"] as const) {
     const { order, collapsed, related } = GROUP_SETTINGS[axis];
@@ -657,28 +659,36 @@ const READS_CLOCK = /\b(now|today)\s*\(/i;
  * A short tag that changes whenever what loadDatabase answers may change: the database, its columns, views, rows and
  * row templates, the databases its relations read, the names of people, the reader's access and language. Computed
  * with a few aggregate queries (no row is loaded), so that asking again now and then costs almost nothing
- * when nothing changed, whatever the number of rows.
+ * when nothing changed, whatever the number of rows. `own`: for somebody with a part of the database, what stands for all
+ * they get of it itself (`partVersion`). Of a database it reads and that they have a part of, only that part counts.
  */
-export function databaseVersion(db: DbLike, page: Pick<PageMeta, "id">, role: PageRole, canRead: CanRead): string {
+export function databaseVersion(db: DbLike, page: Pick<PageMeta, "id">, role: PageRole, canRead: CanRead, own?: unknown[]): string {
   const parts: unknown[] = [role, currentLocale()];
   const seen = new Set<string>();
   let clock = false;
   let formulas = false;
+  let everyone = false;
   const visit = (databaseId: string, depth: number) => {
     if (seen.has(databaseId)) return;
     seen.add(databaseId);
-    parts.push(
-      databaseId,
-      db.get(sql`select sync_clock, updated_at, default_template_id, deleted_at, locked from pages where id = ${databaseId}`),
-      // Rows (with row templates and rows in the trash): any change of a row moves its sync clock (SQLite trigger).
-      db.get(sql`select count(*), total(sync_clock), max(sync_clock), max(updated_at) from pages where parent_id = ${databaseId}`),
-      db.get(sql`select count(*), total(sync_clock), max(sync_clock) from database_views where database_id = ${databaseId}`),
-    );
     const props = listProperties(db, databaseId);
-    parts.push(props);
-    // Which options they get also depends on what they may read of the databases these are offered by.
-    const sent = readableColumns(db, databaseId, props, canRead);
-    if (sent !== props) parts.push(sent);
+    const some = canRead.part(databaseId);
+    if (own && depth === 0) parts.push(databaseId, own);
+    else if (some) parts.push(databaseId, partStamp(db, databaseId, props, some, canRead));
+    else {
+      everyone = true;
+      parts.push(
+        databaseId,
+        db.get(sql`select sync_clock, updated_at, default_template_id, deleted_at, locked from pages where id = ${databaseId}`),
+        // Rows (with row templates and rows in the trash): any change of a row moves its sync clock (SQLite trigger).
+        db.get(sql`select count(*), total(sync_clock), max(sync_clock), max(updated_at) from pages where parent_id = ${databaseId}`),
+        db.get(sql`select count(*), total(sync_clock), max(sync_clock) from database_views where database_id = ${databaseId}`),
+        props,
+      );
+      // Which options they get also depends on what they may read of the databases these are offered by.
+      const sent = readableColumns(db, databaseId, props, canRead);
+      if (sent !== props) parts.push(sent);
+    }
     if (props.some((p) => p.type === "formula")) {
       formulas = true;
       const owner = db.select({ workspaceId: pages.workspaceId }).from(pages).where(eq(pages.id, databaseId)).get();
@@ -698,23 +708,46 @@ export function databaseVersion(db: DbLike, page: Pick<PageMeta, "id">, role: Pa
       // Formulas read the relations of related rows too, cut down to the rows the reader can read: which, and whether they can.
       if (p.type === "relation" && p.config.databaseId && depth === 1 && formulas) {
         const readable = canRead.grants(p.config.databaseId);
+        const some = canRead.part(p.config.databaseId);
         parts.push(
           p.config.databaseId,
           readable,
-          readable &&
-            db.get(
-              sql`select (select deleted_at from pages where id = ${p.config.databaseId}), count(*), total(sync_clock), max(sync_clock) from pages where parent_id = ${p.config.databaseId}`,
-            ),
+          some
+            ? rowClocks(db, some)
+            : readable &&
+              db.get(
+                sql`select (select deleted_at from pages where id = ${p.config.databaseId}), count(*), total(sync_clock), max(sync_clock) from pages where parent_id = ${p.config.databaseId}`,
+              ),
         );
       }
     }
   };
   visit(page.id, 0);
-  parts.push(db.get(sql`select count(*), group_concat(id || ':' || name) from users`));
+  if (everyone) parts.push(db.get(sql`select count(*), group_concat(id || ':' || name) from users`));
   // Formulas reading now() or today(): a new answer every minute.
   if (clock) parts.push(Math.floor(turnNow() / 60_000));
   return `W/"${createHash("sha1").update(JSON.stringify(parts)).digest("base64url").slice(0, 22)}"`;
 }
+
+/** Changes with every change of one of these rows, and with no other. */
+export const rowClocks = (db: DbLike, ids: Iterable<string>) =>
+  db.get(sql`select count(*), total(sync_clock), max(sync_clock), max(updated_at) from pages where id in (select value from json_each(${JSON.stringify([...ids])}))`);
+
+/** For `databaseVersion`: what somebody can be sent of a related database that they have a part of. */
+function partStamp(db: DbLike, databaseId: string, properties: DatabaseProperty[], ids: ReadonlySet<string>, canRead: CanRead) {
+  const rows = readableCells(db, databaseId, properties, ids, canRead);
+  return [rowClocks(db, ids), narrowRelated(db, databaseId, properties, rows, canRead), collectPeople(db, properties, rows)];
+}
+
+function readableCells(db: DbLike, databaseId: string, properties: DatabaseProperty[], ids: ReadonlySet<string>, canRead: CanRead) {
+  const rows = listRowPages(db, databaseId, { ids }).map((row) => toRow(row, properties));
+  keepReadableRelations(db, properties, rows, canRead);
+  return rows;
+}
+
+/** The columns of a related database that they have a part of. */
+const columnsOfPart = (db: DbLike, databaseId: string, properties: DatabaseProperty[], ids: ReadonlySet<string>, canRead: CanRead) =>
+  narrowRelated(db, databaseId, properties, readableCells(db, databaseId, properties, ids, canRead), canRead);
 
 /** Row templates of a database, in the order they were made. */
 function rowTemplates(db: DbLike, databaseId: string, id?: string) {
@@ -996,7 +1029,9 @@ export function enrichRows(
   for (const [id, column] of Object.entries(targets)) {
     const { relationPropertyId } = properties.find((p) => p.id === id)!.config;
     const databaseId = properties.find((p) => p.id === relationPropertyId)?.config.databaseId;
-    rollupTargets[id] = (column && databaseId && relatedColumns(databaseId).find((p) => p.id === column.id)) || null;
+    const target = (column && databaseId && relatedColumns(databaseId).find((p) => p.id === column.id)) || null;
+    // Its text may name an option of a row they can't read.
+    rollupTargets[id] = target && databaseId && canRead.part(databaseId) ? withoutFormula(target) : target;
   }
   return { related, rollupTargets, undecided, columnsFor, relatedColumns };
 }
@@ -1007,7 +1042,31 @@ export function enrichRows(
  * rows are computed or filtered: that takes all options.
  */
 export function readableColumns(db: DbLike, databaseId: string, properties: DatabaseProperty[], canRead: CanRead): DatabaseProperty[] {
-  return readableOptions(properties, (column, id) => canRead.knows(column, id, databaseId), (propertyId) => usedOptions(db, databaseId, propertyId));
+  const sent = readableOptions(properties, (column, id) => canRead.knows(column, id, databaseId), (propertyId) => usedOptions(db, databaseId, propertyId));
+  return withoutUnsentTargets(db, databaseId, sent, canRead);
+}
+
+/** Without the column a rollup shows, where that is of a database they have only a part of, and none of the columns they get of it. */
+function withoutUnsentTargets(db: DbLike, databaseId: string, properties: DatabaseProperty[], canRead: CanRead): DatabaseProperty[] {
+  const told = new Map<string, Set<string> | null>();
+  const toldOf = (id: string) => {
+    let columns = told.get(id);
+    if (columns === undefined) {
+      const part = canRead.part(id);
+      told.set(id, (columns = part && new Set(columnsOfPart(db, id, listProperties(db, id), part, canRead).map((column) => column.id))));
+    }
+    return columns;
+  };
+  let changed = false;
+  const sent = properties.map((property) => {
+    const { targetPropertyId, ...config } = property.config;
+    const related = targetPropertyId && property.type === "rollup" && properties.find(({ id }) => id === config.relationPropertyId)?.config.databaseId;
+    // Of the database itself they read everything here.
+    if (!related || related === databaseId || (toldOf(related)?.has(targetPropertyId!) ?? true)) return property;
+    changed = true;
+    return { ...property, config };
+  });
+  return changed ? sent : properties;
 }
 
 /** The columns of a database, or one of them, in the answer to somebody with a role on it. */
@@ -1036,6 +1095,12 @@ export const withoutButtonSteps = (properties: DatabaseProperty[]): DatabaseProp
     const sent: ButtonConfig & SentButton = { ...button, steps: [], runs: button.steps.length > 0 };
     return { ...property, config: { ...property.config, button: sent } };
   });
+
+/** A formula without its text. */
+export function withoutFormula(property: DatabaseProperty): DatabaseProperty {
+  const { expression, ...config } = property.config;
+  return expression === undefined ? property : { ...property, config };
+}
 
 /** The columns of a related database for somebody who may read these rows of it and not all. No cell of theirs is changed there, so an option they don't use isn't sent. */
 function narrowRelated(db: DbLike, databaseId: string, properties: DatabaseProperty[], rows: DatabaseRow[], canRead: CanRead) {
@@ -1569,6 +1634,10 @@ export function canReadAs(db: DbLike, userId: string): CanRead {
     grants: (databaseId: string) => {
       const found = access(databaseId);
       return !!found && (found.kind === "whole" || found.grants);
+    },
+    part: (databaseId: string) => {
+      const found = access(databaseId);
+      return found?.kind === "part" ? new Set(found.rows.keys()) : null;
     },
   });
 }

@@ -20,6 +20,7 @@ import {
   type DateValue,
   type OptionColor,
 } from "@nibloft/shared";
+import { mayChange } from "./rowRights";
 import { api } from "../lib/api";
 import { busyRetry, isLost, pollingAfter } from "../lib/busy-read";
 import { useModuleOn } from "../lib/modules";
@@ -87,13 +88,13 @@ export function CalendarBlockView({ node, updateAttributes, editor, extension }:
     for (const { source, data } of loaded) {
       const prop = calendarDateProp(data.properties, source.propertyId);
       if (!prop) continue;
-      const movable = !token && atLeast(data.role, "editor") && prop.type === "date";
+      const dated = !token && prop.type === "date";
       for (const row of data.rows) {
         const entry: CalendarEntry = {
           key: `${data.id}:${row.id}`,
           row,
           href: token ? `/p/${token}/${row.id}` : `/page/${row.id}`,
-          movable,
+          movable: dated && mayChange(data, row),
           color: source.color,
           hint: pageTitle(data.title),
         };
@@ -153,7 +154,8 @@ export function CalendarBlockView({ node, updateAttributes, editor, extension }:
                 {pageTitle(data.title)}
               </span>
             );
-            return token ? (
+            // Whoever has only a part of it finds no page of the database behind the link.
+            return token || data.partial ? (
               <span key={data.id}>{chip}</span>
             ) : (
               <Link key={data.id} to={`/page/${data.id}`} className="hover:underline">

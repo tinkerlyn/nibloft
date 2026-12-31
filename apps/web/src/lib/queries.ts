@@ -1,6 +1,6 @@
 import { useCallback, useSyncExternalStore } from "react";
 import { queryOptions, useQuery, useQueryClient, type Query, type QueryClient } from "@tanstack/react-query";
-import { atLeast } from "@nibloft/shared";
+import { atLeast, roleOfRow } from "@nibloft/shared";
 import type {
   Backlink,
   DatabaseData,
@@ -119,7 +119,7 @@ export function knownPage(qc: QueryClient, id: string) {
       const row = database?.rows.find((item) => item.id === id);
       if (!row) continue;
       known = { ...row, kind: "row", parentId: database!.id };
-      role = database!.role;
+      role = roleOfRow(database!, row);
       break;
     }
   }

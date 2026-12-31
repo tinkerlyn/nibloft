@@ -19,6 +19,7 @@ import {
   type RecentPage,
   type ViewContext,
 } from "@nibloft/shared";
+import { mayChange } from "../database/rowRights";
 import { api } from "../lib/api";
 import { useFavorites } from "../lib/queries";
 import { useSession } from "../lib/session";
@@ -327,13 +328,22 @@ function DatabaseRows({
   const ctx: ViewContext | null = useMemo(() => (data ? { ...data, me } : null), [data, me]);
   const rows = useMemo(() => (ctx ? applyView(ctx, view?.config ?? {}) : []), [ctx, view?.config]);
   const check = data?.properties.find((p) => p.type === "checkbox");
-  const canTick = !!check && editable && (data?.role === "editor" || data?.role === "full");
 
-  const title = data ? (
-    <Link to={`/page/${id}`} className="hover:underline">
+  const name = data && (
+    <>
       {pageIcon(data.icon) ?? "📄"} {pageTitle(data.title)}
       {view && data.views.length > 1 && <span className="font-normal text-neutral-400"> · {view.name}</span>}
-    </Link>
+    </>
+  );
+  // With only a part of the database, there is no page of it to open.
+  const title = data ? (
+    data.partial ? (
+      <span>{name}</span>
+    ) : (
+      <Link to={`/page/${id}`} className="hover:underline">
+        {name}
+      </Link>
+    )
   ) : (
     t("widget.rows")
   );
@@ -361,7 +371,7 @@ function DatabaseRows({
                   type="checkbox"
                   className="h-4 w-4 shrink-0 accent-blue-600"
                   checked={row.values[check.id] === true}
-                  disabled={!canTick}
+                  disabled={!editable || !mayChange(data, row)}
                   aria-label={check.name}
                   onChange={(e) => actions.updateCell.mutate({ rowId: row.id, propId: check.id, value: e.target.checked })}
                 />
@@ -379,7 +389,8 @@ function DatabaseRows({
               </Link>
             </div>
           ))}
-          {rows.length > limit && (
+          {rows.length > limit && data.partial && <p className="px-3 py-1.5 text-xs text-neutral-500">{t("widget.more", { count: rows.length - limit })}</p>}
+          {rows.length > limit && !data.partial && (
             <Link to={`/page/${id}`} className="block px-3 py-1.5 text-xs text-neutral-500 hover:bg-neutral-50 dark:hover:bg-neutral-800/60">
               {t("widget.more", { count: rows.length - limit })}
             </Link>

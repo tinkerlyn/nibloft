@@ -82,8 +82,14 @@ export const matrix: Line[] = [
   {
     place: "The database with its rows",
     expected: { ...hidden, points: "cell without it", moved: "no", ended: 404, counts: "the tag of the answer: readable only" },
-    pending: "C28.3",
-    routes: ["GET /api/databases/:id", "GET /api/mobile/v1/database/section"],
+    routes: ["GET /api/databases/:id"],
+  },
+  {
+    // A device has no copy of a part yet: a section with one is not there for it (`project-leaks-sections.test.ts`).
+    place: "A section with items on a page, and a copy of a part, on the iPad",
+    expected: { ...hidden, points: "cell without it", moved: "no", ended: 404, counts: "readable only" },
+    pending: "C28.8",
+    routes: ["GET /api/mobile/v1/database/section"],
   },
   {
     place: "The same for S, and for a row shared alone elsewhere",
@@ -106,22 +112,19 @@ export const matrix: Line[] = [
     place: "What options are offered for, for those who read every item and not every project",
     expected: { a: "options with readable ids", points: "an option without its condition", writes: "nothing hidden is wiped" },
   },
-  { place: "Empty shared project", expected: { a: "opens, no rows", ended: 404, counts: "0", writes: "first item" }, pending: "C28.3" },
+  { place: "Empty shared project", expected: { a: "opens, no rows", ended: 404, counts: "0", writes: "first item" } },
   {
     place: "Linked view on the project page",
     expected: { ...hidden, points: "cell without it", moved: "no", ended: 404, writes: "E may make and change it, with readable ids" },
-    pending: "C28.3",
   },
   {
     place: "Views: those of the database, conditions naming B, a text condition on a relation, folded and ordered groups",
     expected: { a: "views on the page only", b: "no", none: "no", points: "no", moved: "no", ended: 404, writes: "by id: 404" },
-    pending: "C28.3",
     routes: ["POST /api/databases/:id/views", "PATCH /api/databases/:id/views/:viewId", "DELETE /api/databases/:id/views/:viewId"],
   },
   {
     place: "Query and row search",
     expected: { ...hidden, points: "cell without it", moved: "no", ended: 404, counts: "total and cursor: readable only" },
-    pending: "C28.3",
     routes: ["POST /api/databases/:id/query"],
   },
   {
@@ -134,11 +137,10 @@ export const matrix: Line[] = [
     place: "A board grouped by items of the tracker: groups in order, folded, and the condition on them",
     expected: { a: "yes", b: "no", none: "no", ended: "no", writes: "loses nothing hidden" },
   },
-  { place: "Columns, layout, templates, buttons", expected: { a: "of A and general", b: "no", ended: 404, writes: 404 }, pending: "C28.3" },
+  { place: "Columns, layout, templates, buttons", expected: { a: "of A and general", b: "no", ended: 404, writes: 404 } },
   {
     place: "Names of options",
     expected: { a: "used; for E also those offered in A", b: "no", none: "no", moved: "no", ended: 404, writes: "not offered: refused like unknown" },
-    pending: "C28.3",
   },
   {
     place: "Columns of related databases",
@@ -148,13 +150,11 @@ export const matrix: Line[] = [
     // `databaseVersion` counts all rows of the database it links to. The answer itself is the same (`project-leaks.test.ts`).
     place: "The tag (ETag) of a database that links to the tracker",
     expected: { counts: "the same after a change of a hidden item" },
-    pending: "C28.3",
   },
   {
     // Its columns are sent as they are to whoever reads all of it. In the tracker itself the id is gone (`namedTargets`).
     place: "A rollup elsewhere that shows a column of the tracker that is left out",
     expected: { b: "no id of the column" },
-    pending: "C28.3",
   },
   {
     place: "Rollup, formula, progress, whether an item is blocked",
@@ -163,7 +163,6 @@ export const matrix: Line[] = [
   {
     place: "Charts, calendar, timeline, calendar feed",
     expected: { ...hidden, moved: "no", ended: "no", counts: "readable only" },
-    pending: "C28.3",
     routes: [
       "GET /api/ical/:file",
       "GET /api/calendar-feeds/:pageId/:blockId",
@@ -182,7 +181,6 @@ export const matrix: Line[] = [
       ended: "404, also during the export",
       counts: "rows: readable only",
     },
-    pending: "C28.3",
     routes: ["GET /api/databases/:id/export", "GET /api/pages/:id/export"],
   },
   {
@@ -420,12 +418,10 @@ export const matrix: Line[] = [
   {
     place: "Public view whose author has no role on the database any more",
     expected: { a: "no", b: "no", none: "no", points: "no", moved: "no", ended: "no", counts: "0" },
-    pending: "C28.3",
   },
   {
     place: "Public link and form",
     expected: { a: "rights of the author", b: "no", none: "no", points: "cell without it", moved: "no", ended: "no", writes: "an item: 404" },
-    pending: "C28.3",
     routes: [
       "GET /api/public/:token",
       "GET /api/public/:token/attachments/:id",
@@ -572,7 +568,6 @@ export const matrix: Line[] = [
     // person can't read are left out with the settings of the other columns (C28.2), the steps as a whole in C28.3.
     place: "Settings of a button column that name a hidden project",
     expected: { a: "the button, not its steps", b: "no id of the project" },
-    pending: "C28.3",
   },
   {
     place: "List before the setting is made",

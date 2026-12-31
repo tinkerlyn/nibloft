@@ -37,7 +37,7 @@ import { documentPageReferenceIds, t, withPageTitles, type LinkedPages } from "@
 import type { DbLike } from "../db/index.js";
 import { assertDocumentBody, assertPageTypeUnspecified } from "../page-types.js";
 import { readablePageDetail } from "../page-detail.js";
-import { readPresentation } from "../presentations.js";
+import { opensPart, readPresentation } from "../presentations.js";
 import { readFileBody } from "../file-pages.js";
 import { recordVisit } from "../home.js";
 import { copyTree } from "../templates.js";
@@ -310,7 +310,7 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
     // pages it only names or checks (links, tabs, a page about to be opened), and says which one is opened (below).
     if (!req.tokenScope && req.headers["x-nibloft-app-read"] !== "1") recordVisit(db, user.id, page.id);
     // How the page of a row is arranged decides what stands above its title: sent along, so that nothing moves once it shows.
-    const presentation = page.kind === "row" && page.parentId ? readPresentation(db, user.id, page.parentId, page.id) : undefined;
+    const presentation = page.kind === "row" && page.parentId ? readPresentation(db, user.id, page.parentId, page.id, req.mobilePrincipal ? undefined : opensPart(db, user.id)) : undefined;
     return { page, presentation };
   });
 

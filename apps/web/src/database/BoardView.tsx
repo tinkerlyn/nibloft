@@ -22,6 +22,7 @@ import {
 } from "@nibloft/shared";
 import { MoveCard } from "../components/LateDialogs";
 import { ReadOnlyCell } from "./Cell";
+import { mayChange } from "./rowRights";
 import { BlockedMark } from "./blocked";
 import type { useDatabaseActions } from "./hooks";
 import { t } from "@nibloft/shared";
@@ -145,8 +146,9 @@ export function BoardView({
   // What the column says needs no saying on the card. A category doesn't say which status it is.
   const said = [byCategory ? undefined : prop?.id, groupsByCategory(sub, view.config, "subGroupBy") ? undefined : sub?.id];
   const cardProps = orderedColumns(data.properties, view.config.columns).filter((c) => !c.col.hidden && c.prop.type !== "title" && !said.includes(c.prop.id));
-  const movable = editable && !!prop && takesDroppedRows(prop.type) && columns.writable;
-  const laneMovable = movable && !!sub && takesDroppedRows(sub.type) && laneRows.writable;
+  const regroups = !!actions && !!prop && takesDroppedRows(prop.type) && columns.writable;
+  const movable = editable && regroups;
+  const laneMovable = regroups && !!sub && takesDroppedRows(sub.type) && laneRows.writable;
   const sorts = sortedBy(data, view);
   const canOrder = editable && !!actions && !sorts.length;
   // Where the view leaves out related rows, their cards aren't in any column (or row of columns).
@@ -183,7 +185,7 @@ export function BoardView({
   const takes = (column: string, lane: string | null) => {
     if (!dragging) return null;
     const [sameColumn, sameLane] = [dragging.from === column, dragging.lane === lane];
-    if (!sameColumn && !movable) return null;
+    if (!sameColumn && !regroups) return null;
     if (sameLane || laneMovable) return { moves: !sameColumn || !sameLane, places: canOrder };
     return sameColumn ? null : { moves: true, places: false };
   };
@@ -204,7 +206,7 @@ export function BoardView({
   };
   const place = (rowId: string) => (to: RowPlace) => actions?.updateCell.mutate({ rowId, values: {}, place: to });
   const moveChoices = ({ row, from, lane }: NonNullable<typeof moving>): MoveChoice[] => [
-    ...(movable ? [{ prop, groups, from, more: columns.more, onMove: (column: string) => moveCard(row.id, { column: from, lane }, { column, lane }) }] : []),
+    ...(regroups ? [{ prop, groups, from, more: columns.more, onMove: (column: string) => moveCard(row.id, { column: from, lane }, { column, lane }) }] : []),
     ...(sub && laneMovable && lanes.groups && lane !== null
       ? [{ prop: sub, groups: lanes.groups, from: lane, more: laneRows.more, onMove: (to: string) => moveCard(row.id, { column: from, lane }, { column: from, lane: to }) }]
       : []),
@@ -235,6 +237,7 @@ export function BoardView({
     const shownCards = cards.length > limit ? cards.slice(0, limit) : cards;
     const laneKey = lane?.key ?? null;
     const inOrder = canOrder && cards.length > 1;
+    const moves = (row: DatabaseRow) => (regroups && mayChange(data, row)) || inOrder;
     return (
       <section
         key={g.key}
@@ -268,8 +271,8 @@ export function BoardView({
             key={row.id}
             title={row.title || t("common.untitled")}
             {...DROP_ITEM}
-            onMove={(movable && actions) || inOrder ? (anchor) => setMoving({ row, cards, from: g.key, lane: laneKey, anchor }) : undefined}
-            draggable={movable || inOrder}
+            onMove={moves(row) ? (anchor) => setMoving({ row, cards, from: g.key, lane: laneKey, anchor }) : undefined}
+            draggable={moves(row)}
             onDragStart={(e) => {
               e.dataTransfer.effectAllowed = "move";
               scrollWhileDragging(e.currentTarget);
@@ -290,7 +293,7 @@ export function BoardView({
             data-prefetch={rowHref(row)}
             className={`group/card relative cursor-pointer rounded-md border border-neutral-200 bg-white p-2 shadow-sm hover:bg-neutral-50 dark:border-neutral-700 dark:bg-neutral-800 dark:hover:bg-neutral-700/70 ${dragging?.rowId === row.id ? "opacity-50" : ""}`}
           >
-            <div className={`font-medium ${(movable && actions) || inOrder ? "pointer-coarse:pr-8" : ""}`}>
+            <div className={`font-medium ${moves(row) ? "pointer-coarse:pr-8" : ""}`}>
               <BlockedMark rowId={row.id} className="mr-1 align-[-2px]" />
               <RowTitle row={row} />
             </div>

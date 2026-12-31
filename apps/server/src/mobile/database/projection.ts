@@ -251,6 +251,7 @@ export function projectDatabase(
   const canRead: CanRead = Object.assign((id: string) => reader(id), {
     row: reader.row,
     grants: reader.grants,
+    part: reader.part,
     knows: (column: Pick<DatabaseProperty, "type" | "config"> | null, id: string, home: string) =>
       !column && reader.page(id) ? canRead.page(id) : reader.knows(column, id, home),
     page(id: string) {
@@ -284,6 +285,7 @@ export function projectDatabase(
       {
         row: canRead.row,
         grants: canRead.grants,
+        part: canRead.part,
         page: canRead.page,
         knows: (column: Pick<DatabaseProperty, "type" | "config"> | null, id: string, home: string) => {
           const databaseId = column?.config.databaseId;

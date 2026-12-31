@@ -8,7 +8,7 @@ import { randomId } from "../lib/browser";
 import { pageTitle } from "../lib/tree";
 import { useDatabase } from "./hooks";
 import { sectionAt } from "./sectionAt";
-import { viewTypeLabel } from "./ViewBar";
+import { viewTypeLabel } from "./viewTypeLabel";
 
 /** "Customise page", the sections that show a view of a database: choosing one, and what is said of it afterwards. */
 

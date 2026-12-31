@@ -137,7 +137,7 @@ const view = () => ({ id: "v", name: "Board", type: "board", config, position: 0
 function draw() {
   board.at = 0;
   const ctx = { properties: data.properties, rows: data.rows, people: {}, related: data.related, rollupTargets: {} };
-  return elements(BoardView({ data, actions, rowHref: ({ id }) => id, view: view(), ctx, rows: data.rows, editable }));
+  return elements(BoardView({ data: { ...data, role: editable ? "editor" : "viewer" }, actions, rowHref: ({ id }) => id, view: view(), ctx, rows: data.rows, editable }));
 }
 const lanes = () => draw().filter(({ props }) => "data-group" in props);
 /** The columns, in one row of columns or in all of them. */

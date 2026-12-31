@@ -84,7 +84,7 @@ function LiveDatabase({ id, chrome, head }: { id: string; chrome: Chrome; head: 
   const db = useDatabase(id);
   return (
     <>
-      {db.data && (atLeast(db.data.role, "editor") ? <EditableHeading data={db.data} head={head} /> : <Heading title={db.data.title} to={`/page/${id}`} head={head} />)}
+      {db.data && (atLeast(db.data.role, "editor") ? <EditableHeading data={db.data} head={head} /> : <Heading title={db.data.title} to={db.data.partial ? undefined : `/page/${id}`} head={head} />)}
       {showsRows(head) && <DatabaseTable id={id} compact chrome={chrome} />}
     </>
   );
@@ -132,7 +132,7 @@ function LinkedDatabase({ id, owner, chrome, head }: { id: string; owner: ViewOw
   if (isLost(db.error)) return <div className="rounded border border-dashed border-neutral-300 px-3 py-2 text-sm text-neutral-500 dark:border-neutral-700">🔒 {t("linkedView.unavailable")}</div>;
   return (
     <>
-      {db.data && <LinkedHeading title={db.data.title} icon={db.data.icon} to={`/page/${id}`} head={head} />}
+      {db.data && <LinkedHeading title={db.data.title} icon={db.data.icon} to={db.data.partial ? undefined : `/page/${id}`} head={head} />}
       {showsRows(head) && <DatabaseTable id={id} compact owner={owner} chrome={chrome} />}
     </>
   );

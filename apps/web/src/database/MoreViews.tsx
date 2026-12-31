@@ -18,6 +18,7 @@ import {
 } from "@nibloft/shared";
 import { MoveCard } from "../components/LateDialogs";
 import { ReadOnlyCell } from "./Cell";
+import { mayChange } from "./rowRights";
 import { BlockedMark } from "./blocked";
 import { isEmpty } from "./BoardView";
 import type { useDatabaseActions } from "./hooks";
@@ -108,7 +109,7 @@ export function ListView(props: MoreViewProps) {
   const { data, view, actions } = props;
   const sorts = sortedBy(data, view);
   const canOrder = editable && !!actions && !sorts.length;
-  const canRegroup = movable && !!actions && !!groups && groups.length > 1;
+  const canRegroup = !!actions && !!prop && canMoveBetweenGroups(prop.type) && !!groups && groups.length > 1;
   const [dragging, setDragging] = useState<{ rowId: string; group: string | null } | null>(null);
   const [over, setOver] = useState<string | null>(null);
   const [moving, setMoving] = useState<{ row: DatabaseRow; group: RowGroup | null; anchor: HTMLElement } | null>(null);
@@ -155,7 +156,7 @@ export function ListView(props: MoreViewProps) {
   };
   const list = (shown: DatabaseRow[], group: RowGroup | null) => {
     const inGroup = group?.rows ?? rows;
-    const menu = (canOrder && inGroup.length > 1) || canRegroup;
+    const menu = (row: DatabaseRow) => (canOrder && inGroup.length > 1) || (canRegroup && mayChange(data, row));
     return (
       <ul className="divide-y divide-neutral-100 dark:divide-neutral-800">
         {shown.map((row) => (
@@ -165,12 +166,12 @@ export function ListView(props: MoreViewProps) {
             onClick={(e) => !(e.target as HTMLElement).closest("a, button") && navigate(rowHref(row))}
             aria-label={row.title || t("common.untitled")}
             data-prefetch={rowHref(row)}
-            tabIndex={menu ? 0 : undefined}
+            tabIndex={menu(row) ? 0 : undefined}
             onKeyDown={(e) => {
               if (canOrder && stepByKey(e, () => steps(row, inGroup))) return;
-              if (menu && e.key === "Enter" && e.target === e.currentTarget) navigate(rowHref(row));
+              if (menu(row) && e.key === "Enter" && e.target === e.currentTarget) navigate(rowHref(row));
             }}
-            draggable={menu}
+            draggable={menu(row)}
             onDragStart={(e) => {
               // The group's title is dragged by its own handler, which this must not reach.
               e.stopPropagation();
@@ -191,7 +192,7 @@ export function ListView(props: MoreViewProps) {
             <span className="flex max-w-full flex-wrap items-center justify-end gap-x-3 text-neutral-500">
               <RowValues {...props} row={row} className="max-w-56 truncate" />
             </span>
-            {menu && (
+            {menu(row) && (
               <button
                 type="button"
                 data-print-hide

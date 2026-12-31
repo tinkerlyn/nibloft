@@ -646,6 +646,7 @@ export function publicationOf(db: Db, link: PublicLink, projectRow: ProjectRow, 
     row: (databaseId: string, rowId: string) => whole(databaseId) || rowsIn(databaseId).has(rowId),
     // What a visitor gets of the columns is cut down here (`publicProperty`), whatever part of the rows is published.
     grants: (databaseId: string) => inScope(databaseId),
+    part: () => null,
     page: (id: string) => inScope(id),
     // Nobody tells a visitor what an option is offered for.
     knows: () => false,
@@ -962,14 +963,11 @@ export function validViewChoice(db: DbLike, link: Reach, choice: Record<string, 
   });
 }
 
-/**
- * The views of a database (its own, or a block's) that some open public link shows, for the people editing them. A link
- * that the policy of its page's space has turned off shows nothing, nor does one whose author lost the database.
- */
-export function publishedViewIds(db: Db, databaseId: string, owner?: ViewOwner | null): string[] {
+/** The public links that show something of a database at this moment. */
+function linksShowing(db: Db, databaseId: string) {
   const chain = getChain(db, databaseId);
   if (!chain.length) return [];
-  const links = db
+  return db
     .select()
     .from(publicLinks)
     .where(
@@ -981,6 +979,17 @@ export function publishedViewIds(db: Db, databaseId: string, owner?: ViewOwner |
     .all()
     .filter((l) => (!l.expiresAt || l.expiresAt.getTime() > Date.now()) && pathBelow(db, l, databaseId) && !authorLost(db, l, databaseId))
     .filter((l) => featureAllowed(db, chain.find((c) => c.id === l.pageId)!.workspaceId, "publicLinks"));
+}
+
+/** Whether visitors see the views of a database that lie on this page. */
+export const publishesViewsOn = (db: Db, databaseId: string, pageId: string) => linksShowing(db, databaseId).some((link) => pathBelow(db, link, pageId));
+
+/**
+ * The views of a database (its own, or a block's) that some open public link shows, for the people editing them. A link
+ * that the policy of its page's space has turned off shows nothing, nor does one whose author lost the database.
+ */
+export function publishedViewIds(db: Db, databaseId: string, owner?: ViewOwner | null): string[] {
+  const links = linksShowing(db, databaseId);
   if (!links.length) return [];
   const views = listViews(db, databaseId, owner);
   const ids = new Set<string>();

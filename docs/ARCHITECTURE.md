@@ -100,8 +100,9 @@ These sit beside it:
   items of a shared project. `databaseAccess` (`permissions.ts`) is the one question for what they get of it, and
   `canReadAs` (`databases.ts`) asks it for related databases, so that relations, rollups and formulas are worked out from
   the rows they may read. Columns, options and the layout then go through `narrowing.ts`, which leaves out what tells of
-  other rows; it holds for rows shared on their own already. `requireDatabase` stays the question for the whole
-  database, and says "not found" to them. Details: [TRACKER_CONTRACTS.md](TRACKER_CONTRACTS.md#access-to-rows).
+  other rows; it holds for rows shared on their own already. Whoever has a project gets the database itself as well, made from
+  their rows alone by `database-part.ts`: its answer, its views, the tag of the answer, queries, groups, exports and calendars.
+  `requireDatabase` stays the question for the whole database, and says "not found" to them. Details: [TRACKER_CONTRACTS.md](TRACKER_CONTRACTS.md#access-to-rows).
 - **Guests** (`guests.ts`) are accounts with the role `guest`, invited on a page: never in a
   space, so `permissions.ts` gives them only the pages shared with them. What they may not do besides (tokens,
   looking people up, sharing, Home and quick capture…) is one list of routes, refused in a hook of `app.ts` for every
