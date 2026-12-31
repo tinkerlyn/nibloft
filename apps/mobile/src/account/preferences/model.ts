@@ -3,9 +3,9 @@ import { tIn, type Locale } from "../../reuse/i18n";
 import {
   ANNOTATION_COLORS,
   dateOrderFor,
+  ACCOUNT_EMAIL_KINDS,
   DEFAULT_LOCALE,
-  EMAIL_KINDS,
-  emailPrefsInput,
+  EMAIL_DEFAULTS,
   updateMeInput,
   LABELED_COLORS,
   mobileCommandSchema,
@@ -15,7 +15,7 @@ import {
   readerSettingsInput,
   type AnnotationColor,
   type DateOrder,
-  type EmailKind,
+  type AccountEmailKind,
   type MobileCommand,
   type MobileCommandTarget,
   type ReaderPreferenceField,
@@ -23,7 +23,9 @@ import {
   type ReaderSettings,
   type ReaderSettingsInput,
 } from "../../reuse/account";
+import { AUTOMATIC_WATCHING } from "../../reuse/notices";
 
+type AutomaticWatching = (typeof AUTOMATIC_WATCHING)[number];
 type SharedCommand = Extract<MobileCommand, { type: "preferences.set" }>;
 export type PreferenceCommand = Omit<SharedCommand, "payload"> & {
   payload: Omit<SharedCommand["payload"], "sidebarHidden"> & { sidebarHidden?: string[] };
@@ -56,7 +58,7 @@ export type ServerPreferences = {
   locale: Locale;
   dateOrder: DateOrder | null;
   sidebarHidden: string[];
-} & Record<`email.${EmailKind}`, boolean> &
+} & Record<`email.${AccountEmailKind}` | `watch.${AutomaticWatching}`, boolean> &
   ReaderPreferenceValues;
 
 export type Field = keyof ServerPreferences;
@@ -68,16 +70,16 @@ export const fields = [
   "locale",
   "dateOrder",
   "sidebarHidden",
-  ...EMAIL_KINDS.map((kind) => `email.${kind}` as const),
+  ...ACCOUNT_EMAIL_KINDS.map((kind) => `email.${kind}` as const),
+  ...AUTOMATIC_WATCHING.map((reason) => `watch.${reason}` as const),
   ...READER_PREFERENCE_FIELDS,
 ] as const satisfies readonly Field[];
 export const defaults: ServerPreferences = {
   locale: DEFAULT_LOCALE,
   dateOrder: null,
   sidebarHidden: [],
-  "email.reminders": true,
-  "email.mentions": true,
-  "email.replies": true,
+  ...(Object.fromEntries(ACCOUNT_EMAIL_KINDS.map((kind) => [`email.${kind}`, EMAIL_DEFAULTS[kind]])) as Record<`email.${AccountEmailKind}`, boolean>),
+  ...(Object.fromEntries(AUTOMATIC_WATCHING.map((reason) => [`watch.${reason}`, true])) as Record<`watch.${AutomaticWatching}`, boolean>),
   ...(Object.fromEntries(READER_PREFERENCE_FIELDS.map((field) => [field, null])) as ReaderPreferenceValues),
 };
 
@@ -85,6 +87,8 @@ function isReaderField(field: Field): field is ReaderPreferenceField {
   return field.startsWith("reader.");
 }
 const colorLabelPrefix = "reader.colorLabels.";
+const watchPrefix = "watch.";
+const isWatchField = (field: Field): field is `watch.${AutomaticWatching}` => field.startsWith(watchPrefix);
 
 /** The reader settings the server holds for the account, in the shape the reader settings screen edits. */
 export function readerFromValues(values: ServerPreferences): ReaderSettingsInput {
@@ -154,6 +158,8 @@ export type PreferenceSnapshot = {
   reset?: boolean;
   notices: FieldNotices;
   unknown: (Field | "theme")[];
+  /** The settings that the server keeps; an older one has fewer. */
+  served: Field[];
 };
 export const initialPreferences: PreferenceSnapshot = {
   values: defaults,
@@ -165,6 +171,7 @@ export const initialPreferences: PreferenceSnapshot = {
   pending: 0,
   notices: {},
   unknown: [],
+  served: [],
 };
 
 export function editPayload(edit: PreferenceEdit): PreferenceCommand["payload"] {
@@ -185,6 +192,7 @@ export function editPayload(edit: PreferenceEdit): PreferenceCommand["payload"] 
             : { [key]: edit.value },
         };
       }
+      if (isWatchField(edit.field)) return { id: "preferences", watch: { [edit.field.slice(watchPrefix.length)]: edit.value } };
       return { id: "preferences", email: { [edit.field.slice("email.".length)]: edit.value } };
   }
 }
@@ -201,7 +209,8 @@ export function fieldValue(payload: PreferenceCommand["payload"], field: Field) 
           ? payload.reader?.colorLabels?.[field.slice(colorLabelPrefix.length) as AnnotationColor]
           : payload.reader?.[field.slice("reader.".length) as ReaderPreferenceKey];
       }
-      return payload.email?.[field.slice("email.".length) as EmailKind];
+      if (isWatchField(field)) return payload.watch?.[field.slice(watchPrefix.length) as AutomaticWatching];
+      return payload.email?.[field.slice("email.".length) as AccountEmailKind];
   }
 }
 
@@ -221,7 +230,7 @@ export function readServerField(field: Field, value: unknown) {
         }
         return readerPreferencesInput.shape[field.slice("reader.".length) as ReaderPreferenceKey].unwrap().safeParse(value).data;
       }
-      return emailPrefsInput.shape[field.slice("email.".length) as EmailKind].unwrap().safeParse(value).data;
+      return typeof value === "boolean" ? value : undefined;
   }
 }
 

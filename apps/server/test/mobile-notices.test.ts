@@ -3,12 +3,14 @@ import {
   mobileCommandResultsSchema,
   mobilePersonalPageSchema,
   noticeState,
+  THIS_PAGE,
   type DeviceNotice,
   type MobilePersonalCommand,
   type MobilePersonalFrame,
   type MobilePersonalPage,
   type NoticeGroup,
   type NoticeList,
+  type WatchedView,
   type WatchInfo,
 } from "@nibloft/shared";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
@@ -80,7 +82,11 @@ const call = (device: TokenPair, route: string, input: unknown) => anon.post(pre
 type Frame<K extends MobilePersonalFrame["kind"]> = Extract<MobilePersonalFrame, { kind: K }>;
 
 /** Reads the whole answer, as a device does. `held`: what it has already. */
-async function stream(device: TokenPair, held?: { frames: MobilePersonalFrame[]; cursor: MobilePersonalPage["cursor"] }, flags: object = { includeNotices: true }) {
+async function stream(
+  device: TokenPair,
+  held?: { frames: MobilePersonalFrame[]; cursor: MobilePersonalPage["cursor"] },
+  flags: object = { includeNotices: true },
+) {
   const route = held ? "/changes" : "/snapshot";
   let frames = held ? [...held.frames] : [];
   let page = mobilePersonalPageSchema.parse(
@@ -132,7 +138,9 @@ async function submit(device: TokenPair, held: Held, ...commands: MobilePersonal
 /** Alice has one notice of every kind. */
 async function everyKind() {
   const items = Object.fromEntries(
-    await Promise.all(["assigned", "status", "due", "assignee", "added", "comment", "entered", "mention"].map(async (name) => [name, await row(name)] as const)),
+    await Promise.all(
+      ["assigned", "status", "due", "assignee", "added", "comment", "entered", "mention"].map(async (name) => [name, await row(name)] as const),
+    ),
   ) as Record<string, string>;
   for (const name of ["status", "due", "assignee", "comment"]) await watch(items[name]!, true, alice);
   ok(await alice.put(`/api/views/${viewId}/watch`, { watching: true }));
@@ -148,11 +156,15 @@ async function everyKind() {
   await write(items.status!, { [status]: "todo" });
   await react(thread, "heart");
   await wait();
-  const add = app.db.$client.prepare("INSERT INTO reminders (id, page_id, mention_id, user_id, date, remind_at, text) VALUES (?, ?, ?, ?, '2027-01-01', ?, 'Call')");
+  const add = app.db.$client.prepare(
+    "INSERT INTO reminders (id, page_id, mention_id, user_id, date, remind_at, text) VALUES (?, ?, ?, ?, '2027-01-01', ?, 'Call')",
+  );
   add.run("due-now", items.status, "m1", id.alice, Date.now() - HOUR);
   add.run("due-soon", items.status, "m2", id.alice, Date.now() + HOUR);
   app.db.$client
-    .prepare("INSERT INTO page_mentions (id, page_id, mention_id, user_id, actor_id, excerpt, created_at) VALUES ('page-mention', ?, 'm3', ?, ?, 'See this', ?)")
+    .prepare(
+      "INSERT INTO page_mentions (id, page_id, mention_id, user_id, actor_id, excerpt, created_at) VALUES ('page-mention', ?, 'm3', ?, ?, 'See this', ?)",
+    )
     .run(items.status, id.alice, id.boris, Date.now());
   return items;
 }
@@ -206,7 +218,9 @@ describe("what a device is sent", () => {
     ok(await boris.patch(`/api/databases/${tasks}/views/${viewId}`, { name: "All done" }));
     expect([await next(), about("entered").views]).toEqual([2, [{ id: viewId, name: "All done" }]]);
     ok(
-      await boris.patch(`/api/databases/${tasks}/properties/${status}`, { config: { options: [option("todo", "Waiting", "todo"), option("done", "Done", "done")] } }),
+      await boris.patch(`/api/databases/${tasks}/properties/${status}`, {
+        config: { options: [option("todo", "Waiting", "todo"), option("done", "Done", "done")] },
+      }),
     );
     expect(await next()).toBe(2);
     expect(about("status").status!.after!.name).toBe("Waiting");
@@ -326,7 +340,9 @@ describe("a person who reads one project of a database", () => {
     await wait();
     const device = await signInDevice(anon, tr.client.E);
     let held = await stream(device);
-    expect(noticesOf(held)).toMatchObject([{ pageId: item, value: { kind: "comment", page: { title: "Item", databaseId: tr.page.items, source: tr.page.a } } }]);
+    expect(noticesOf(held)).toMatchObject([
+      { pageId: item, value: { kind: "comment", page: { title: "Item", databaseId: tr.page.items, source: tr.page.a } } },
+    ]);
     await sameAsBrowser(held, tr.client.E);
     // Moved out of their project.
     ok(await owner.patch(`/api/databases/${tr.page.items}/rows/${item}`, { title: `${SECRET} now`, values: { [tr.column.project]: [tr.page.b] } }));
@@ -357,7 +373,11 @@ describe("what a device does with notices", () => {
     expect(await submit(device, held, ...commands)).toEqual(first);
     held = await stream(device, held);
     await sameAsBrowser(held, alice);
-    expect(shown(held, "done").map(({ id }) => id).sort()).toEqual(["due-now", one(held, "status"), one(held, "reply")].sort());
+    expect(
+      shown(held, "done")
+        .map(({ id }) => id)
+        .sort(),
+    ).toEqual(["due-now", one(held, "status"), one(held, "reply")].sort());
     expect(shown(held, "later")).toMatchObject([{ id: "page-mention" }]);
     const back = edit("notices.later", { id: "notices", ids: ["page-mention"], until: null });
     await submit(device, held, back);
@@ -378,7 +398,11 @@ describe("what a device does with notices", () => {
       edit("notices.later", { id: "notices", ids, until }),
     ]) {
       const [answer] = await submit(device, theirs, command);
-      const [nothing] = await submit(device, theirs, { ...command, id: uuidAt(), payload: { ...command.payload, ids: ["no-such-notice"] } } as MobilePersonalCommand);
+      const [nothing] = await submit(device, theirs, {
+        ...command,
+        id: uuidAt(),
+        payload: { ...command.payload, ids: ["no-such-notice"] },
+      } as MobilePersonalCommand);
       const { id: _a, ...real } = answer!;
       const { id: _b, ...none } = nothing!;
       expect(real).toEqual(none);
@@ -543,5 +567,218 @@ describe("the bell", () => {
     // Changing it is a command; the route of the browser stays closed.
     expect((await anon.request("PUT", `/api/pages/${page}/watch`, { watching: true }, bearer(device.access_token))).statusCode).toBeGreaterThanOrEqual(400);
     expect((await watchOf(page, alice)).watching).toBe(false);
+  });
+});
+
+describe("the views one watches", () => {
+  beforeEach(team);
+  const command = (view: string, watching: boolean, databaseId = tasks, at?: number) => edit("view.watch", { id: view, databaseId, watching }, {}, uuidAt(at));
+  const ask = (device: TokenPair) => anon.request("GET", "/api/account/watched-views", undefined, bearer(device.access_token));
+  const lines = (view: string, userId: string) =>
+    app.db.$client.prepare("SELECT count(*) FROM view_watches WHERE view_id = ? AND user_id = ?").pluck().get(view, userId);
+
+  it("answers and does for everybody what the browser does", async () => {
+    const page = await row("Plan");
+    const other = ok(await boris.post("/api/databases", { workspaceId: space, title: "Other" })).database.id as string;
+    const invite = (name: string) => inviteUser(app, boris, { name, email: `${name}@example.com`, password: `password-${name}`, locale: "en" });
+    const shared = async (name: string, role: string, on = tasks) => {
+      const user = await invite(name);
+      await share(on, await user.id(), role);
+      return user;
+    };
+    const guest = await shared("Guest", "editor", page);
+    app.db.$client.prepare("UPDATE users SET role = 'guest' WHERE id = ?").run(await guest.id());
+    const left = await shared("Left", "editor");
+    const people: [string, Client, boolean][] = [
+      ["stranger", await invite("Stranger"), false],
+      ["viewer", await shared("Viewer", "viewer"), true],
+      ["commenter", await shared("Commenter", "commenter"), true],
+      ["editor", await shared("Editor", "editor"), true],
+      ["member", carl, true],
+      // Of the database they have one item only, and none of its views.
+      ["guest", guest, false],
+      ["left", left, false],
+    ];
+    for (const [name, browser, may] of people) {
+      const device = await signInDevice(anon, browser);
+      const held = await stream(device);
+      if (name === "left") ok(await boris.delete(`/api/pages/${tasks}/shares/${await left.id()}`));
+      const userId = await browser.id();
+      const [missing] = await submit(device, held, command("no-such-view", true));
+      expect(missing).toMatchObject({ outcome: "refused", reason: "no_permission" });
+      const [outcome] = await submit(device, held, command(viewId, true));
+      if (may) {
+        expect(outcome, name).toMatchObject({ outcome: "applied", target: { fields: { watching: { value: true } } } });
+        expect(lines(viewId, userId), name).toBe(1);
+      } else {
+        // As if it didn't exist.
+        expect({ ...outcome, id: "" }, name).toEqual({ ...missing, id: "" });
+        expect(lines(viewId, userId), name).toBe(0);
+      }
+      const web = ok<{ views: WatchedView[] }>(await browser.get("/api/account/watched-views"));
+      expect(ok(await ask(device)), name).toEqual(web);
+      expect(
+        web.views.map(({ id }) => id),
+        name,
+      ).toEqual(may ? [viewId] : []);
+      // The id of another database says no more than one that isn't there.
+      const [mismatch] = await submit(device, held, command(viewId, true, other));
+      expect({ ...mismatch, id: "" }, name).toEqual({ ...missing, id: "" });
+    }
+    // In the trash there is nothing to watch.
+    ok(await boris.delete(`/api/pages/${tasks}`));
+    const device = await signInDevice(anon, carl);
+    const held = await stream(device);
+    expect((await submit(device, held, command(viewId, true)))[0]).toMatchObject({ outcome: "refused", reason: "no_permission" });
+    expect(ok(await ask(device))).toEqual({ views: [] });
+  });
+
+  it("tells of an item that comes into a view watched on the iPad, and not after stopping", async () => {
+    const device = await signInDevice(anon, alice);
+    const held = await stream(device);
+    await submit(device, held, command(viewId, true));
+    const first = await row("First");
+    await write(first, { [status]: "done" });
+    await wait();
+    const next = await stream(device, held);
+    expect(said(next)).toMatchObject([{ kind: "entered", page: { title: "First" } }]);
+    const stop = command(viewId, false);
+    const answers = await submit(device, next, stop);
+    expect(answers).toMatchObject([{ outcome: "applied", target: { fields: { watching: { value: false } } } }]);
+    expect(await submit(device, next, stop)).toEqual(answers);
+    await write(await row("Second"), { [status]: "done" });
+    await wait();
+    expect(said(await stream(device, next))).toHaveLength(1);
+  });
+
+  it("stops without a right, says so of any view, and leaves alone what somebody chose later", async () => {
+    const device = await signInDevice(anon, alice);
+    const held = await stream(device);
+    const at = Date.now() - 60_000;
+    ok(await alice.put(`/api/views/${viewId}/watch`, { watching: true }));
+    const [late] = await submit(device, held, command(viewId, false, tasks, at));
+    expect(late).toMatchObject({ outcome: "applied", target: { fields: { watching: { value: true } } } });
+    ok(await boris.delete(`/api/workspaces/${space}/members/${id.alice}`));
+    const answers = await submit(device, held, command(viewId, false), command("no-such-view", false));
+    const plain = answers.map((answer) => JSON.stringify({ ...answer, id: "" }).replaceAll(viewId, "no-such-view"));
+    expect(answers[0]).toMatchObject({ outcome: "applied" });
+    expect(plain[0]!.replace(/"revision":"[^"]*"/g, "")).toBe(plain[1]!.replace(/"revision":"[^"]*"/g, ""));
+    expect(lines(viewId, id.alice)).toBe(0);
+    // Nobody else's.
+    expect(lines(viewId, id.boris)).toBe(0);
+    ok(await boris.put(`/api/views/${viewId}/watch`, { watching: true }));
+    await submit(device, held, command(viewId, false));
+    expect(lines(viewId, id.boris)).toBe(1);
+  });
+
+  it("doesn't watch a view that needs the page it is shown on, and takes no base", async () => {
+    const relation = ok(await boris.post(`/api/databases/${tasks}/properties`, { name: "Of", type: "relation", config: { databaseId: tasks } })).property.id;
+    const page = ok(await boris.post("/api/pages", { workspaceId: space, title: "Board" })).page.id;
+    const config = { filters: [{ propertyId: relation, operator: "contains", rowIds: [THIS_PAGE] }] };
+    const here = ok(await boris.post(`/api/databases/${tasks}/views`, { name: "Here", type: "table", owner: { pageId: page, blockId: "block" } })).view.id;
+    ok(await boris.patch(`/api/databases/${tasks}/views/${here}`, { config }));
+    const device = await signInDevice(anon, alice);
+    const held = await stream(device);
+    expect((await submit(device, held, command(here, true)))[0]).toMatchObject({ outcome: "refused", reason: "validation" });
+    const based = edit(
+      "view.watch",
+      { id: viewId, databaseId: tasks, watching: false },
+      { watching: "1.0." + "a".repeat(64) + "." + "b".repeat(64) },
+      uuidAt(),
+    );
+    const response = await call(device, "/commands", { incarnation: held.cursor.generation, commands: [based] });
+    expect(response.statusCode === 400 || response.json().outcomes[0].outcome === "refused").toBe(true);
+  });
+
+  it("gives a saved answer only to whoever can still open the view, and is noticed after a restored backup", async () => {
+    const device = await signInDevice(anon, alice);
+    const held = await stream(device);
+    const clock = () => app.db.$client.prepare<[], number>("SELECT seq FROM mobile_personal_clock").pluck().get()!;
+    const before = clock();
+    const start = command(viewId, true);
+    await submit(device, held, start);
+    expect(clock()).toBeGreaterThan(before);
+    ok(await boris.delete(`/api/workspaces/${space}/members/${id.alice}`));
+    expect((await submit(device, held, start))[0]).toMatchObject({ outcome: "refused", reason: "no_permission" });
+    expect(ok(await ask(device))).toEqual({ views: [] });
+    expect((await anon.get("/api/account/watched-views")).statusCode).toBe(401);
+    // Changing it is a command; the route of the browser stays closed.
+    expect((await anon.request("PUT", `/api/views/${viewId}/watch`, { watching: true }, bearer(device.access_token))).statusCode).toBeGreaterThanOrEqual(400);
+  });
+});
+
+describe("adding people from a device", () => {
+  beforeEach(team);
+  const people = (device: TokenPair, page: string) => anon.request("GET", `/api/pages/${page}/watch/people`, undefined, bearer(device.access_token));
+  const add = (device: TokenPair, page: string, ...userIds: string[]) =>
+    anon.request("POST", `/api/pages/${page}/watch/people`, { userIds }, bearer(device.access_token));
+
+  it("offers and does for everybody what the browser does", async () => {
+    const page = await row("Plan");
+    const alone = await row("Alone");
+    const trashed = await row("Trashed");
+    const elsewhere = await boris.createPage(await boris.personalWorkspace(), "Elsewhere");
+    ok(await boris.delete(`/api/pages/${trashed}`));
+    const invite = async (name: string, role?: string, on = page) => {
+      const user = await inviteUser(app, boris, { name, email: `${name}@example.com`, password: `password-${name}`, locale: "en" });
+      if (role) await share(on, await user.id(), role);
+      return user;
+    };
+    const guest = await invite("Guest", "commenter", alone);
+    app.db.$client.prepare("UPDATE users SET role = 'guest' WHERE id = ?").run(await guest.id());
+    const left = await invite("Left", "editor");
+    const cast: [string, Client, string[]][] = [
+      ["stranger", await invite("Stranger"), []],
+      ["viewer", await invite("Viewer", "viewer"), []],
+      ["commenter", await invite("Commenter", "commenter"), [page]],
+      ["editor", await invite("Editor", "editor"), [page]],
+      ["member", carl, [page, alone]],
+      ["guest", guest, [alone]],
+      ["left", left, []],
+    ];
+    for (const [name, browser, may] of cast) {
+      const device = await signInDevice(anon, browser);
+      if (name === "left") ok(await boris.delete(`/api/pages/${page}/shares/${await left.id()}`));
+      const missing = await people(device, "no-such-page");
+      expect(missing.statusCode).toBe(404);
+      for (const target of [page, alone, trashed, elsewhere]) {
+        const label = `${name} ${target}`;
+        const [answer, web] = [await people(device, target), await browser.get(`/api/pages/${target}/watch/people`)];
+        expect([answer.statusCode, answer.json()], label).toEqual([web.statusCode, web.json()]);
+        await watch(page, false, alice);
+        const added = await add(device, target, id.alice);
+        if (may.includes(target)) {
+          const offered = answer.json().people.some((one: { id: string }) => one.id === id.alice);
+          expect(added.statusCode, label).toBe(offered ? 200 : 400);
+          if (offered) expect(added.json(), label).toEqual(await watchOf(target, browser));
+          expect((await watchOf(target, alice)).watching, label).toBe(offered);
+          await watch(target, false, alice);
+        } else {
+          // As if it didn't exist.
+          expect([answer.statusCode, answer.body], label).toEqual([missing.statusCode, missing.body]);
+          expect([added.statusCode, added.body], label).toEqual([missing.statusCode, missing.body]);
+        }
+      }
+    }
+    expect((await anon.get(`/api/pages/${page}/watch/people`)).statusCode).toBe(401);
+  });
+
+  it("tells them once, also when it is sent again after a lost answer, and they can stop on the iPad", async () => {
+    const page = await row("Plan");
+    const [mine, theirs] = [await signInDevice(anon, carl), await signInDevice(anon, alice)];
+    for (let time = 0; time < 2; time++) expect(ok<WatchInfo>(await add(mine, page, id.alice)).people.map(({ name }) => name)).toEqual(["Alice", "Boris"]);
+    await wait();
+    const held = await stream(theirs);
+    expect(said(held)).toMatchObject([{ kind: "added", actorName: "Carl" }]);
+    await submit(theirs, held, edit("page.watch", { id: page, watching: false }, {}, uuidAt()));
+    expect((await watchOf(page, alice)).watching).toBe(false);
+  });
+
+  it("answers alike for somebody unknown, somebody who can't read the page and nobody", async () => {
+    const page = await boris.createPage(await boris.personalWorkspace(), "Mine");
+    const device = await signInDevice(anon, boris);
+    const answers = await Promise.all([add(device, page, id.carl), add(device, page, "nobody")]);
+    expect(answers.map(({ statusCode, body }) => [statusCode, body])).toEqual([0, 1].map(() => [400, answers[0]!.body]));
+    expect(answers[0]!.json()).toMatchObject({ error: "not_addable" });
   });
 });

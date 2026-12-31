@@ -282,3 +282,5 @@ Newest last. Keep this list up to date with each significant change.
   items on the project's page, in views as a table, board, calendar or timeline, and nothing that tells of others.
 - 2026-12-31: in the iPad app, notifications are the inbox of the web, by item, with every kind of notice, "Done" and "Remind me
   later", and pages and items have a bell to watch them and see who else does. All of it works without a connection.
+- 2026-12-31: in the iPad app, one can watch a view of a database, add other people to those who watch a page, and choose what one
+  watches by oneself and every kind of e-mail.

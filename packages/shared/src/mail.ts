@@ -48,11 +48,10 @@ export function mailSecretFate(saved: MailSettings | null, input: MailSettingsIn
   return (["host", "port", "security", "user"] as const).every((k) => old.smtp?.[k] === smtp[k]) ? "kept" : "required";
 }
 
-/** Kinds of e-mail that people had before watching. The iPad's settings know these only (`mobile-commands.ts`). */
+/** Kinds of e-mail that people had before watching. The iPad's settings show only these of a server from then. */
 export const EMAIL_KINDS = ["reminders", "mentions", "replies"] as const;
 export type EmailKind = (typeof EMAIL_KINDS)[number];
 const kinds = <K extends string>(names: readonly K[]) => z.object(Object.fromEntries(names.map((k) => [k, z.boolean()])) as Record<K, z.ZodBoolean>).partial();
-export const emailPrefsInput = kinds(EMAIL_KINDS);
 
 /** Every kind of e-mail that people choose for themselves, in the order of the settings. */
 export const ACCOUNT_EMAIL_KINDS = ["assigned", "mentions", "replies", "watched", "reminders"] as const;

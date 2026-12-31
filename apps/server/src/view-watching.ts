@@ -12,12 +12,13 @@ import {
   type WatchedView,
 } from "@nibloft/shared";
 import type { CellChange } from "@nibloft/shared/row-events";
-import { and, eq, isNull } from "drizzle-orm";
-import { canReadAs, collectPeople, columnsToCompute, enrichRows, getRowPage, listProperties, listRowPages, storedInputs, toRow } from "./databases.js";
+import { and, eq, isNull, lte } from "drizzle-orm";
+import { canReadAs, collectPeople, columnsToCompute, enrichRows, getRowPage, listProperties, listRowPages, needsPageError, storedInputs, toRow } from "./databases.js";
 import type { DbLike } from "./db/index.js";
 import { databaseViews, pages, viewWatches } from "./db/schema.js";
 import type { PersonalEvent } from "./event-readers.js";
 import { computingOutside } from "./formula-turns.js";
+import { notFound } from "./http.js";
 import { getPageMeta } from "./pages.js";
 import { databaseAccess, getPageRole, kept } from "./permissions.js";
 import { isLongText } from "./row-changes.js";
@@ -62,6 +63,24 @@ export function setWatchingView(db: DbLike, userId: string, viewId: string, watc
     db.delete(viewWatches)
       .where(and(eq(viewWatches.viewId, viewId), eq(viewWatches.userId, userId)))
       .run();
+}
+
+/**
+ * What somebody chose on a device at that time, which arrives now. If they began to watch later than they stopped here, that
+ * stays; having stopped leaves no line, so watching always counts. Returns whether they watch it.
+ */
+export function setWatchingViewFrom(db: DbLike, userId: string, viewId: string, watching: boolean, at: Date): boolean {
+  const own = and(eq(viewWatches.viewId, viewId), eq(viewWatches.userId, userId));
+  if (watching) setWatchingView(db, userId, viewId, true, at);
+  else db.delete(viewWatches).where(and(own, lte(viewWatches.at, at))).run();
+  return isWatchingView(db, userId, viewId);
+}
+
+/** Whoever can open a view and its database can watch it, unless it needs the page it is shown on. */
+export function requireWatchableView(db: DbLike, userId: string, viewId: string, databaseId?: string) {
+  const view = viewFor(db, userId, viewId);
+  if (!view || (databaseId !== undefined && view.database.id !== databaseId)) throw notFound();
+  if (!view.watchable) throw needsPageError();
 }
 
 /** The views somebody watches and can open now, by database and name. */

@@ -1,6 +1,7 @@
 import type { WatchInfo } from "../../reuse/notices";
 import type { ReadTransaction, Task, WriteTransaction } from "../../storage/transaction";
 import type { Migration } from "../../storage/migrations";
+import { forgetUnreadableViews, forgetViews } from "./views/store";
 
 /**
  * Whether this account watches a page or item, why, and who else does, as the server last said it, for the bell without a
@@ -52,7 +53,9 @@ export function* receiveWatching(tx: WriteTransaction, pageId: string, watching:
   );
 }
 
+/** Who watches a page and which views this account watches: of all of them, or as far as a page or database is named. */
 export function* forgetWatching(tx: WriteTransaction, pageId?: string): Task<void> {
+  yield* forgetViews(tx, pageId);
   if (!(yield* hasWatching(tx))) return;
   if (pageId === undefined) yield* tx.run({ table: watchingTable }, "DELETE FROM page_watching");
   else yield* tx.run({ table: watchingTable, key: pageId }, "DELETE FROM page_watching WHERE page_id = ?", [pageId]);
@@ -60,6 +63,7 @@ export function* forgetWatching(tx: WriteTransaction, pageId?: string): Task<voi
 
 /** After copies of databases have changed or gone: the items that none of them has any more. */
 export function* forgetUnreadableWatching(tx: WriteTransaction): Task<void> {
+  yield* forgetUnreadableViews(tx);
   if (!(yield* hasWatching(tx))) return;
   yield* tx.run({ table: watchingTable }, `DELETE FROM page_watching WHERE NOT ${readable("page_id")}`);
 }

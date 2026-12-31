@@ -52,8 +52,10 @@ import { isNoticeCommand } from "../notices/commands";
 import { emptyInbox, type Inbox } from "../notices/model";
 import { queueNoticesIn, readInbox, type NoticeAction } from "../notices/replica";
 import { askWatching, queueWatchingIn, readShownWatching } from "../notices/watching/replica";
+import { askViews, queueViewWatchingIn, readShownView, readShownViews, type ViewTarget } from "../notices/watching/views/replica";
+import { watchedViewsTable } from "../notices/watching/views/store";
 import { watchingTable } from "../notices/watching/store";
-import type { WatchInfo } from "../reuse/notices";
+import type { WatchedView, WatchInfo } from "../reuse/notices";
 import { isCommentWrite, isPersonalCommand } from "./personal/commands";
 import { queueDiscussionIn, type DiscussionAction, type DiscussionAuthor } from "./personal/journal";
 import { pageDispatch, type PageCheck } from "./personal/foreground";
@@ -461,12 +463,38 @@ export class SyncEngine {
     return this.replica.write((tx) => queueWatchingIn(tx, this.services, pageId, watching));
   }
 
-  askWatching = (pageId: string, ask: (pageId: string) => Promise<WatchInfo>) =>
-    askWatching(this.replica, { active: this.personalDataAvailable, context: this.onlineWriteContext, ask }, pageId);
+  /** `adding`: `ask` has the server add somebody, which answers alike. */
+  askWatching = (pageId: string, ask: (pageId: string) => Promise<WatchInfo>, adding = false) =>
+    askWatching(this.replica, { active: this.personalDataAvailable, context: this.onlineWriteContext, ask }, pageId, adding);
+
+  readWatchedView = async (view: ViewTarget) => {
+    await this.checkPolicyDeadlines();
+    if (!this.personalDataAvailable()) return;
+    const shown = await this.replica.readSnapshot((tx) => readShownView(tx, view));
+    return this.personalDataAvailable() ? shown : undefined;
+  };
+
+  readWatchedViews = async () => {
+    await this.checkPolicyDeadlines();
+    if (!this.personalDataAvailable()) return;
+    const shown = await this.replica.readSnapshot(readShownViews);
+    return this.personalDataAvailable() ? shown : undefined;
+  };
+
+  queueViewWatching(view: ViewTarget, watching: boolean) {
+    if (!this.personalDataAvailable()) return Promise.reject(new Error("Finish account recovery before editing."));
+    return this.replica.write((tx) => queueViewWatchingIn(tx, this.services, view, watching));
+  }
+
+  askWatchedViews = (ask: () => Promise<WatchedView[]>) =>
+    askViews(this.replica, { active: this.personalDataAvailable, context: this.onlineWriteContext, ask });
+
+  /** Watching views and adding watchers, which came after the bell of a page. */
+  supportsWatchedViews = () => this.services.transport.personal?.support().watchedViews === true;
 
   subscribeWatching = (listener: () => void) =>
     this.replica.subscribe(({ changes }) => {
-      if (changes.some(({ table }) => table === watchingTable || table === "sync_outbox" || table === "sync_frames" || table === "sync_recovery")) listener();
+      if (changes.some(({ table }) => table === watchingTable || table === watchedViewsTable || table === "sync_outbox" || table === "sync_frames" || table === "sync_recovery")) listener();
     });
 
   readDownloadedReminders = () => readDownloadedReminders(this.replica, () => !this.frozen && !this.replica.restoredFromBackup, this.now());
@@ -722,7 +750,9 @@ export class SyncEngine {
       await this.replica.write((tx) =>
         command.type === "page.watch"
           ? queueWatchingIn(tx, this.services, command.payload.id, command.payload.watching, id)
-          : queueNoticesIn(tx, this.services, command, id),
+          : command.type === "view.watch"
+            ? queueViewWatchingIn(tx, this.services, command.payload, command.payload.watching, id)
+            : queueNoticesIn(tx, this.services, command, id),
       );
       return null;
     }

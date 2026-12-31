@@ -169,7 +169,7 @@ function ListPane({ list, deviceSignedOut, compact }: { list: ReactNode; deviceS
 }
 
 /** The sections that save synced preferences show the sync status above their settings. */
-const syncedSections: ReadonlySet<AccountSectionId> = new Set(["language", "appearance", "reading", "emails"]);
+const syncedSections: ReadonlySet<AccountSectionId> = new Set(["language", "appearance", "reading", "emails", "notifications"]);
 
 /** A section's pane in the detail column, under the section's title in a wide window. */
 function Detail({ id, title, visible }: { id: AccountSectionId; title?: string; visible: boolean }) {

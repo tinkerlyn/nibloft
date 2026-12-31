@@ -1,4 +1,6 @@
 export {
+  addableWatchersSchema,
+  AUTOMATIC_WATCHING,
   COMMENT_REACTIONS,
   laterChoices,
   NOTICE_LISTS,
@@ -6,12 +8,15 @@ export {
   noticeSentence,
   noticeState,
   watchedNotice,
+  watchedViewsSchema,
   watchInfoSchema,
+  type AddableWatcher,
   type DeviceNotice,
   type MobileNoticeCommand,
   type NoticeKind,
   type NoticeList,
   type NoticeOption,
   type NoticeTimes,
+  type WatchedView,
   type WatchInfo,
 } from "@nibloft/shared";

@@ -1,3 +1,4 @@
+import { isWatchCommand } from "./commands";
 import { noticeState, type DeviceNotice, type MobileNoticeCommand, type NoticeKind, type NoticeList, type NoticeTimes } from "../reuse/notices";
 import type { MobilePersonalFrame } from "../reuse/personal";
 import type { CommandContext } from "../sync/types";
@@ -59,7 +60,7 @@ export function itemOf(frame: ReminderFrame | NoticeFrame): InboxItem {
 /** What a command makes of a notice, as the server will decide it (`markRead`, `markDone` and `putOff` in its inbox.ts). */
 export function afterCommand<T extends NoticeTimes & { kind: NoticeKind }>(notice: T, command: MobileNoticeCommand, at: number): T {
   const { kind, came, laterUntil, doneAt } = notice;
-  if (command.type === "page.watch" || (kind === "reminder" && Date.parse(came) > at)) return notice;
+  if (isWatchCommand(command) || (kind === "reminder" && Date.parse(came) > at)) return notice;
   if (command.type === "notices.done") return doneAt === null ? { ...notice, read: true, doneAt: new Date(at).toISOString() } : notice;
   if (command.type === "notices.later") return { ...notice, read: true, laterUntil: command.payload.until };
   // One put off since then isn't meant, and reminders are never read.

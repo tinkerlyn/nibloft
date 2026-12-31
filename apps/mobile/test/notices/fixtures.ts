@@ -90,8 +90,8 @@ export async function fixture(personal?: SyncTransport["personal"]) {
 
 const here: CommandContext = { session: "session", generation };
 /** What the iPad would send now to a server with the one inbox, or without. */
-export const plan = (replica: Replica, { context = here, notices = true, time = now } = {}) =>
-  planBatch(replica, context, async () => true, new Set(), { now: () => time, randomBytes }, async () => undefined, 100, { stream: true, notices } as never);
+export const plan = (replica: Replica, { context = here, notices = true, views = false, time = now } = {}) =>
+  planBatch(replica, context, async () => true, new Set(), { now: () => time, randomBytes }, async () => undefined, 100, { stream: true, notices, watchedViews: views } as never);
 /** The server's answer to the first of them. */
 export const answer = (replica: Replica, batch: Awaited<ReturnType<typeof plan>>, outcome: object) =>
   acknowledge(replica, batch, here, { incarnation: generation, outcomes: [{ id: batch[0]!.command.id, ...outcome }] } as never, new Set(), now);

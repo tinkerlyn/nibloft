@@ -5,9 +5,9 @@ import { viewField } from "./view-config/command";
 import { relatedRowsOf } from "./view-config/relatedRows";
 import { failureKey } from "./refusals";
 import { ViewControls } from "./view-config/ViewControls";
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AccessibilityInfo, ActionSheetIOS, Alert, ScrollView, StyleSheet, Text, View, useWindowDimensions } from "react-native";
-import { orderedColumns, subItemProps, type CellValue, type DatabaseRow, type ViewConfig } from "../reuse/database";
+import { isActiveFilter, needsPage, orderedColumns, subItemProps, viewFilters, type CellValue, type DatabaseRow, type DatabaseViewInfo, type ViewConfig } from "../reuse/database";
 import { usePluginCatalog } from "../plugins/usePluginCatalog";
 import { useAccountPresentation } from "../account/preferences/AccountProvider";
 import type { AccountIdentity } from "../connection/types";
@@ -61,6 +61,8 @@ export type DatabasePageProps = {
   canEditRow: (id: string) => boolean;
   pendingCopies?: readonly { id: string; title: string }[];
   duplicateRow?: (row: DatabaseRow) => (() => void) | undefined;
+  /** The bell of the view that is open. `filtered`: it has a filter. */
+  bell?: (view: DatabaseViewInfo, filtered: boolean) => ReactNode;
   send: () => void;
 };
 
@@ -100,6 +102,7 @@ export function DatabaseView({
   canEditRow,
   duplicateRow,
   pendingCopies,
+  bell,
   send,
   selection,
   model,
@@ -323,6 +326,9 @@ export function DatabaseView({
       configureView({ columns: viewColumns.map((col) => (col.propertyId === id ? { ...col, hidden } : col)) })
         .catch((error: unknown) => Alert.alert(t(failureKey(error)))),
   } : undefined;
+  // Not of one that depends on the page it is shown on: it lets no row in without it.
+  const watched = !section && info.view && !needsPage(info.view.config) ? info.view : undefined;
+  const filterContext = { properties: info.schema.properties, rows: [] };
   const canEditForms = !!(!section && model?.supportsPropertyCommands() && canConfigureForms(selection, info.schema));
   const canEditColumns = !section && !!model && canEditProperties(model, selection, info);
   const editColumn = canEditColumns ? (id: string) => {
@@ -380,6 +386,7 @@ export function DatabaseView({
         rowChoices={rowChoices}
         disabledReason={createDisabled && t(createDisabled)}
         insert={insert}
+        bell={watched && bell?.(watched, viewFilters(watched.config).some((filter) => isActiveFilter(filter, filterContext)))}
         moreMenu={moreMenu}
         showPanel={(id) => setPanel(id as Panel)}
       />

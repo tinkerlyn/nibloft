@@ -1,4 +1,4 @@
-import { EMAIL_KINDS, readerPreferenceValues, type AccountEmailKind, type MobileCommand, type MobileCommandTarget } from "@nibloft/shared";
+import { ACCOUNT_EMAIL_KINDS, EMAIL_DEFAULTS, readerPreferenceValues, type AccountEmailKind, type MobileCommand, type MobileCommandTarget } from "@nibloft/shared";
 import { eq, sql } from "drizzle-orm";
 import type { DbLike } from "../../../db/index.js";
 import { users } from "../../../db/schema.js";
@@ -6,6 +6,7 @@ import { writeReaderSettings } from "../../../annotations.js";
 import { unauthorized } from "../../../http.js";
 import { canonicalPayloadHash } from "../../../page-creation.js";
 import { toPublicUser } from "../../../users.js";
+import { setWatchPrefs, watchPrefs } from "../../../watching.js";
 import type { CommandContext } from "../../commands/handlers.js";
 import { invalidCommand, type createRevisions } from "../../commands/revisions.js";
 
@@ -32,7 +33,8 @@ export function preferencesTarget(db: DbLike, userId: string, revisions: ReturnT
   if (!user || user.disabled) throw unauthorized();
   const { locale, dateOrder, sidebarHidden } = toPublicUser(user);
   const fields: Record<string, Value> = { locale, dateOrder, sidebarHidden };
-  for (const key of EMAIL_KINDS) fields[`email.${key}`] = user.emailPrefs[key] !== false;
+  for (const key of ACCOUNT_EMAIL_KINDS) fields[`email.${key}`] = user.emailPrefs[key] ?? EMAIL_DEFAULTS[key];
+  for (const [reason, on] of Object.entries(watchPrefs(db, userId))) fields[`watch.${reason}`] = on;
   Object.assign(fields, readerPreferenceValues(user.readerSettings));
   const clocks = readClocks(db, userId);
   const cells = new Map(
@@ -54,8 +56,8 @@ export function writeEmailPreferences(db: DbLike, userId: string, input: Partial
 }
 
 /**
- * A browser edit of a synced preference that the database trigger does not see (reader settings live in a JSON column
- * of their own). Same rule as the trigger: the clock moves past both now and its last value, and the iPad's order is
+ * A browser edit of a synced preference that the database trigger does not see (reader settings, and what somebody watches
+ * by themselves, live in JSON columns of their own). Same rule as the trigger: the clock moves past both now and its last value, and the iPad's order is
  * forgotten.
  */
 export function advancePreferenceClocks(db: DbLike, userId: string, fields: readonly string[]) {
@@ -73,7 +75,7 @@ export function normalizeSidebar(hidden: string[]) {
 
 export const preferenceCommands = {
   "preferences.set": ({ tx, actor, revisions, dependency }: CommandContext, command: PreferenceCommand): MobileCommandTarget => {
-    const { locale, dateOrder, sidebarHidden, email, reader } = command.payload;
+    const { locale, dateOrder, sidebarHidden, email, watch, reader } = command.payload;
     const values = {
       ...(locale === undefined ? {} : { locale }),
       ...(dateOrder === undefined ? {} : { dateOrder }),
@@ -83,6 +85,7 @@ export const preferenceCommands = {
     const fields = [
       ...Object.keys(values),
       ...Object.keys(email ?? {}).map((key) => `email.${key}`),
+      ...Object.keys(watch ?? {}).map((reason) => `watch.${reason}`),
       ...Object.keys(settings).map((key) => `reader.${key}`),
       ...Object.keys(colorLabels ?? {}).map((color) => `reader.colorLabels.${color}`),
     ];
@@ -91,6 +94,7 @@ export const preferenceCommands = {
     const orders = revisions.compareFields(before, command, revisions.bases(command, dependency), fields);
     if (Object.keys(values).length) tx.update(users).set(values).where(eq(users.id, actor.userId)).run();
     if (email) writeEmailPreferences(tx, actor.userId, email);
+    if (watch) setWatchPrefs(tx, actor.userId, watch);
     if (reader && !writeReaderSettings(tx, actor.userId, reader)) throw invalidCommand("The reader settings are too large.");
     const now = tx.get<{ now: number }>(sql`SELECT CAST(unixepoch('subsec') * 1000 AS INTEGER) AS now`)!.now;
     for (const [field, order] of orders) {

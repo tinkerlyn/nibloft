@@ -121,7 +121,11 @@ group with `registerToolbar({ id, placement, items })`. Each item declares its I
 Both registrations return a cleanup function for the feature to call on unmount.
 
 The bell (`src/notices/watching/WatchBell.tsx`) is such a group on every page and item, but not on databases or Home: filled
-when one watches the page. It opens a sheet that watches or stops, and says why one watches it and who else does.
+when one watches the page. It opens a sheet that watches or stops, and says why one watches it and who else does. Whoever may comment adds others there;
+that needs a connection. A database has the bell of the view that is open instead, beside "New" in its own toolbar
+(`src/notices/watching/views/ViewWatchBell.tsx`), but not on a view that needs the page it is shown on, nor in the section of a layout.
+
+My account › Notifications has, after what this iPad alerts to, what one watches by oneself and the views one watches.
 
 ## 4. Sidebar
 

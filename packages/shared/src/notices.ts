@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { ReactionSign } from "./comments.js";
 import type { DatabaseViewInfo, DateValue, SelectOption } from "./databases.js";
 import type { MessageKey } from "./i18n/index.js";
+import { VIEW_TYPES } from "./views.js";
 
 /** Watching pages and rows, and the inbox (docs/TRACKER_CONTRACTS.md, "Watching and notices"). */
 
@@ -37,6 +38,7 @@ export const watchInput = z.strictObject({ watching: z.boolean() });
 
 /** Somebody who can be added to those who watch a page (`GET /api/pages/:id/watch/people`). */
 export type AddableWatcher = WatchInfo["people"][number];
+export const addableWatchersSchema = z.object({ people: z.array(z.object({ id: z.string().min(1), name: z.string(), avatarUrl: z.string().nullable() })) });
 export const addWatchersInput = z.strictObject({ userIds: z.array(z.string().min(1).max(64)).min(1).max(50) });
 
 /** A saved view that somebody watches (`GET /api/account/watched-views`). `page`: the one a linked view lies on. */
@@ -47,6 +49,17 @@ export interface WatchedView {
   database: { id: string; title: string; icon: string | null };
   page: { id: string; title: string } | null;
 }
+export const watchedViewsSchema: z.ZodType<{ views: WatchedView[] }> = z.object({
+  views: z.array(
+    z.object({
+      id: z.string().min(1),
+      name: z.string(),
+      type: z.enum(VIEW_TYPES),
+      database: z.object({ id: z.string().min(1), title: z.string(), icon: z.string().nullable() }),
+      page: z.object({ id: z.string().min(1), title: z.string() }).nullable(),
+    }),
+  ),
+});
 
 /** What a notice of watching, of an assignment or of reactions to a comment can be about, the strongest first. */
 export const WATCH_NOTICE_KINDS = ["assigned", "added", "entered", "status", "due", "assignee", "comment", "reaction"] as const;

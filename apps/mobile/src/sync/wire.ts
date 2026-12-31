@@ -210,6 +210,7 @@ export function connectionTransport(connection: ConnectionClient, identity: Acco
           taskAssigneeDirectory: personal?.taskAssigneeDirectory === true,
           savedSearches: personal?.savedSearches,
           notices: personal?.notices === true,
+          watchedViews: personal?.watchedViews === true,
           reminders: personal?.reminders,
           notifications: personal?.notifications,
           timer: personal && (personal.timer === true || personal.timerSync === true),

@@ -1,7 +1,7 @@
 import { accountKey } from "../../../connection";
 import { useAccountPresentation } from "../AccountProvider";
 import { themes } from "../model";
-import { FieldStatus, useSignedInSettings } from "../SettingsModel";
+import { useFieldStatus, useSignedInSettings } from "../SettingsModel";
 import { SidebarShortcuts } from "../SidebarShortcuts";
 import { SidebarSwitch } from "../SidebarSwitch";
 import { useSidebarBranding } from "../sidebarBranding";
@@ -14,6 +14,7 @@ const sidebarLabels = { favorites: "favorites.title", shared: "sidebar.shared", 
 export function AppearancePane() {
   const { t } = useAccountPresentation();
   const { identity, preferences, store, session, discovered, canEdit, guest, save } = useSignedInSettings();
+  const fieldStatus = useFieldStatus();
   const [showBrand, setShowBrand] = useSidebarBranding(accountKey(identity));
   const { values, unknown } = preferences;
   const catalog = discovered?.profile.descriptor.operations.catalog;
@@ -34,7 +35,7 @@ export function AppearancePane() {
       </SettingsGroup>
       <SettingsGroup title={t("account.sidebar")} switchRow={SidebarSwitch}>
         <SidebarShortcuts guest={guest} save={save} />
-        <FieldStatus field="sidebarHidden" />
+        {fieldStatus("sidebarHidden")}
         {sidebar.map((item) => (
           <SidebarSwitch
             key={item}

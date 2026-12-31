@@ -154,6 +154,7 @@ it("agrees with legacy discovery and revalidates changes to branding and instanc
           commentWrites: true,
           notices: true,
           notifications: true,
+          watchedViews: true,
           timer: true,
           timerSync: true,
           timerTracking: true,

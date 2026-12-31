@@ -11,12 +11,12 @@ import {
   type Locale,
 } from "@nibloft/shared";
 import type { FastifyPluginAsync } from "fastify";
-import { needsPageError } from "../databases.js";
-import { HttpError, notFound, parseBody, requireUser } from "../http.js";
+import { HttpError, parseBody, requireUser } from "../http.js";
 import { countUnread, markDone, markRead, putOff, readInbox } from "../inbox.js";
+import { advancePreferenceClocks } from "../mobile/parity/account-admin/preferences.js";
 import { contentBudget } from "../mobile/parity/content-admin/requests.js";
 import { noteAdded } from "../notices.js";
-import { setWatchingView, viewFor, watchedViews } from "../view-watching.js";
+import { requireWatchableView, setWatchingView, watchedViews } from "../view-watching.js";
 import { addableWatchers, addWatcher, requireWatchable, setWatching, setWatchPrefs, watchInfo, watchPrefs } from "../watching.js";
 
 /** The inbox, and who watches a page. Like the older notifications, none of it is open to API tokens (api-tokens.ts). */
@@ -56,7 +56,10 @@ export const noticeRoutes: FastifyPluginAsync = async (app) => {
   app.put("/account/watching", async (req) => {
     const user = requireUser(req);
     const input = parseBody(watchPrefsInput, req.body);
-    db.transaction((tx) => setWatchPrefs(tx, user.id, input));
+    db.transaction((tx) => {
+      setWatchPrefs(tx, user.id, input);
+      advancePreferenceClocks(tx, user.id, Object.keys(input).map((reason) => `watch.${reason}`));
+    });
     return { prefs: watchPrefs(db, user.id) };
   });
 
@@ -76,15 +79,17 @@ export const noticeRoutes: FastifyPluginAsync = async (app) => {
     return watchInfo(db, user.id, req.params.id);
   });
 
-  // Whom one can add to those who watch: people one knows and who can read the page.
-  app.get<{ Params: { id: string } }>("/pages/:id/watch/people", async (req) => {
+  // Whom one can add to those who watch: people one knows and who can read the page. Devices ask here, and add here.
+  app.get<{ Params: { id: string } }>("/pages/:id/watch/people", async (req, reply) => {
     const user = requireUser(req);
+    contentBudget(req, reply);
     requireWatchable(db, user.id, req.params.id, "commenter");
     return { people: addableWatchers(db, user, req.params.id) };
   });
 
-  app.post<{ Params: { id: string } }>("/pages/:id/watch/people", async (req) => {
+  app.post<{ Params: { id: string } }>("/pages/:id/watch/people", async (req, reply) => {
     const user = requireUser(req);
+    contentBudget(req, reply);
     const { userIds } = parseBody(addWatchersInput, req.body);
     const { id: pageId } = req.params;
     db.transaction(
@@ -107,17 +112,18 @@ export const noticeRoutes: FastifyPluginAsync = async (app) => {
     return watchInfo(db, user.id, pageId);
   });
 
-  app.get("/account/watched-views", async (req) => ({ views: watchedViews(db, requireUser(req).id) }));
+  // Devices too. They watch and stop with a command (`view.watch`).
+  app.get("/account/watched-views", async (req, reply) => {
+    const user = requireUser(req);
+    contentBudget(req, reply);
+    return { views: watchedViews(db, user.id) };
+  });
 
   app.put<{ Params: { id: string } }>("/views/:id/watch", async (req) => {
     const user = requireUser(req);
     const { watching } = parseBody(watchInput, req.body);
     db.transaction((tx) => {
-      if (watching) {
-        const view = viewFor(tx, user.id, req.params.id);
-        if (!view) throw notFound();
-        if (!view.watchable) throw needsPageError();
-      }
+      if (watching) requireWatchableView(tx, user.id, req.params.id);
       // Stopping is answered alike whether there is such a view or not.
       setWatchingView(tx, user.id, req.params.id, watching);
     });

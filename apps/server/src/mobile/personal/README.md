@@ -24,6 +24,9 @@ Use a browser session on these routes. The device routes have their own scopes.
 | GET /api/notices | Replicated with `includeNotices` | Own the notice and read its page. |
 | POST /api/notices/read, /done and /later | Queued | Own the notice. |
 | PUT /api/pages/:id/watch | Queued as `page.watch` | Read the page or item. |
+| PUT /api/views/:id/watch | Queued as `view.watch` | Open the view and its database. Stopping needs no right. |
+| GET /api/account/watched-views | Online, on the browser's own route | Self account. Only views that the reader can open are listed. |
+| GET and POST /api/pages/:id/watch/people | Online, on the browser's own route | Comment on the page or item. Only people the reader knows and who can read it are offered and added. |
 | GET /api/pages/:id/watch | Online, on the browser's own route | Read the page or item. Only watchers the reader knows are named. |
 
 Timer routes use the browser prefix `/api/plugins/timer`. The plugin must be enabled. Devices use `/api/mobile/v1/personal/timer` and device authentication. When `operations.personal.timerTracking` is true, the online-only routes use the same suffix and body as the browser.
@@ -54,7 +57,7 @@ Fastify's generated HEAD routes follow the browser GET rights and are outside de
 
 ## Device routes
 
-All routes start with `/api/mobile/v1/personal`. Use a device access token. Discovery contract 2 advertises `personal.tasks`, `personal.reminders`, `personal.comments`, `personal.commentPages`, `personal.commentWrites`, `personal.notifications`, `personal.notices`, `personal.timer` and `personal.timerSync`. The `commentWrites` flag advertises `comment.create`, `comment.edit` and `comment.delete` on `/commands`. Timer availability follows the built-in plugin. Admission is self-account. Page and database commands check the live grant in their write transaction.
+All routes start with `/api/mobile/v1/personal`. Use a device access token. Discovery contract 2 advertises `personal.tasks`, `personal.reminders`, `personal.comments`, `personal.commentPages`, `personal.commentWrites`, `personal.notifications`, `personal.notices`, `personal.watchedViews`, `personal.timer` and `personal.timerSync`. The `commentWrites` flag advertises `comment.create`, `comment.edit` and `comment.delete` on `/commands`. Timer availability follows the built-in plugin. Admission is self-account. Page and database commands check the live grant in their write transaction.
 
 | Method and suffix | Request | Result |
 | --- | --- | --- |
@@ -130,8 +133,9 @@ Use the S06 envelope for every command, including a lowercase UUIDv7, `base` and
 | `notices.read`, `notices.done` | `{ id: "notices", ids }`, up to 1,000 | Empty. | Own the notices. An ID of anybody else's changes nothing, and the answer doesn't say so. |
 | `notices.later` | `{ id: "notices", ids, until }`. `null` brings them back. | Empty. | The same. |
 | `page.watch` | `{ id: pageId, watching }` | Empty. The outcome includes `watching`, what counts now. | Read the page or item. Refused alike whether it doesn't exist or can't be read. |
+| `view.watch` | `{ id: viewId, databaseId, watching }`, with the database that the view is of | Empty. The outcome includes `watching`, what counts now. | To watch: open the view, and its database is the one named. Refused alike otherwise; one that needs the page it is shown on is refused as `validation`. Stopping is answered alike for any ID. |
 
-The commands for notices and watching have no base, and the same one again changes nothing. The time in the command's ID says when the person did it: a notice that came, came back or came due after that is left alone, and so is a later decision about watching. So a device can send them again as they were, also after another sign-in.
+The commands for notices and watching have no base, and the same one again changes nothing. The time in the command's ID says when the person did it: a notice that came, came back or came due after that is left alone, and so is a later decision about watching (of a view, stopping leaves nothing behind, so an older "watch" that arrives after it counts). So a device can send them again as they were, also after another sign-in.
 
 `comment.create` accepts page-level threads on pages, database rows, and synced-block pages, as the browser does. An `anchor` or `quote` field returns `400 invalid_input`. To reply before the first sync, use the new thread ID in the reply and include the create command ID in `dependsOn`. A reply reopens a resolved thread. To resolve a newly created or replied-to thread, use that command as the dependency for the `resolved` base.
 

@@ -23,9 +23,15 @@ const fieldLabels: Record<Exclude<Field, `reader.colorLabels.${string}`>, Messag
   locale: "account.language",
   dateOrder: "account.dateOrder",
   sidebarHidden: "account.sidebar",
+  "email.assigned": "account.email_assigned",
   "email.mentions": "account.email_mentions",
   "email.reminders": "account.email_reminders",
   "email.replies": "account.email_replies",
+  "email.watched": "account.email_watched",
+  "watch.assigned": "watch.auto.assigned",
+  "watch.commented": "watch.auto.commented",
+  "watch.created": "watch.auto.created",
+  "watch.mentioned": "watch.auto.mentioned",
   "reader.defaultZoom": "reading.defaultZoom",
   "reader.quoteTarget": "reading.quoteTarget",
   "reader.dimPagesInDarkMode": "reading.dim",
@@ -238,12 +244,11 @@ export function SettingsPending() {
 }
 
 /** A synced field's notices: it changed on the server, was refused, or is parked with a Retry. */
-export function FieldStatus({ field }: { field: Field }) {
+function FieldStatus({ field }: { field: Field }) {
   const { t } = useAccountPresentation();
   const { preferences, session, save } = useSignedInSettings();
   const { notices, unknown } = preferences;
   const notice = notices[field];
-  if (!notice && !unknown.includes(field)) return null;
   return (
     <View style={styles.stack}>
       {notice && <SettingsText kind="detail">{t(noticeLabels[notice], { setting: fieldLabel(t, field) })}</SettingsText>}
@@ -255,6 +260,12 @@ export function FieldStatus({ field }: { field: Field }) {
       )}
     </View>
   );
+}
+
+/** The status row of a setting, for one with something to say only: a group draws a cell for each child it gets. */
+export function useFieldStatus() {
+  const { notices, unknown } = useSignedInSettings().preferences;
+  return (field: Field) => (notices[field] || unknown.includes(field) ? <FieldStatus field={field} /> : null);
 }
 
 const styles = StyleSheet.create({ stack: { gap: space[2] } });
