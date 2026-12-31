@@ -9,7 +9,7 @@ export type ImageProfile = "link" | "document";
 export type DisplayImage = { base64: string; mime: "image/jpeg" | "image/png"; width: number; height: number };
 /** A file dropped on the app, as `FileDropView` copied it. */
 export type DroppedFile = { path: string; filename: string; contentType: string };
-type CopiedFiles = { files: { filename: string; contentType: string; size: number; hash: string }[] } | Failure | { error: "attachment_disk_full" };
+type CopiedFiles = { files: { filename: string; contentType: string; size: number; hash: string; width?: number; height?: number }[] } | Failure | { error: "attachment_disk_full" };
 type FilePart = { filename: string; contentType: string; base64: string };
 
 export const connectionKeychain = requireNativeModule<{
@@ -86,7 +86,9 @@ export const connectionKeychain = requireNativeModule<{
   ): Promise<CopiedFiles | { error: "camera_unavailable" } | null>;
   /** Whether this iPad has a camera. */
   cameraAvailable(): boolean;
-  /** Copies files that `FileDropView` received into the given protected paths, as `pickAttachments` does, and removes its own copies. */
+  /** Copies of the files on the pasteboard, as `FileDropView` hands over dropped ones. */
+  pastedFiles(): Promise<{ files: DroppedFile[]; failed: number }>;
+  /** Copies files that `FileDropView` or `pastedFiles` received into the given protected paths, as `pickAttachments` does, and removes its own copies. */
   adoptDroppedFiles(files: readonly DroppedFile[], paths: string[], limit: number): Promise<CopiedFiles | null>;
   pickCoverImage(path: string, limit: number): Promise<{ filename: string; contentType: string; size: number; hash: string } | Failure | null>;
   pickAccountFile(mimeTypes: readonly string[]): Promise<FilePart | Failure | null>;

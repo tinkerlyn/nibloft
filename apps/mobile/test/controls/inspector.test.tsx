@@ -89,6 +89,7 @@ vi.mock("react-native", () => ({
   ScrollView: record("scroll"),
   Pressable: record("button"),
   Text: record("text"),
+  Image: record("image"),
   FlatList: record("list"),
   Keyboard: { metrics: () => undefined },
   AppState: { currentState: "active", addEventListener: () => ({ remove() {} }) },
@@ -106,14 +107,17 @@ vi.mock("../../modules/shell", () => ({
   NativeDiscussionViewport: record("viewport"),
   shellTextScales: () => ({}),
 }));
-vi.mock("../../modules/popover", () => ({}));
+vi.mock("../../modules/popover", () => ({ NativeMenuButton: record("menu") }));
+vi.mock("../../src/database/files/FileDrop", () => ({ FileDropView: record("drop") }));
+vi.mock("../../src/discussion/writing/files", () => ({}));
 vi.mock("../../modules/document-input", async () => (await import("../discussion/field")).documentInput(record("input"), ui.focus));
 vi.mock("../../src/ink/sync/uuid", () => ({ newUuid: () => crypto.randomUUID() }));
-vi.mock("../../src/discussion/native", () => ({}));
+vi.mock("../../src/discussion/native", () => ({ openCommentFiles: () => new Promise(() => {}) }));
 vi.mock("../../modules/nibloft-core", () => ({}));
 vi.mock("../../src/sync/native", () => ({ openAccountSync: ui.openAccount, openAccountDatabaseModel: vi.fn() }));
 vi.mock("../../modules/connection-keychain", () => ({
   connectionKeychain: {
+    cameraAvailable: () => false,
     downloadNetwork: () => ui.path,
     addListener: (_: string, listener: () => void) => {
       ui.listeners.add(listener);
@@ -346,6 +350,7 @@ function discussion(canComment = true, writes = true) {
     supportsCommentFormats: () => true,
     supportsCommentReactions: () => false,
     supportsCommentFiles: () => false,
+    supportsCommentFileWrites: () => writes,
     queueDiscussion: vi.fn(async () => "created"),
     sync: vi.fn(),
   };

@@ -57,8 +57,8 @@ export function personalHandlers(app: FastifyInstance, liveUpdates: LiveTaskUpda
           if (!tx.get(sql`SELECT 1 FROM comments WHERE id = ${previous.commentId} AND thread_id = ${id}`)) throw deletedPersonalTarget();
           return { target: threadState(tx, revisions, thread, previous.commentId).snapshot() };
         }
-        const { body, format = "plain" } = command.payload;
-        const { id: commentId, notifications } = replyToThread(tx, thread, userId, commentToStore({ body, format }, app.config.appUrl));
+        const { body, format = "plain", files } = command.payload;
+        const { id: commentId, notifications } = replyToThread(tx, thread, userId, { ...commentToStore({ body, format }, app.config.appUrl, files), files });
         tx.run(sql`
           INSERT INTO mobile_personal_replies (user_id, command_id, thread_id, comment_id, input_hash, issued_at)
           VALUES (${userId}, ${command.id}, ${id}, ${commentId}, ${hash}, ${commandTime(command.id)})

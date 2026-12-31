@@ -438,6 +438,8 @@ export const mobileCommandOutcomeSchema = z.discriminatedUnion("outcome", [
         "online_only",
         // The row that the place names is gone or can't be read: nothing was changed, the cells neither.
         "unknown_place",
+        // A file that the comment names isn't on the server, or not any more: one waits a day for its comment.
+        "comment_file_missing",
       ]),
       message: z.string(),
       cell: z.strictObject({ rowId: id, propertyId: id }).optional(),

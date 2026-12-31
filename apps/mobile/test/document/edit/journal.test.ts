@@ -31,7 +31,7 @@ import { searchLinkTitlesMigration } from "../../../src/search/migration";
 import { databaseCopyMigration } from "../../../src/database/model/copyState";
 import { rowKeysMigration } from "../../../src/database/model/rowKeys";
 import { sectionFoldsMigration } from "../../../src/database/presentation/folds";
-import { commentFilesMigration } from "../../../src/discussion/migration";
+import { commentFilesMigration, commentUploadsMigration } from "../../../src/discussion/migration";
 import { pageFilesMigration } from "../../../src/database/files/page/store";
 import { pageWatchingMigration } from "../../../src/notices/watching/store";
 import { watchedViewsMigration } from "../../../src/notices/watching/views/store";
@@ -772,6 +772,7 @@ describe("journal rows", () => {
       pageWatchingMigration,
       watchedViewsMigration,
       commentFilesMigration,
+      commentUploadsMigration,
     ]);
     const device = await legacyDevice(before);
     const e = editor();

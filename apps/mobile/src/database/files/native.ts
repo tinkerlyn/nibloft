@@ -1,7 +1,6 @@
 import { randomUUID } from "expo-crypto";
 import { AppState } from "react-native";
-import { connectionKeychain, type DroppedFile } from "../../../modules/connection-keychain";
-import { ConnectionError } from "../../connection/errors";
+import type { DroppedFile } from "../../../modules/connection-keychain";
 import { connection } from "../../connection/runtime";
 import { accountKey, type AccountIdentity } from "../../connection/types";
 import { uuid7 } from "../../import/jobs";
@@ -11,10 +10,11 @@ import { openAccountDatabaseModel, openAccountSync, wakeAccountSync } from "../.
 import { PageFileChanges } from "./page/changes";
 import { pageFilesWire } from "./page/wire";
 import { uploadTransport } from "./transport";
-import { FileCellUploads, filePickLimit, keptFileCeiling, type FileCellTarget, type PickedFile } from "./uploads";
+import { stageFiles, type PickError, type PickSource } from "./staging";
+import { FileCellUploads, type FileCellTarget } from "./uploads";
 
-export type PickSource = "files" | "photos" | "camera";
-export type PickResult = { kept: number } | { error: "too_large" | "disk_full" | "camera" | "failed" } | null;
+export type { PickSource } from "./staging";
+export type PickResult = { kept: number } | { error: PickError } | null;
 export type FileCellRuntime = {
   uploads: FileCellUploads;
   /** The files in the section "Files" of items. */
@@ -23,12 +23,6 @@ export type FileCellRuntime = {
   take(target: FileCellTarget, files: readonly DroppedFile[]): Promise<PickResult>;
   pick(source: PickSource, target: FileCellTarget, maxFiles: number): Promise<PickResult>;
   run(): void;
-};
-
-const refusals: Partial<Record<string, "too_large" | "disk_full" | "camera">> = {
-  request_too_large: "too_large",
-  attachment_disk_full: "disk_full",
-  camera_unavailable: "camera",
 };
 
 const active = new Map<string, Promise<FileCellRuntime>>();
@@ -105,49 +99,21 @@ async function open(identity: AccountIdentity): Promise<FileCellRuntime> {
   );
   run();
 
-  /** Keeps what `copy` puts into the replica's stages, or nothing. */
-  async function keep(
-    target: FileCellTarget,
-    count: number,
-    copy: (paths: string[]) => ReturnType<typeof connectionKeychain.pickAttachments>,
-  ): Promise<PickResult> {
-    const stages: { id: string; path: string }[] = [];
-    try {
-      for (let index = 0; index < count; index++) stages.push(await replica.createAuthoredFile());
-      const picked = await copy(stages.map(({ path }) => path));
-      if (!picked) return null;
-      if ("error" in picked) return { error: refusals[picked.error] ?? "failed" };
-      const files: PickedFile[] = picked.files.map((file, index) => ({ ...file, stageId: stages[index]!.id }));
+  const keep = async (target: FileCellTarget, from: PickSource | readonly DroppedFile[], most: number): Promise<PickResult> => {
+    const result = await stageFiles(replica, from, most, async (files) => {
       const kept = await uploads.keep(target, files);
       void uploads.run();
-      return { kept: kept.length };
-    } catch (error) {
-      if (error instanceof ConnectionError && error.code === "cancelled") return null;
-      throw error;
-    } finally {
-      // Stages that were not published (unused, cancelled or refused) are only picker copies.
-      for (const { id } of stages) if (await replica.hasProvisionalStage(id).catch(() => false)) await replica.discardPickerStage(id).catch(() => undefined);
-    }
-  }
+      return kept;
+    });
+    return result && ("error" in result ? result : { kept: result.kept.length });
+  };
 
   return {
     uploads,
     page,
     run,
-    async pick(source, target, maxFiles) {
-      const count = Math.max(0, Math.min(source === "camera" ? 1 : filePickLimit, maxFiles));
-      return count ? keep(target, count, (paths) => connectionKeychain.pickAttachments(source, paths, keptFileCeiling)) : null;
-    },
-    async take(target, files) {
-      let kept = 0;
-      for (let at = 0; at < files.length; at += filePickLimit) {
-        const some = files.slice(at, at + filePickLimit);
-        const result = await keep(target, some.length, (paths) => connectionKeychain.adoptDroppedFiles(some, paths, keptFileCeiling));
-        if (!result || "error" in result) return result;
-        kept += result.kept;
-      }
-      return { kept };
-    },
+    pick: (source, target, maxFiles) => keep(target, source, maxFiles),
+    take: (target, files) => keep(target, files, files.length),
   };
 }
 

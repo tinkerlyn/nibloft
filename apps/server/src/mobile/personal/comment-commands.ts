@@ -1,5 +1,6 @@
 import { eq, sql } from "drizzle-orm";
 import { t, type MobileCommandOutcome, type MobileCommandTarget, type MobilePersonalCommand } from "@nibloft/shared";
+import { giveFiles } from "../../comment-files.js";
 import { react } from "../../comment-reactions.js";
 import { commentToStore, filesOfComments, listComments } from "../../comments.js";
 import type { DbLike } from "../../db/index.js";
@@ -111,7 +112,7 @@ function writeComment(ctx: CommandContext, command: Write, appUrl: string): Appl
   if (command.type !== "comment.edit" && Object.keys(command.base).length) throw invalidCommand();
 
   if (command.type === "comment.create") {
-    const { commentId, pageId, body, format = "plain" } = command.payload;
+    const { commentId, pageId, body, format = "plain", files } = command.payload;
     commentWritePage(tx, actor.userId, pageId);
     const retired = tx.get(sql`
       SELECT 1 FROM sync_changes WHERE entity_id IN (${id}, ${commentId}) AND deleted = 1
@@ -120,7 +121,7 @@ function writeComment(ctx: CommandContext, command: Write, appUrl: string): Appl
     if (retired || tx.select({ id: commentThreads.id }).from(commentThreads).where(eq(commentThreads.id, id)).get() || findComment(tx, commentId)) {
       throw invalidCommand();
     }
-    const { notifications } = startCommentThread(tx, pageId, actor.userId, commentToStore({ body, format }, appUrl), id, commentId);
+    const { notifications } = startCommentThread(tx, pageId, actor.userId, { ...commentToStore({ body, format }, appUrl, files), files }, id, commentId);
     const deliveries = [...notifications];
     if (deliveries.length) enqueueEffect(tx, actor, command.id, { type: "personal_comment", deliveries });
     return { threadId: id, commentId, pageId, target: threadState(tx, revisions, commentThread(tx, id), commentId).snapshot() };
@@ -137,8 +138,10 @@ function writeComment(ctx: CommandContext, command: Write, appUrl: string): Appl
 
   const stamp = comparePersonal(ctx, command, commentState(tx, revisions, comment), "body", { requireFresh: true });
   // From an iPad that knows no formatting it keeps its format: who edits one with marks there has them in the text.
-  const { body, format = comment.format } = command.payload;
-  const input = commentToStore({ body, format }, appUrl);
+  const { body, format = comment.format, files } = command.payload;
+  const input = commentToStore({ body, format }, appUrl, files);
+  const removed = files ? giveFiles(tx, { ...comment, pageId: thread.pageId }, files) : [];
+  if (removed.length) enqueueEffect(tx, actor, command.id, { type: "personal_comment_files", removed });
   const deliveries = [...editComment(tx, comment, input, new Date(now))];
   if (deliveries.length) enqueueEffect(tx, actor, command.id, { type: "personal_comment", deliveries });
   const updated = findComment(tx, id)!;

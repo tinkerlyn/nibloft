@@ -44,6 +44,8 @@ export interface DraftOptions {
 export interface DraftStart {
   readonly comment: CommentText;
   readonly names: ReadonlyMap<string, string>;
+  /** Its files that have no place in its text: they come after it, so that they can be seen and taken out. */
+  readonly files?: readonly string[];
 }
 
 /** What the bar and the Send button show. */
@@ -53,6 +55,12 @@ export interface DraftState {
   /** Several lines were just pasted: they are offered to be code. */
   readonly pasted: boolean;
   readonly formatting: boolean;
+  /** The pictures and files in the text. */
+  readonly files: readonly string[];
+  /** A file is being chosen or copied for it. Until it is there, the comment isn't sent: it would go without the file. */
+  readonly adding: boolean;
+  /** What could not be done, until it was seen. */
+  readonly notice?: string;
 }
 
 /** The server's most of a comment's text, as it is stored. */
@@ -82,19 +90,23 @@ export class CommentDraft {
   private readonly sought = new Map<string, Promise<void>>();
   private started: object;
   private readonly formatting: boolean;
+  private adding = false;
+  private notice?: string;
 
   constructor(
     private readonly options: DraftOptions,
     start?: DraftStart,
   ) {
-    const { comment = { body: "", format: "plain" as const }, names } = start ?? {};
+    const { comment = { body: "", format: "plain" as const }, names, files = [] } = start ?? {};
     this.before = comment.body;
     // A server without this keeps the form a comment has.
     this.formatting = options.formatting || comment.format === "markdown";
     this.forced = !options.formatting && comment.format === "markdown";
     const origin = new URL(options.issuer).origin;
+    const written = documentOf(comment, (id) => names?.get(id));
+    const after = { type: "paragraph", content: files.map((key) => ({ type: "commentFile", attrs: { key } })) };
     this.editing = new CommentEditing(
-      documentOf(comment, (id) => names?.get(id)),
+      files.length ? { ...written, content: [...(written.content ?? []), after] } : written,
       {
         addresses: (text) => addressesIn(text).filter(({ href }) => !this.before.includes(href)),
         page: (address) => commentPageId(address, origin),
@@ -176,6 +188,38 @@ export class CommentDraft {
   /** The titles of pages have changed, or the language. */
   relabel() {
     this.remote();
+  }
+
+  /** Pictures and files, where the caret is. */
+  addFiles(keys: readonly string[]) {
+    this.editing.insertFiles(keys);
+    this.remote();
+    this.after();
+  }
+
+  /** One at a time: whether nothing else is being added. It belongs to the draft, since its field may close in the meantime. */
+  startAdding(): boolean {
+    if (this.adding) return false;
+    this.adding = true;
+    this.after();
+    return true;
+  }
+
+  endAdding() {
+    this.adding = false;
+    this.after();
+  }
+
+  /** Says something in its field, now or when that is open again. */
+  tell(notice?: string) {
+    this.notice = notice;
+    this.after();
+  }
+
+  removeFile(key: string) {
+    this.editing.removeFile(key);
+    this.remote();
+    this.after();
   }
 
   pastedToCode() {
@@ -366,8 +410,8 @@ export class CommentDraft {
   }
 
   private read(): DraftState {
-    const { empty, active, pastedLines: pasted } = this.editing;
-    return { empty, active, pasted, formatting: this.formatting };
+    const { empty, active, pastedLines: pasted, files } = this.editing;
+    return { empty, active, pasted, formatting: this.formatting, files, adding: this.adding, notice: this.notice };
   }
 
   private tellUndo() {

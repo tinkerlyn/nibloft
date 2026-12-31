@@ -1,10 +1,9 @@
-import type { RequestOptions } from "../../connection/client";
+import { commentUploadsMigration } from "../../discussion/migration";
 import { fileCellPermission, holdEdit, listedSpace, visibleFileCell } from "../../policy/pending";
-import { keptCopyChanged, type AuthoredFile } from "../../connection/assets";
+import type { AuthoredFile } from "../../connection/assets";
 import { ConnectionError } from "../../connection/errors";
 import type { FileValue } from "../../reuse/database";
-import type { StorageLimitReason } from "../../reuse/storage";
-import type { MobileAssetFinalized, MobileAssetStage, MobileAssetStageInput, MobileAssetStart, MobileFileCellFinalized, MobileFileCellStart } from "../../reuse/contracts";
+import type { MobileAssetFinalized, MobileAssetStageInput, MobileFileCellFinalized } from "../../reuse/contracts";
 import type { PageFile } from "../../reuse/page-files";
 import { type ReadTransaction, type Replica, type Task, type WriteTransaction } from "../../storage";
 import { guardCommit } from "../../storage/transaction";
@@ -12,7 +11,10 @@ import { finishFilePurges, readCatalogState } from "../../sync/catalog";
 import { discardNotSent, recoveryLocked } from "../../sync/outbox";
 import { CellChanged, type DatabaseModel, type DatabaseSelection } from "../model";
 import { queueFileChange } from "./page/changes";
+import { FileCellRefusal, sendStaged, uploadFailure, type FileCellFailure, type UploadTransport } from "./staged";
 import { changeColumns, editPageFiles, fileChangesTable, pageFilesMigration } from "./page/store";
+
+export { FileCellRefusal, uploadFailure };
 
 /** The browser's file cell holds at most this many attachments (the shared cell schema). */
 export const fileCellLimit = 50;
@@ -50,17 +52,14 @@ const columns = [
 /** Sign-out and account deletion count kept files, and files to be renamed or deleted, as unsent work and can export them. */
 export const pendingFileCellWork = {
   owner: "D02",
-  query: "SELECT 1 FROM database_file_uploads WHERE command_id IS NULL UNION ALL SELECT 1 FROM database_file_changes LIMIT 1",
+  query: "SELECT 1 FROM database_file_uploads WHERE command_id IS NULL UNION ALL SELECT 1 FROM database_file_changes UNION ALL SELECT 1 FROM comment_uploads WHERE command_id IS NULL LIMIT 1",
   salvage: [
     { table, columns: [...columns] },
     { table: fileChangesTable, columns: [...changeColumns], migration: pageFilesMigration.id },
+    { table: "comment_uploads", columns: ["id", "command_id", "page_id", "hash", "size", "filename", "media_type"], migration: commentUploadsMigration.id },
   ],
 };
 
-export type FileCellReason =
-  "too_large" | "storage_limit" | "no_permission" | "row_unavailable" | "property_unavailable" | "locked" | "too_many_files" | "damaged_copy" | "refused";
-/** `storageReason` is which limit a `storage_limit` refusal named, if the server said. */
-export type FileCellFailure = { reason: FileCellReason; storageReason?: StorageLimitReason; maxBytes?: number };
 export type FileCellTarget = { selection: DatabaseSelection; rowId: string; propertyId: string; rowTitle: string; propertyName: string };
 export type PickedFile = AuthoredFile & { stageId: string };
 type KeptSelection = DatabaseSelection & { fileCellWorkspaceId?: string };
@@ -96,14 +95,6 @@ export type KeptFile = {
   heldReason?: string;
 };
 
-export type UploadSource = { path: string; offset: number; length: number };
-export type UploadTransport = {
-  start(input: MobileAssetStageInput, signal: AbortSignal, beforeSend?: RequestOptions["beforeSend"]): Promise<MobileFileCellStart | MobileAssetStart>;
-  status(query: { incarnation: string; stageId: string }, signal: AbortSignal, beforeSend?: RequestOptions["beforeSend"]): Promise<MobileAssetStage>;
-  chunk(query: { incarnation: string; stageId: string; offset: number }, source: UploadSource, signal: AbortSignal, beforeSend?: RequestOptions["beforeSend"]): Promise<MobileAssetStage>;
-  finalize(input: { incarnation: string; stageId: string; requestId: string }, signal: AbortSignal, beforeSend?: RequestOptions["beforeSend"]): Promise<MobileFileCellFinalized | MobileAssetFinalized>;
-};
-
 export type FileCellDependencies = {
   transport: UploadTransport;
   model: Pick<DatabaseModel, "setCells" | "readLiveRow" | "refresh">;
@@ -126,17 +117,6 @@ export type FileCellDependencies = {
   /** Wakes the uploader at the earliest retry time. */
   schedule?: (at: number) => void;
 };
-
-/** A refusal a person can act on; nothing is retried until they do. */
-export class FileCellRefusal extends Error {
-  constructor(readonly failure: FileCellFailure) {
-    super("The server refused this file: " + failure.reason);
-    this.name = "FileCellRefusal";
-  }
-}
-
-/** The server no longer has the stage: start a new upload. */
-class StageGone extends Error {}
 
 const retryBase = 5_000;
 const retryCeiling = 10 * 60_000;
@@ -165,34 +145,7 @@ function toKept(row: Row & { command_state?: string | null; command_reason?: str
   };
 }
 
-const statusOf = (error: unknown) => (error instanceof ConnectionError ? error.details.status : undefined);
 const codeOf = (error: unknown) => (error instanceof ConnectionError ? error.details.serverCode : undefined);
-
-/** How an upload request failed: retry later, start the stage again, or tell the person. */
-export function uploadFailure(error: unknown): { retry: number } | { restart: true } | { refuse: FileCellFailure } {
-  if (error instanceof FileCellRefusal) return { refuse: error.failure };
-  if (error instanceof StageGone) return { restart: true };
-  if (!(error instanceof ConnectionError)) return { retry: 0 };
-  const status = statusOf(error);
-  const code = codeOf(error);
-  if (code === "asset_stage_unavailable" || code === "asset_request_expired" || code === "file_upload_unavailable" ||
-      code === "file_upload_expired" || code === "id_reused" || code === "mobile_generation_changed") {
-    return { restart: true };
-  }
-  if (code === "storage_limit") {
-    const { storageReason } = error.details;
-    return { refuse: { reason: "storage_limit", ...(storageReason && { storageReason }) } };
-  }
-  if (status === 413 || code === "file_too_large" || error.code === "request_too_large") {
-    return { refuse: { reason: "too_large", ...(error.details.maxBytes && { maxBytes: error.details.maxBytes }) } };
-  }
-  if (code === "asset_upload_mismatch" || code === keptCopyChanged) return { refuse: { reason: "damaged_copy" } };
-  if (error.code === "locked" || status === 423) return { refuse: { reason: "locked" } };
-  if (status === 404 || status === 410) return { refuse: { reason: "row_unavailable" } };
-  if (error.code === "forbidden" || status === 403) return { refuse: { reason: "no_permission" } };
-  if (status === 400 || status === 415 || status === 422) return { refuse: { reason: "refused" } };
-  return { retry: error.details.retryAfterMs ?? 0 };
-}
 
 /** How queueing the cell edit failed. Local model errors name what changed on this iPad. */
 export function bindFailure(error: unknown): { retry: true } | { refuse: FileCellFailure } {
@@ -683,8 +636,6 @@ export class FileCellUploads {
     const check = async () => {
       if (signal.aborted || !(await this.canUse(row.id, true))) throw new ConnectionError("cancelled");
     };
-    await check();
-    const { transport } = this.deps;
     const replica = this.replica;
     const beforeSend = () => replica.prepareDispatch(function* (tx) {
       const permitted = yield* fileCellPermission(tx, replica, row.id, true);
@@ -698,76 +649,38 @@ export class FileCellUploads {
     const target: MobileAssetStageInput["target"] = forPage
       ? { kind: "attachment", pageId: row.row_id }
       : { kind: "fileCell", workspaceId: fileCellWorkspaceId!, databaseId: row.database_id, rowId: row.row_id, propertyId: row.property_id };
-    const receipt = (result: MobileFileCellFinalized | MobileAssetFinalized) => {
-      if (result.pageId !== row.row_id || forPage !== "asset" in result) throw new ConnectionError("malformed");
+    const receipt = (result: Awaited<ReturnType<UploadTransport["finalize"]>>) => {
+      if ("commentFile" in result || result.pageId !== row.row_id || forPage !== "asset" in result) throw new ConnectionError("malformed");
       if ("asset" in result) return result.asset;
       if (result.fileUpload.id !== row.start_request) throw new ConnectionError("malformed");
       return result.fileUpload;
     };
-    let stage: MobileAssetStage | undefined;
-    let missing: string | undefined;
-    if (row.stage_id) {
-      try {
-        stage = await transport.status({ incarnation, stageId: row.stage_id }, signal, beforeSend);
-      } catch (error) {
-        if (statusOf(error) !== 404) throw error;
-        // Finalized after its reply was lost, or expired. The start request tells which.
-        missing = row.stage_id;
-      }
-    }
-    if (!stage) {
-      await check();
-      const started = await transport.start(
+    const { transport } = this.deps;
+    const { filename, media_type: mediaType, size, hash, start_request: startRequest, finalize_request: finalizeRequest, stage_id: stageId } = row;
+    return receipt(
+      await sendStaged(
+        { target, filename, mediaType, size, hash, startRequest, finalizeRequest, stageId },
         {
+          transport,
           incarnation,
-          requestId: row.start_request,
-          target,
-          filename: row.filename,
-          mediaType: row.media_type,
-          size: row.size,
-          sha256: row.hash,
+          signal,
+          check,
+          beforeSend,
+          saveStage: async (stage) => {
+            if (!(await this.saveStage(row, stage))) throw new ConnectionError("cancelled");
+          },
+          path: async () => {
+            const source = await replica.authoredUploadSource(hash);
+            if (!source) throw new FileCellRefusal({ reason: "damaged_copy" });
+            return source.path;
+          },
+          progress: (done) => {
+            this.progress.set(row.id, done);
+            this.notify();
+          },
         },
-        signal,
-        beforeSend,
-      );
-      // A lost reply to an earlier finalize: the server saved the result under the start request.
-      if ("status" in started) return receipt(started.result);
-      // The receipt repeats a stage that no longer exists: start again with new request IDs.
-      if (started.stageId === missing) throw new StageGone();
-      stage = started;
-      if (!(await this.saveStage(row, stage.stageId))) throw new ConnectionError("cancelled");
-    }
-    const stageId = stage.stageId;
-    const source = await replica.authoredUploadSource(row.hash);
-    if (!source) throw new FileCellRefusal({ reason: "damaged_copy" });
-    const chunk = Math.max(1, Math.min(stage.maxChunkBytes, row.size));
-    let offset = stage.offset;
-    for (let resumed = 0; offset < row.size;) {
-      await check();
-      this.progress.set(row.id, offset / row.size);
-      this.notify();
-      try {
-        offset = (await transport.chunk({ incarnation, stageId, offset }, { path: source.path, offset, length: Math.min(chunk, row.size - offset) }, signal, beforeSend))
-          .offset;
-      } catch (error) {
-        // Another attempt reached the server first. Continue at the offset it acknowledged.
-        if (codeOf(error) !== "asset_upload_offset" || ++resumed > 3) throw error;
-        offset = (await transport.status({ incarnation, stageId }, signal, beforeSend)).offset;
-      }
-    }
-    this.progress.set(row.id, 1);
-    this.notify();
-    try {
-      await check();
-      return receipt(await transport.finalize({ incarnation, stageId, requestId: row.finalize_request }, signal, beforeSend));
-    } catch (error) {
-      if (codeOf(error) === "asset_upload_incomplete") return this.retryLater(error);
-      throw error;
-    }
-  }
-
-  private retryLater(error: unknown): never {
-    throw new ConnectionError("server_error", { status: statusOf(error), serverCode: codeOf(error) });
+      ),
+    );
   }
 
   private async saveStage(row: Row, stageId: string) {

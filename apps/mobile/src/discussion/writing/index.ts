@@ -9,6 +9,7 @@ import { openAccountDatabaseModel } from "../../sync/native";
 /** What writes comments. Loaded when a discussion is opened that somebody may write in, not when the app starts. */
 export { CommentField, type CommentFieldHandle } from "./CommentField";
 export { CommentDrafts } from "./drafts";
+export { addCommentFiles, forgetCommentFiles } from "./files";
 
 /**
  * The item that a key names for this account, if it is just one, as for a key in an address: the server says, else the copies

@@ -3,7 +3,6 @@ import { makeTestTempDir, removeTestTempDir } from "../../../../scripts/test-tem
 import { expect } from "vitest";
 import { startMobileGeneration } from "../../../server/src/mobile/changes/generation.ts";
 import { Client, inviteUser } from "../../../server/test/helpers.ts";
-import { keptCopyChanged } from "../../src/connection/assets";
 import { ConnectionClient, mobileApiPrefix } from "../../src/connection/client";
 import { ConnectionError } from "../../src/connection/errors";
 import { DatabaseModel } from "../../src/database/model";
@@ -13,9 +12,9 @@ import { ReplicaManager } from "../../src/storage/manager";
 import { SyncEngine } from "../../src/sync";
 import { connectionTransport } from "../../src/sync/wire";
 import { startConnectionServers } from "../connection/real-server.mjs";
+import { chunkRequest } from "../fixtures/upload-chunk.mjs";
 import { nodeFiles, nodeSql } from "../storage/node-driver";
 import { join } from "node:path";
-import { open as openFile } from "node:fs/promises";
 
 export function ok(response) {
   expect(response.statusCode, response.body).toBe(200);
@@ -76,21 +75,7 @@ export async function fixture(cleanup, { legacy = false, devicePolicy = true, mi
       // The native PATCH of one kept-file slice, read here from the replica's file store.
       assetTransport: async (request) => {
         if (request.asset.kind === "filePage" && uploadFilePage) return uploadFilePage(request, local.transport);
-        if (request.asset.kind !== "chunk") throw new ConnectionError("invalid_request");
-        const { path, offset, length } = request.asset.upload;
-        const handle = await openFile(path, "r");
-        const body = Buffer.alloc(length);
-        try {
-          const { bytesRead } = await handle.read(body, 0, length, offset);
-          if (bytesRead !== length) throw new ConnectionError("storage", { delivery: "unsent", serverCode: keptCopyChanged });
-        } finally {
-          await handle.close();
-        }
-        const { asset: _asset, ...wire } = request;
-        return viaUploads(
-          { ...wire, headers: { ...wire.headers, "content-type": "application/octet-stream", "content-length": String(length) }, body },
-          local.transport,
-        );
+        return viaUploads(await chunkRequest(request), local.transport);
       },
       transport: async (request) => {
         if (new URL(request.url).pathname.includes("/assets/uploads")) return viaUploads(request, local.transport);

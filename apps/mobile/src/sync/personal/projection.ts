@@ -1,4 +1,4 @@
-import { COMMENT_REACTIONS, REACTION_SIGNS, type ReactionSign } from "../../reuse/personal";
+import { COMMENT_REACTIONS, REACTION_SIGNS, type CommentFile, type ReactionSign } from "../../reuse/personal";
 import { isDiscussionCommand, type DiscussionCommand } from "./commands";
 import type { DiscussionCache } from "./discussion";
 import type { Entry } from "../outbox";
@@ -13,6 +13,9 @@ export const discussionPending = (entry: Entry) => entry.state === "queued" || (
 export function projectDiscussion(cache: DiscussionCache, accountId: string) {
   const threads = new Map<string, DiscussionThread>(cache.threads.map((thread) => [thread.id, { ...thread, comments: [...thread.comments] }]));
   const held: HeldComment[] = [];
+  const here = new Map<string, CommentFile>();
+  for (const file of [...(cache.uploads ?? []), ...cache.threads.flatMap(({ comments }) => comments.flatMap(({ files }) => files ?? []))]) here.set(file.id, file);
+  const filesOf = (ids: readonly string[]) => ids.flatMap((id) => here.get(id) ?? []);
   for (const entry of cache.entries) {
     const { command, receipt } = entry;
     if (!isDiscussionCommand(command)) continue;
@@ -54,7 +57,7 @@ export function projectDiscussion(cache: DiscussionCache, accountId: string) {
       } else {
         thread.comments = thread.comments.map((comment) =>
           comment.id === command.payload.id
-            ? { ...comment, body: command.payload.body, format: command.payload.format ?? comment.format, editedAt: createdAt, pending: entry.state !== "applied" }
+            ? { ...comment, body: command.payload.body, format: command.payload.format ?? comment.format, files: command.payload.files ? filesOf(command.payload.files) : comment.files, editedAt: createdAt, pending: entry.state !== "applied" }
             : comment,
         );
       }
@@ -68,6 +71,7 @@ export function projectDiscussion(cache: DiscussionCache, accountId: string) {
           id,
           body: command.payload.body,
           format: command.payload.format,
+          files: command.payload.files && filesOf(command.payload.files),
           authorId: accountId,
           authorName: entry.effect.personal?.authorName ?? "",
           authorAvatarUrl: entry.effect.personal?.authorAvatarUrl ?? null,

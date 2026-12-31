@@ -186,7 +186,7 @@ export function describeNotSent(record: NotSent | DatabaseFailure, catalog: Cata
       current: typeof current === "string" ? current : undefined,
       message: t(commentRefusal(reason, command.type)),
       canRetry: !!page && page.role !== "viewer" && commentCanRetry(reason, command.type),
-      copyText: reaction ? undefined : body,
+      copyText: reaction || body === undefined ? undefined : copiedComment(body),
     };
   }
   if (isPropertyCommand(command)) return describePropertyFailure(record, command, catalog.pages.get(propertyDatabase(command)), t);
@@ -401,6 +401,9 @@ function timerRefusal(reason: string): Parameters<Translate>[0] {
   }
 }
 
+/** The text of a comment to go on with elsewhere: as it is stored, without the signs of its files, which are its own. */
+export const copiedComment = (body: string) => body.replace(/!\[@\]\(\/api\/comments\/files\/[\da-f-]+\)/gi, "").trim();
+
 export function commentLabel(command: DiscussionCommand): Parameters<Translate>[0] {
   switch (command.type) {
     case "comment.create":
@@ -427,12 +430,22 @@ export function commentCanRetry(reason: string | null, type: DiscussionCommand["
     reason !== "comment_delivery_unconfirmed" &&
     reason !== "comment_page_gone" &&
     reason !== "target_deleted" &&
+    reason !== "comment_file_too_large" &&
+    reason !== "comment_file_damaged" &&
     (type !== "comment.create" || (reason !== "delivery_unconfirmed_after_reset" && reason !== "delivery_unconfirmed_after_expiry"))
   );
 }
 
 export function commentRefusal(reason: string | null, type: DiscussionCommand["type"]): Parameters<Translate>[0] {
+  if (isStorageLimit(reason)) return storedStorageLimitKey(reason);
   switch (reason) {
+    case "comment_file_too_large":
+      return "mobileDiscussion.fileTooLarge";
+    case "comment_file_damaged":
+      return "mobileDiscussion.fileDamaged";
+    case "comment_file_refused":
+    case "comment_file_missing":
+      return "mobileDiscussion.fileRefused";
     case "access_changed":
     case "no_permission":
       return type === "comment.react" ? "mobileDiscussion.reactionRefused" : "mobileDiscussion.noPermission";

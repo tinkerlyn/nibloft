@@ -21,8 +21,8 @@ Use a browser session on these routes. The device routes have their own scopes.
 | DELETE /api/comments/:id | Queued | Own the comment and still be able to comment on the page. |
 | PUT and DELETE /api/comments/:id/reactions/:sign | Queued | Comment on the page. |
 | GET /api/comments/files/:id | Online, in parts. The app keeps what it has shown. | Read the comment, once one has the file. |
-| POST /api/pages/:pageId/comments/files | None | Comment on the page. |
-| DELETE /api/comments/files/:id | None | Own the file. No comment has it yet. |
+| POST /api/pages/:pageId/comments/files | Queued with the comment, through the [upload in parts](../assets/README.md#files-of-comments). | Comment on the page. |
+| DELETE /api/comments/files/:id | None. A file that no comment got goes after a day. | Own the file. No comment has it yet. |
 | GET /api/comments/notifications | Replicated | Own the notification and read its page. |
 | POST /api/comments/notifications/read | Queued | Own the notification. Mobile also checks current page access. |
 | GET /api/notices | Replicated with `includeNotices` | Own the notice and read its page. |
@@ -61,7 +61,7 @@ Fastify's generated HEAD routes follow the browser GET rights and are outside de
 
 ## Device routes
 
-All routes start with `/api/mobile/v1/personal`. Use a device access token. Discovery contract 2 advertises `personal.tasks`, `personal.reminders`, `personal.comments`, `personal.commentPages`, `personal.commentWrites`, `personal.commentFormats`, `personal.commentReactions`, `personal.commentFiles`, `personal.notifications`, `personal.notices`, `personal.watchedViews`, `personal.timer` and `personal.timerSync`. The `commentWrites` flag advertises `comment.create`, `comment.edit` and `comment.delete` on `/commands`, `commentFormats` their `format` and the route `/comments/people`, `commentReactions` advertises `comment.react` there, and `commentFiles` the route `/comments/file`. Timer availability follows the built-in plugin. Admission is self-account. Page and database commands check the live grant in their write transaction.
+All routes start with `/api/mobile/v1/personal`. Use a device access token. Discovery contract 2 advertises `personal.tasks`, `personal.reminders`, `personal.comments`, `personal.commentPages`, `personal.commentWrites`, `personal.commentFormats`, `personal.commentReactions`, `personal.commentFiles`, `personal.commentFileWrites`, `personal.notifications`, `personal.notices`, `personal.watchedViews`, `personal.timer` and `personal.timerSync`. The `commentWrites` flag advertises `comment.create`, `comment.edit` and `comment.delete` on `/commands`, `commentFormats` their `format` and the route `/comments/people`, `commentReactions` advertises `comment.react` there, `commentFiles` the route `/comments/file`, and `commentFileWrites` the `files` of `comment.create`, `comment.reply` and `comment.edit` with the upload target `commentFile`. Timer availability follows the built-in plugin. Admission is self-account. Page and database commands check the live grant in their write transaction.
 
 | Method and suffix | Request | Result |
 | --- | --- | --- |
@@ -134,10 +134,10 @@ Use the S06 envelope for every command, including a lowercase UUIDv7, `base` and
 | `task.check` | `{ id, pageId, key, text, checked, today? }`. Use `true` to complete and `false` to reopen. `today` is the device's day of the tap, `YYYY-MM-DD`: a repeating task's next day counts from it, however late the command arrives. One more than two days ahead of the server's day counts as the server's. | `checked` | Editor on an unlocked document. |
 | `task.setDueDate` | `{ id, pageId, key, date, timeZone? }` | `dueDate` | Editor on an unlocked, readable document outside Trash. |
 | `task.setAssignees` | `{ id, pageId, key, userIds, groupIds }` | `assignees` | Editor on an unlocked, readable document outside Trash. |
-| `comment.create` | `{ id: threadId, pageId, commentId, body, format? }`. Supply lowercase UUIDs for the new thread and first comment. | Empty. The outcome includes `commentId`. | Commenter on a page that accepts browser comments. |
-| `comment.reply` | `{ id: threadId, body, format? }` | Empty. The outcome includes `commentId`. | Commenter. |
+| `comment.create` | `{ id: threadId, pageId, commentId, body, format?, files? }`. Supply lowercase UUIDs for the new thread and first comment. | Empty. The outcome includes `commentId`. | Commenter on a page that accepts browser comments. |
+| `comment.reply` | `{ id: threadId, body, format?, files? }` | Empty. The outcome includes `commentId`. | Commenter. |
 | `comment.resolve` | `{ id: threadId, resolved }` | `resolved` | Commenter. |
-| `comment.edit` | `{ id: commentId, body, format? }` | `body` | Own the comment and still be able to comment on the page. |
+| `comment.edit` | `{ id: commentId, body, format?, files? }` | `body` | Own the comment and still be able to comment on the page. |
 | `comment.react` | `{ id: commentId, sign, given }` | Empty. | Commenter. |
 | `comment.delete` | `{ id: commentId }` | Empty. | Own the comment and still be able to comment on the page. |
 | `reminder.dismiss` | `{ id }` | `dismissed` | Own the reminder and read its page. |
@@ -154,7 +154,7 @@ The commands for notices and watching have no base, and the same one again chang
 
 `comment.react` says how a reaction of this account is to be: given or not. One that is so already is applied without a change, so a replay is safe in any device session. It can name the comment of a `comment.create` by the ID that was chosen for it, with that command in `dependsOn`. A comment that is gone, or whose page this account may not comment on, answers `no_permission`.
 
-Trim comment bodies before queueing and require 1–10,000 characters after trimming. Write mentions as `<@userId>`. `format` is `"plain"` or `"markdown"` (`@nibloft/shared/comment-format`), only for a server with `commentFormats`. Without it a new comment is plain and an edit keeps the format the comment has. Validate the envelope and payload before queueing because a malformed command rejects the entire batch with `400 invalid_input`. Split serialized request bodies by UTF-8 bytes as well as by count. Fifty maximum-size bodies exceed the 256 KiB batch limit.
+Trim comment bodies before queueing and require 1–10,000 characters after trimming. Write mentions as `<@userId>`. `format` is `"plain"` or `"markdown"` (`@nibloft/shared/comment-format`), only for a server with `commentFormats`. Without it a new comment is plain and an edit keeps the format the comment has. `files` has the ids of all files of the comment, ten at most, only for a server with `commentFileWrites`; an edit without it leaves them as they are. When one is not there for this account and page, the command is refused with `comment_file_missing` and nothing is written: send that file again and then the comment under a new command ID. Validate the envelope and payload before queueing because a malformed command rejects the entire batch with `400 invalid_input`. Split serialized request bodies by UTF-8 bytes as well as by count. Fifty maximum-size bodies exceed the 256 KiB batch limit.
 
 Show a queued comment with the signed-in account's name and avatar and the local time of creation as `createdAt`. Replace those provisional values with the server's author and timestamp when the comment arrives in the replica or comment-page read.
 

@@ -32,6 +32,8 @@ export interface PersonalTransport {
     commentFormats?: boolean;
     commentReactions?: boolean;
     commentFiles?: boolean;
+    /** The server takes files for a comment from this iPad, and says of a comment which it has. */
+    commentFileWrites?: boolean;
     tasks?: boolean;
     taskSetDueDate?: boolean;
     taskSetAssignees?: boolean;

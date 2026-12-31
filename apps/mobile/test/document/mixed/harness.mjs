@@ -12,6 +12,7 @@ import { Client, inviteUser } from "../../../../server/test/helpers.ts";
 import { AccountRecovery } from "../../../src/account/recovery/flow";
 import { ConnectionClient } from "../../../src/connection/client";
 import { ConnectionError } from "../../../src/connection/errors";
+import { uploadTransport } from "../../../src/database/files/transport";
 import { profileKey } from "../../../src/connection/types";
 import { DocumentDrafts } from "../../../src/document/drafts";
 import { pendingDocumentEdits, readRecoveredText } from "../../../src/document/edit/access";
@@ -29,6 +30,7 @@ import { base64url } from "../../../src/sync/catalog";
 import { pendingSyncWork, uuid7 } from "../../../src/sync/outbox";
 import { connectionTransport } from "../../../src/sync/wire";
 import { startConnectionServers } from "../../connection/real-server.mjs";
+import { chunkRequest } from "../../fixtures/upload-chunk.mjs";
 import { nodeFiles, nodeSql } from "../../storage/node-driver";
 import { wsTransport } from "../../connection/ws-transport.mjs";
 import { ViewModel } from "../edit/view";
@@ -204,6 +206,11 @@ export async function mixedWorld() {
       if (typeof fault === "function") await fault(entry);
       return response;
     },
+    // The parts of files that the iPad sends.
+    assetTransport: async (request) => {
+      if (!network.online) throw new ConnectionError("offline", { delivery: "unsent" });
+      return local.transport(await chunkRequest(request));
+    },
     socketTransport: (url, events) => {
       if (network.online) return live.transport(url, events);
       setImmediate(() => events.closed({ code: 0, reason: "", error: "offline" }));
@@ -295,6 +302,7 @@ export async function mixedWorld() {
     let senderReads = 0;
     const engine = SyncEngine.open(replica, {
       transport: connectionTransport(client, identity),
+      commentUploads: uploadTransport(client, identity),
       randomBytes,
       now: () => Date.now(),
       digest: async (value) => createHash("sha256").update(value).digest(),

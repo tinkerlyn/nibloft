@@ -8,6 +8,8 @@ import {
   type MobileAssetStage,
   type MobileAssetStageInput,
   type MobileAssetStart,
+  type MobileCommentFileFinalized,
+  type MobileCommentFileStart,
   type MobileFileCellFinalized,
   type MobileFileCellStart,
 } from "@nibloft/shared";
@@ -27,6 +29,8 @@ import { assertPageTypeCreatable } from "../../page-types.js";
 import { sha256OfFile, validateFilePagePdf } from "../../pdf.js";
 import { requirePageRole } from "../../permissions.js";
 import { recordChanges } from "../../row-changes.js";
+import { addDeviceCommentFile, commentFileKind, deviceCommentFileId, deviceCommentFileIsHere } from "../../comment-files.js";
+import { commentPageAccess } from "../../routes/comments.js";
 import { consumeStorage, reconcileStorageReservations, refreshMobileStorageReservation, reserveStorage } from "../../storage-quota.js";
 import { mobileGeneration } from "../commands/generation.js";
 import { enqueueEffect } from "../commands/effects.js";
@@ -43,9 +47,9 @@ const CLEANUP_INTERVAL = 60_000;
 type Stage = { id: string; input: string; size: number; offset: number; expiresAt: number };
 type Target = MobileAssetStageInput["target"];
 type StageQuery = { stageId: string; incarnation: string };
-type Finalized = MobileAssetFinalized | MobileFileCellFinalized;
+type Finalized = MobileAssetFinalized | MobileFileCellFinalized | MobileCommentFileFinalized;
 type FinalizeState =
-  { stage: Stage } | { result: { value: Finalized } | { error: ReturnType<typeof savedError> }; committed: boolean; discarded?: boolean };
+  { stage: Stage; userId: string } | { result: { value: Finalized } | { error: ReturnType<typeof savedError> }; committed: boolean; discarded?: boolean };
 
 const mismatch = () => new HttpError(422, "asset_upload_mismatch", t("error.assetUploadMismatch"));
 const offsetMismatch = (offset: number) => new HttpError(409, "asset_upload_offset", t("error.assetUploadOffset"), { offset });
@@ -62,8 +66,15 @@ function checkTarget(db: DbLike, userId: string, target: Target) {
     assertUnlocked(page);
     return page.workspaceId;
   }
+  // As in the browser (`/pages/:pageId/comments/files`): whoever may comment on the page, also on a locked one.
+  if (target.kind === "commentFile") return commentPageAccess(db, userId, target.pageId, true).page.workspaceId;
   assertPageTypeCreatable(db, "file");
   return checkFileDestination(db, { ...target.destination, userId, whole: true });
+}
+
+/** The file that is to wait for a comment, if this upload is for one. */
+function commentFileOf(userId: string, { target, size, sha256 }: MobileAssetStageInput) {
+  return target.kind === "commentFile" ? { id: deviceCommentFileId(userId, target.key), pageId: target.pageId, size, sha256 } : undefined;
 }
 
 export function createAssetStages(app: FastifyInstance) {
@@ -76,10 +87,10 @@ export function createAssetStages(app: FastifyInstance) {
   const spool = (id: string) => path.join(dir, `${id}.part`);
   const transaction = <T>(run: (tx: DbLike) => T) => db.transaction(run, { behavior: "immediate" });
 
-  function lockStage(id: string) {
-    if (active.has(id)) throw busy();
-    active.add(id);
-    return () => active.delete(id);
+  function lockStage(...ids: string[]) {
+    if (ids.some((id) => active.has(id))) throw busy();
+    ids.forEach((id) => active.add(id));
+    return () => ids.forEach((id) => active.delete(id));
   }
 
   function remove(file: string) {
@@ -148,10 +159,19 @@ export function createAssetStages(app: FastifyInstance) {
     return transaction((tx) => {
       const now = Date.now();
       const actor = assetActor(tx, req, input.incarnation);
-      const receipt = assetReceipt<MobileAssetStart | MobileFileCellStart>(tx, actor, "start", input, now);
+      const receipt = assetReceipt<MobileAssetStart | MobileFileCellStart | MobileCommentFileStart>(tx, actor, "start", input, now);
       const previous = receipt.result && "value" in receipt.result ? receipt.result.value : undefined;
-      if (previous && "status" in previous && !isFileCellInput(input)) return previous;
+      const commentFile = commentFileOf(actor.userId, input);
+      if (previous && "status" in previous && !isFileCellInput(input) && !commentFile) return previous;
       const workspaceId = checkTarget(tx, actor.userId, input.target);
+      if (commentFile) {
+        // Also under another request: the answer to an earlier one was lost.
+        if (deviceCommentFileIsHere(tx, actor.userId, commentFile)) {
+          return { status: "complete" as const, result: { pageId: commentFile.pageId, commentFile: { id: commentFile.id } } };
+        }
+        // It waited in vain for its comment and is gone.
+        if (previous && "status" in previous) throw spoolUnavailable();
+      }
       if (isFileCellInput(input)) {
         const result = findPreparedDeviceFileCell(tx, actor, input);
         if (result) return { status: "complete" as const, result };
@@ -246,7 +266,10 @@ export function createAssetStages(app: FastifyInstance) {
         if ("value" in receipt.result) {
           const value = receipt.result.value;
           if ("fileUpload" in value) replayDeviceFileCell(tx, actor, value);
-          else requirePageRole(tx, actor.userId, value.pageId, "viewer");
+          else if ("commentFile" in value) {
+            commentPageAccess(tx, actor.userId, value.pageId, true);
+            if (!tx.get(sql`SELECT 1 FROM comment_attachments WHERE id = ${value.commentFile.id}`)) throw spoolUnavailable();
+          } else requirePageRole(tx, actor.userId, value.pageId, "viewer");
         }
         return { result: receipt.result, committed: false };
       }
@@ -259,7 +282,7 @@ export function createAssetStages(app: FastifyInstance) {
         if (stage.offset !== stage.size) throw incomplete(stage.offset);
         const reservation = { id: stage.id, workspaceId, accountId: actor.userId, bytes: stage.size };
         refreshMobileStorageReservation(tx, reservation, stage.expiresAt);
-        if (!write) return { stage };
+        if (!write) return { stage, userId: actor.userId };
         value = tx.transaction((savepoint) => {
           consumeStorage(savepoint, reservation);
           return write(savepoint, actor);
@@ -288,14 +311,17 @@ export function createAssetStages(app: FastifyInstance) {
     const metadata = JSON.parse(stage.input) as MobileAssetStageInput;
     const { target, sha256, size, mediaType } = metadata;
     const filename = deviceFileCellFilename(metadata.filename);
-    const id = randomUUID();
-    const temp = store.tempPath(id);
-    const unlock = lockStage(stage.id);
+    const commentFile = commentFileOf(initial.userId, metadata);
+    const id = commentFile?.id ?? randomUUID();
+    const temp = store.tempPath(randomUUID());
+    // The file of a comment has the same id in every stage it is sent through: two at once would write over each other.
+    const unlock = lockStage(stage.id, ...(commentFile ? [id] : []));
     const release = keepFiles([id]);
     let uploaded = false;
     let committed = false;
     let rejected: HttpError | undefined;
     let pageCount: number | undefined;
+    let kind: Awaited<ReturnType<typeof commentFileKind>> | undefined;
     try {
       try {
         await fs.promises.copyFile(spool(stage.id), temp);
@@ -303,19 +329,25 @@ export function createAssetStages(app: FastifyInstance) {
         const actualSize = (await fs.promises.stat(temp)).size;
         if (size !== actualSize || (await sha256OfFile(temp)) !== sha256) throw mismatch();
         if (target.kind === "filePage") pageCount = await validateFilePagePdf(temp, size);
+        if (commentFile) kind = await commentFileKind(temp, mediaType);
       } catch (error) {
         if (error instanceof HttpError && error.statusCode < 500) rejected = error;
         else if ((error as NodeJS.ErrnoException).code === "ENOENT") rejected = spoolUnavailable();
         else throw error;
       }
-      if (!rejected) {
+      const here = !!commentFile && !rejected && db.transaction((tx) => deviceCommentFileIsHere(tx, initial.userId, commentFile));
+      if (!rejected && !here) {
         uploaded = true;
-        if ((await store.putFile(id, temp, mediaType)) !== size || (await store.size(id)) !== size) throw unavailableAsset();
+        if ((await store.putFile(id, temp, kind?.mimeType ?? mediaType)) !== size || (await store.size(id)) !== size) throw unavailableAsset();
       }
       const settled = finalizeState(req, input, (tx, actor) => {
         if (rejected) throw rejected;
         if (isFileCellInput(metadata)) return recordDeviceFileCell(tx, actor, metadata, id);
         const { userId, incarnation } = actor;
+        if (commentFile) {
+          addDeviceCommentFile(tx, userId, { ...commentFile, ...kind!, filename });
+          return { pageId: commentFile.pageId, commentFile: { id } };
+        }
         const fields = { id, filename, size, mimeType: mediaType, sha256 };
         let page;
         let file;

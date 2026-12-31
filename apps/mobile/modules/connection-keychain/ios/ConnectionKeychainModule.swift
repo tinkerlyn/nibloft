@@ -268,6 +268,10 @@ public final class ConnectionKeychainModule: Module {
       DispatchQueue.global(qos: .userInitiated).async { promise.resolve(DroppedFiles.adopt(files, to: paths, limit: limit)) }
     }
 
+    AsyncFunction("pastedFiles") { (promise: Promise) in
+      DroppedFiles.receive(UIPasteboard.general.itemProviders) { files, failed in promise.resolve(["files": files, "failed": failed]) }
+    }.runOnQueue(.main)
+
     AsyncFunction("pickAccountFile") { (mimeTypes: [String], promise: Promise) in
       let types = mimeTypes.compactMap { UTType(mimeType: $0) }
       guard !types.isEmpty, self.picker == nil, self.importPicker == nil, let presenter = self.appContext?.utilities?.currentViewController() else {

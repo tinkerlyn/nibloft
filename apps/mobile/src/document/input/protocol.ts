@@ -269,6 +269,8 @@ export type InputEvent =
   | { readonly type: "scroll"; readonly offset: number }
   /** A comment: Return or Command-Return sends it, Escape leaves it, and `offset` is how tall its text is, in points. */
   | { readonly type: "submit" | "cancel" }
+  /** A comment that takes files: there are some to paste, and no text. */
+  | { readonly type: "pasteFiles" }
   | { readonly type: "height"; readonly offset: number }
   | { readonly type: "timing"; readonly sequence: number; readonly milliseconds: number };
 

@@ -13,6 +13,7 @@ import { intlLocale } from "../../reuse/database";
 import type { PageFile } from "../../reuse/page-files";
 import { FileDropView } from "../files/FileDrop";
 import type { PickResult, PickSource } from "../files/native";
+import { pickErrors } from "../files/staging";
 import { describeFileChange, formatFileSize } from "../files/refusals";
 import { useFilePreview } from "../files/useFilePreview";
 import { useFileCellRuntime, useItemFiles, useKeptFiles, useRefusedFileChanges } from "../files/useFileCells";
@@ -82,18 +83,7 @@ export function FilesSection({ identity, selection, rowId, rowTitle, title, fold
 
   const failure = useCallback(() => setNotice(t("mobileSidebar.editFailed")), [t]);
   const added = (result: PickResult, unread = 0) => {
-    if (result && "error" in result)
-      setNotice(
-        t(
-          result.error === "too_large"
-            ? "mobileDatabase.fileTooLargeToKeep"
-            : result.error === "disk_full"
-              ? "mobileDatabase.fileDiskFull"
-              : result.error === "camera"
-                ? "mobilePageFiles.cameraUnavailable"
-                : "mobileImport.pickFailed",
-        ),
-      );
+    if (result && "error" in result) setNotice(t(pickErrors[result.error]));
     else if (unread) setNotice(t("mobilePageFiles.dropFailed", { count: unread }));
   };
   const place = { ...target, propertyId: pageFilesPlace, propertyName: "" };

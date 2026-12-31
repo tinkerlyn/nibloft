@@ -2,11 +2,13 @@ import { commentBodyInput, type CommentFormat, type ReactionSign } from "../../r
 import type { Task, WriteTransaction } from "../../storage";
 import { discardCommentChanges, enqueueIn, newCommandId, type Entry } from "../outbox";
 import type { SyncServices } from "../types";
+import { giveFilesTo } from "../../discussion/uploads";
 import { isDiscussionCommand, type DiscussionCommand } from "./commands";
 import { readDiscussionSnapshot } from "./discussion";
 import { canChangeComment, discussionPending, hasReacted, projectDiscussion } from "./projection";
 
-type Written = { body: string; format?: CommentFormat };
+/** `files` are its files in their order, those that are only on this iPad so far among them. Without it, a new comment has none and one that is changed keeps its own. */
+type Written = { body: string; format?: CommentFormat; files?: string[] };
 export type DiscussionAction =
   | ({ type: "comment.create" } & Written)
   | ({ type: "comment.reply" } & Written)
@@ -53,18 +55,24 @@ export function* queueDiscussionIn(
   const { context, entries } = cache;
   if (!cache.canComment || !context) throw closed();
   // Only for a server that takes it. One that doesn't makes a new comment plain, and leaves the format of one that is there.
-  const written = "body" in action ? commentBodyInput.parse({ body: action.body, ...(support?.commentFormats && { format: action.format }) }) : { body: "" };
+  const files = "body" in action ? action.files : undefined;
+  if (files?.length && !support?.commentFileWrites) throw closed();
+  const written =
+    "body" in action
+      ? commentBodyInput.parse({ body: action.body, ...(support?.commentFormats && { format: action.format }), ...(support?.commentFileWrites && files && { files }) })
+      : { body: "" };
   const personal = { pageId, threadId, authorName: author.name, authorAvatarUrl: author.avatarUrl };
   if (action.type === "comment.create") {
     const id = newCommandId(services);
     const commentId = newCommandId(services);
-    yield* enqueueIn(
+    const command = yield* enqueueIn(
       tx,
       services,
       { type: action.type, payload: { id, pageId, commentId, ...written }, base: {}, dependsOn: [] },
       { personal: { ...personal, threadId: id } },
       context,
     );
+    if (files) yield* giveFilesTo(tx, command, pageId, files, new Set());
     return id;
   }
 
@@ -72,7 +80,7 @@ export function* queueDiscussionIn(
   if (!thread || (!thread.target && !thread.localCreate)) throw closed();
   const prerequisite = entries.findLast((entry) => active(entry) && threadWrite(entry, threadId));
   if (action.type === "comment.reply") {
-    return yield* enqueueIn(
+    const command = yield* enqueueIn(
       tx,
       services,
       {
@@ -84,6 +92,8 @@ export function* queueDiscussionIn(
       { personal },
       context,
     );
+    if (files) yield* giveFilesTo(tx, command, pageId, files, new Set());
+    return command;
   }
   if (action.type === "comment.resolve") {
     const revision = thread.target?.fields.resolved?.revision;
@@ -129,6 +139,7 @@ export function* queueDiscussionIn(
     );
   }
   if (!comment || !canChangeComment(comment, author.id)) throw closed();
+  const known = new Set(comment.files?.map((file) => file.id));
   if (action.type === "comment.edit" && action.expectedBody !== undefined && action.expectedBody !== comment.body) {
     const held = yield* enqueueIn(tx, services, { type: action.type, payload: { id, ...written }, base: {}, dependsOn: [] }, { personal }, context);
     yield* tx.run(outbox, "UPDATE sync_outbox SET state = 'not_sent', reason = 'conflicted', base_values = ?, review_values = ? WHERE id = ?", [
@@ -136,6 +147,7 @@ export function* queueDiscussionIn(
       JSON.stringify({ body: comment.body }),
       held,
     ]);
+    if (files) yield* giveFilesTo(tx, held, pageId, files, known);
     return held;
   }
   const source = comment.source;
@@ -155,6 +167,7 @@ export function* queueDiscussionIn(
         JSON.stringify({ ...command, payload: { ...command.payload, ...written } }),
         source.id,
       ]);
+      if (files) yield* giveFilesTo(tx, source.id, pageId, files, known);
     } else if (source.command.type === "comment.create") {
       yield* discardNewThread(tx, entries, threadId);
     } else {
@@ -187,7 +200,7 @@ export function* queueDiscussionIn(
   }
   const dependsOn = edit ? [edit.id] : source ? [source.id] : [];
   const revision = comment.target?.fields.body?.revision;
-  return yield* enqueueIn(
+  const command = yield* enqueueIn(
     tx,
     services,
     {
@@ -199,4 +212,6 @@ export function* queueDiscussionIn(
     { personal: { ...personal, replyId, awaitBody: !edit && !revision ? comment.body : undefined } },
     comment.target ? { ...context, target: comment.target } : context,
   );
+  if (files) yield* giveFilesTo(tx, command, pageId, files, known);
+  return command;
 }

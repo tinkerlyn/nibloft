@@ -9,6 +9,9 @@ administrator changes it). Discovery does not advertise the upload limit, so the
 that advertises `operations.assets.fileCellUpload`. An older server keeps the list without the Add buttons and says
 where to add files.
 
+The parts that comments use, too ([their files](../../discussion/README.md)): `staging.ts` copies what is picked, dropped or pasted into
+the replica's stages, and `staged.ts` sends one kept file over the upload routes, from wherever it stopped.
+
 ## What happens to a chosen file
 
 1. **Kept.** The picker copies the file into a provisional stage of the account's replica file store

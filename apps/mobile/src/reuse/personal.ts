@@ -1,6 +1,9 @@
 export {
   MOBILE_PERSONAL_FRAME_MAX,
   commentBodyInput,
+  commentFileIdOf,
+  commentFileSeed,
+  COMMENT_FILES_MAX,
   type CommentFormat,
   isCommentPicture,
   commentPlainText,

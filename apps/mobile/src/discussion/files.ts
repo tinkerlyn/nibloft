@@ -46,18 +46,24 @@ export class CommentFiles {
     private readonly budget = KEEP_BYTES,
   ) {}
 
-  /** The copy that is here, if it is. */
+  /** The copy that is here, if it is: also of a file that hasn't left this iPad yet. */
   async kept(id: string, width = 0): Promise<KeptCopy | undefined> {
     const [row] = await this.replica.read<{ hash: string; media_type: string; used_at: number }>(
       "SELECT hash, media_type, used_at FROM comment_files WHERE id = ? AND width = ?",
       [id, width],
     );
     const path = row && (await this.replica.originalPath(row.hash));
-    if (!path) return undefined;
+    if (!path) return width ? undefined : this.#waiting(id);
     const now = this.now();
     if (row.used_at < now - DAY)
       await this.replica.write((tx) => tx.run(table, "UPDATE comment_files SET used_at = ? WHERE id = ? AND width = ?", [now, id, width]));
     return { path, mediaType: row.media_type };
+  }
+
+  async #waiting(id: string): Promise<KeptCopy | undefined> {
+    const [row] = await this.replica.read<{ hash: string; media_type: string }>("SELECT hash, media_type FROM comment_uploads WHERE id = ?", [id]);
+    const path = row && (await this.replica.originalPath(row.hash));
+    return path ? { path, mediaType: row.media_type } : undefined;
   }
 
   /** A picture for the list: from here, else from the server. */

@@ -162,6 +162,16 @@ The `row` frame of the database projection has `files`, a short digest of the id
 with a layout that shows it. When it differs from the one the kept list was read with, ask for the list again. It says
 nothing of the mark "in the text", which follows at the next reading.
 
+## Files of comments
+
+With `operations.personal.commentFileWrites: true`, an upload may have `target: { kind: "commentFile", pageId, key }`, where `key` is
+a random UUID of the device. Each step asks whether the account may comment on the page, as the browser's upload does; for a page it
+can't read the answer is the one for a page that doesn't exist. Finalize answers `{ pageId, commentFile: { id } }`. The id is
+`commentFileIdOf` of the SHA-256 of `commentFileSeed(userId, key)` (`@nibloft/shared`), so the device knows it beforehand, and the same
+key is the same file however often it is sent. The file waits for a comment that names it in `files`
+([commands](../personal/README.md#commands)); only its sender can use it, on this page. After a day without one it is deleted, and a
+later upload with the same key brings it back.
+
 ## Cover images
 
 When `operations.assets.coverUpload` is true, use `POST /api/mobile/v1/covers/upload?pageId=<id>&incarnation=<generation>` with one multipart `file` part. The page must be live and unlocked and the account needs editor access. The route uses the browser upload size limit and checks the actual bytes of PNG, JPEG, GIF, WebP or AVIF files. A successful response is `{ cover, credit: null, copied: true }`. The upload creates a pending attachment and leaves the current cover intact. Use its URL as the `cover` in [the cover command](../commands/README.md#permanent-delete-page-appearance-and-row-copies). Without an operation ID (below), retrying an upload can produce a new pending attachment. The route refuses a file above `MAX_UPLOAD_MB` with `413 too_large`; discovery announces that limit in bytes as `operations.assets.coverUploadMaxBytes`. Unattached and otherwise unreferenced uploads expire after 30 days, and cleanup considers up to 100 per pass. Each device can have up to 16 pending attachments. The server returns `429 cover_draft_limit` at capacity. Attaching a cover frees its slot. Attached covers follow browser cleanup when replaced or removed.

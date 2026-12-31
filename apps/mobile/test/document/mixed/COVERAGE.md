@@ -220,7 +220,8 @@ Each scenario checks that the thread's anchor covers the expected words on the s
 
 `comments` "a comment written with formatting in the browser …": what the browser's editor stores of a formatted comment is what
 the iPad reads, and a reaction given on either side is seen on both. (S) "a comment written with formatting offline on the iPad …":
-the same typed on both is stored and drawn in the browser as the same. (S)
+the same typed on both is stored and drawn in the browser as the same. (S) "a comment written offline on the iPad with a picture and a
+file …": the same with files of its own on either side. (S)
 
 ## Offline, killed, lost replies
 
