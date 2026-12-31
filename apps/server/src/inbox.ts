@@ -1,7 +1,11 @@
 import {
+  DEVICE_NOTICES,
   NOTICE_COUNT_MAX,
   NOTICES_READ,
+  noticeState,
   type DatabaseProperty,
+  type DeviceNotice,
+  type DeviceNoticePage,
   type Locale,
   type Notice,
   type NoticeGroup,
@@ -18,8 +22,8 @@ import { commentNotifications, notifications, pageMentions, pages, reminders } f
 import { itemMarks } from "./item-links.js";
 import { listPageMentions } from "./mentions.js";
 import { knownTo, narrowedToRow } from "./narrowing.js";
-import { mayKnow, reactionsLeft, strongest, untoldComments, type NoticeContent } from "./notices.js";
-import { pageReader, pageRolesForReaders } from "./permissions.js";
+import { knownSince, reactionsLeft, strongest, untoldComments, type NoticeContent } from "./notices.js";
+import { pageReader, pageRolesForReaders, projectSharedWith } from "./permissions.js";
 import { listReminders } from "./reminders.js";
 import { viewFor } from "./view-watching.js";
 import { listNotifications } from "./routes/comments.js";
@@ -39,6 +43,8 @@ interface Line {
   source: Source;
   id: string;
   pageId: string;
+  /** When it was given; of a reminder, when it is due. */
+  came: number;
   /** When it came, or came back. */
   at: number;
   /** When what it tells of happened. */
@@ -54,13 +60,24 @@ const IS: Record<NoticeList, ReturnType<typeof sql>> = {
   done: sql`doneAt IS NOT NULL`,
 };
 const ORDER: Record<NoticeList, ReturnType<typeof sql>> = { open: sql`at DESC`, later: sql`laterUntil`, done: sql`doneAt DESC` };
-
-/** Reminders are unread until they are done or put off. */
-const isUnread = ({ source, readAt, laterUntil, doneAt }: Line, now: number) =>
-  doneAt === null && (source === "reminder" ? (laterUntil ?? 0) <= now : readAt === null || (laterUntil !== null && laterUntil <= now));
+/**
+ * What a device keeps. It works out by itself what is open and what waits for later, so the time of the question doesn't
+ * decide what it is sent. It has the reminders that aren't done already.
+ */
+const FOR_DEVICE: Record<"live" | "done", Selection> = {
+  live: { is: sql`doneAt IS NULL AND source <> 'reminder'`, order: sql`max(came, coalesce(laterUntil, 0)) DESC` },
+  done: { is: sql`doneAt IS NOT NULL`, order: sql`doneAt DESC`, notDue: true },
+};
+/** `notDue`: with the reminders whose time hasn't come. */
+type Selection = Record<"is" | "order", ReturnType<typeof sql>> & { notDue?: true };
 
 /** What a person has in one of the lists, without what it says, on the pages they can read now. */
 function linesIn(db: DbLike, userId: string, list: NoticeList, now: number, onlyUnread = false): Line[] {
+  const is = onlyUnread ? sql`${IS[list]} AND (readAt IS NULL OR laterUntil IS NOT NULL)` : IS[list];
+  return linesOf(db, userId, { is, order: ORDER[list] }, now);
+}
+
+function linesOf(db: DbLike, userId: string, { is, order, notDue }: Selection, now: number): Line[] {
   const portion = (from: number) =>
     db.all<Line>(sql`
     WITH every AS (
@@ -77,13 +94,13 @@ function linesIn(db: DbLike, userId: string, list: NoticeList, now: number, only
         WHERE m.user_id = ${userId}
       UNION ALL
       SELECT 'reminder', id, page_id, remind_at, remind_at, NULL, later_until, dismissed_at
-        FROM reminders WHERE user_id = ${userId} AND remind_at <= ${now}
+        FROM reminders WHERE user_id = ${userId} ${notDue ? sql`` : sql`AND remind_at <= ${now}`}
     ), timed AS (
-      SELECT source, id, pageId, since, readAt, laterUntil, doneAt, ${now} AS now, CASE WHEN laterUntil <= ${now} THEN max(laterUntil, came) ELSE came END AS at FROM every
+      SELECT source, id, pageId, came, since, readAt, laterUntil, doneAt, ${now} AS now, CASE WHEN laterUntil <= ${now} THEN max(laterUntil, came) ELSE came END AS at FROM every
     )
-    SELECT source, id, pageId, at, since, readAt, laterUntil, doneAt FROM timed
-    WHERE ${IS[list]} ${onlyUnread ? sql`AND (readAt IS NULL OR laterUntil IS NOT NULL)` : sql``}
-    ORDER BY ${ORDER[list]}, id LIMIT ${NOTICES_READ} OFFSET ${from}`);
+    SELECT source, id, pageId, came, at, since, readAt, laterUntil, doneAt FROM timed
+    WHERE ${is}
+    ORDER BY ${order}, id LIMIT ${NOTICES_READ} OFFSET ${from}`);
   const found: Line[] = [];
   // Those on pages that they can't read any more take nobody's place, up to a limit.
   for (let round = 0; round < 10 && found.length < NOTICES_READ; round++) {
@@ -124,6 +141,7 @@ function watchNotices(db: DbLike, userId: string) {
     return columnsOfAll(databaseId);
   };
   const byRow = new Map<string, Map<string, DatabaseProperty>>();
+  const since = new Map<string, number | null>();
   const views = new Map<string, NonNullable<Notice["views"]>>();
   /** Those of these views that they can open now, with their names. */
   const viewsNamed = (ids: string[]) =>
@@ -135,12 +153,14 @@ function watchNotices(db: DbLike, userId: string) {
       }
       return view;
     });
+  const people = new Map<string, string | undefined>();
   const names = (ids: string[]) => {
-    const found = commentNames(
-      db,
-      ids.filter((id) => !known || known.has(id)),
-    );
-    return ids.flatMap((id) => found.get(id)?.name ?? []);
+    const asked = ids.filter((id) => !people.has(id) && (!known || known.has(id)));
+    if (asked.length) {
+      const found = commentNames(db, asked);
+      for (const id of asked) people.set(id, found.get(id)?.name);
+    }
+    return ids.flatMap((id) => people.get(id) ?? []);
   };
 
   /** Whoever can read the page sees in a comment who wrote it and whom it names, and who gave it a sign. */
@@ -148,20 +168,22 @@ function watchNotices(db: DbLike, userId: string) {
 
   return (line: Line, stored: { content: NoticeContent; actorId: string | null }): (Partial<Notice> & Pick<Notice, "kind" | "actorName">) | null => {
     const { content, actorId } = stored;
-    if (!mayKnow(db, userId, line.pageId, line.since)) return null;
+    if (!since.has(line.pageId)) since.set(line.pageId, knownSince(db, userId, line.pageId));
+    const start = since.get(line.pageId)!;
+    if (start === null || line.since < start) return null;
     if (content.reactions) {
       const left = reactionsLeft(db, userId, line.pageId, content.reactions);
       if (!left) return null;
-      const people = commentNames(
+      const givers = commentNames(
         db,
         left.by.map(([id]) => id),
       );
       const last = left.by.at(-1)![0];
       return {
         kind: "reaction",
-        actorName: people.get(last)?.name ?? null,
+        actorName: givers.get(last)?.name ?? null,
         comment: { threadId: left.comment.threadId, excerpt: excerptOf(left.comment), count: 1 },
-        reactions: { people: people.size, signs: left.signs.map(({ sign, people: ids }) => ({ sign, names: ids.flatMap((id) => people.get(id)?.name ?? []) })) },
+        reactions: { people: givers.size, signs: left.signs.map(({ sign, people: ids }) => ({ sign, names: ids.flatMap((id) => givers.get(id)?.name ?? []) })) },
       };
     }
     if (content.comments) {
@@ -199,7 +221,7 @@ function watchNotices(db: DbLike, userId: string) {
       const found = columns.get(status!.column)?.config.options?.find((one) => one.id === id);
       return { name: found?.name ?? null, color: found?.color ?? "gray" };
     };
-    const people = (ids: string[]) => {
+    const named = (ids: string[]) => {
       const list = names(ids);
       return { names: list, others: ids.length - list.length };
     };
@@ -211,15 +233,17 @@ function watchNotices(db: DbLike, userId: string) {
       ...(entered.length ? { views: entered } : {}),
       ...(status ? { status: { before: option(status.before), after: option(status.after) } } : {}),
       ...(due ? { due: { before: due.before, after: due.after } } : {}),
-      ...(assignee ? { assignees: { added: people(assignee.added), removed: people(assignee.removed) } } : {}),
+      ...(assignee ? { assignees: { added: named(assignee.added), removed: named(assignee.removed) } } : {}),
     };
   };
 }
 
+type Said = Partial<Notice> & Pick<Notice, "kind" | "actorName">;
+
 /** What the lines say. Those that this person may know nothing of are absent. */
-function readLines(db: DbLike, userId: string, locale: Locale, lines: Line[], now: number): Map<string, Notice> {
+function sayLines(db: DbLike, userId: string, locale: Locale, lines: Line[], now: number): Map<string, Said> {
   const idsOf = (source: Source) => lines.flatMap((line) => (line.source === source ? [line.id] : []));
-  const said = new Map<string, Partial<Notice> & Pick<Notice, "kind" | "actorName">>();
+  const said = new Map<string, Said>();
   const [watch, comment, mention, reminder] = [idsOf("watch"), idsOf("comment"), idsOf("mention"), idsOf("reminder")];
   if (watch.length) {
     const read = watchNotices(db, userId);
@@ -245,13 +269,26 @@ function readLines(db: DbLike, userId: string, locale: Locale, lines: Line[], no
   if (reminder.length)
     for (const { id, text, date } of listReminders(db, userId, new Date(now), undefined, undefined, reminder))
       said.set(id, { kind: "reminder", actorName: null, excerpt: text, date });
+  return said;
+}
 
-  const time = (at: number | null) => (at === null ? null : new Date(at).toISOString());
+const time = (at: number) => new Date(at).toISOString();
+const timesOf = ({ came, readAt, laterUntil, doneAt }: Line) => ({
+  came: time(came),
+  read: readAt !== null,
+  laterUntil: laterUntil === null ? null : time(laterUntil),
+  doneAt: doneAt === null ? null : time(doneAt),
+});
+
+/** The same with what has become of them. */
+function readLines(db: DbLike, userId: string, locale: Locale, lines: Line[], now: number): Map<string, Notice> {
+  const said = sayLines(db, userId, locale, lines, now);
   return new Map(
     lines.flatMap((line): [string, Notice][] => {
       const notice = said.get(line.id);
       if (!notice) return [];
-      const { id, at, laterUntil, doneAt } = line;
+      const { id, laterUntil } = line;
+      const { list, unread, at } = noticeState(notice.kind, timesOf(line), now);
       return [
         [
           id,
@@ -259,10 +296,10 @@ function readLines(db: DbLike, userId: string, locale: Locale, lines: Line[], no
             automatic: false,
             ...notice,
             id,
-            at: time(at)!,
-            unread: isUnread(line, now),
+            at,
+            unread,
             laterUntil: laterUntil !== null && laterUntil > now ? time(laterUntil) : null,
-            done: doneAt !== null,
+            done: list === "done",
           },
         ],
       ];
@@ -311,9 +348,85 @@ export function readInbox(db: DbLike, userId: string, locale: Locale, { list, li
   });
 }
 
+/**
+ * These pages as a device is told of them, for somebody who can read them. By `source` it knows without asking whether it is
+ * still theirs to see: a device has no list of all rows.
+ */
+export function noticePages(db: DbLike, userId: string, pageIds: string[]): Map<string, DeviceNoticePage> {
+  const ids = [...new Set(pageIds)];
+  const found = db
+    .select({ id: pages.id, title: pages.title, icon: pages.icon, kind: pages.kind, parentId: pages.parentId })
+    .from(pages)
+    .where(inArray(pages.id, ids))
+    .all();
+  const opens = pageReader(
+    db,
+    userId,
+    found.flatMap(({ kind, parentId }) => (kind === "row" && parentId ? [parentId] : [])),
+  );
+  const marks = itemMarks(db, userId, ids);
+  return new Map(
+    found.map(({ id, title, icon, kind, parentId }) => {
+      const databaseId = kind === "row" ? parentId : null;
+      const source = databaseId && (opens(databaseId) ? databaseId : projectSharedWith(db, userId, id));
+      return [id, { title, icon, kind: kind === "row" || kind === "database" ? kind : "page", key: marks[id]?.key ?? null, databaseId, source }];
+    }),
+  );
+}
+
+/** What a device keeps of the reminders that aren't done, beside what it has long been sent. */
+export function deviceReminders(db: DbLike, userId: string): Map<string, { laterUntil?: string; databaseId?: string; source?: string }> {
+  const waiting = db
+    .select({ id: reminders.id, pageId: reminders.pageId, laterUntil: reminders.laterUntil })
+    .from(reminders)
+    .where(and(eq(reminders.userId, userId), isNull(reminders.dismissedAt)))
+    .all();
+  const about = noticePages(
+    db,
+    userId,
+    waiting.map(({ pageId }) => pageId),
+  );
+  return new Map(
+    waiting.map(({ id, pageId, laterUntil }) => {
+      const { databaseId, source } = about.get(pageId) ?? {};
+      return [id, { ...(laterUntil && { laterUntil: laterUntil.toISOString() }), ...(databaseId && { databaseId }), ...(source && { source }) }];
+    }),
+  );
+}
+
+/** What a device keeps of somebody's notices. `limited`: there are more that aren't done. */
+export function deviceNotices(db: DbLike, userId: string, locale: Locale, now = Date.now()) {
+  return withoutTokenScope(() => {
+    let limited = false;
+    const told = (["live", "done"] as const).flatMap((list) => {
+      const waiting = linesOf(db, userId, FOR_DEVICE[list], now);
+      const limit = DEVICE_NOTICES[list];
+      const taken: { line: Line; said: Said }[] = [];
+      // Those that say nothing take nobody's place.
+      while (waiting.length && taken.length < limit) {
+        const portion = waiting.splice(0, limit - taken.length);
+        const said = sayLines(db, userId, locale, portion, now);
+        for (const line of portion) if (said.has(line.id)) taken.push({ line, said: said.get(line.id)! });
+      }
+      if (list === "live") limited = waiting.length > 0;
+      return taken;
+    });
+    const about = noticePages(
+      db,
+      userId,
+      told.map(({ line }) => line.pageId),
+    );
+    const notices = told.flatMap(({ line, said }): { pageId: string; value: DeviceNotice }[] => {
+      const page = about.get(line.pageId);
+      return page ? [{ pageId: line.pageId, value: { automatic: false, ...said, id: line.id, ...timesOf(line), page } }] : [];
+    });
+    return { notices, limited };
+  });
+}
+
 /** Notices of watching as their person may read them at this moment, one in each group. Without those that are done or not given yet. */
 export function readGiven(db: DbLike, userId: string, locale: Locale, ids: string[], now = Date.now()): NoticeGroup[] {
-  const time = (at: Date | null) => at?.getTime() ?? null;
+  const ms = (at: Date | null) => at?.getTime() ?? null;
   const lines = db
     .select()
     .from(notifications)
@@ -324,8 +437,8 @@ export function readGiven(db: DbLike, userId: string, locale: Locale, ids: strin
       row.pageId,
       [
         {
-          ...{ source: "watch", id: row.id, pageId: row.pageId, at: row.deliveredAt!.getTime(), since: row.createdAt.getTime() },
-          ...{ readAt: time(row.readAt), laterUntil: time(row.laterUntil), doneAt: null },
+          ...{ source: "watch", id: row.id, pageId: row.pageId, came: row.deliveredAt!.getTime(), at: row.deliveredAt!.getTime(), since: row.createdAt.getTime() },
+          ...{ readAt: ms(row.readAt), laterUntil: ms(row.laterUntil), doneAt: null },
         },
       ],
     ]);

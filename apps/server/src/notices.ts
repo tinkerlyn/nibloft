@@ -475,10 +475,13 @@ export const noticeHandler: EventHandler<Decision> = {
 
 /** Whether this person may know now of what happened to the page then. */
 export function mayKnow(db: DbLike, userId: string, pageId: string, at: number): boolean {
-  if (!atLeast(getPageRole(db, userId, pageId), "viewer")) return false;
-  const start = historyStart(db, userId, pageId);
+  const start = knownSince(db, userId, pageId);
   return start !== null && at >= start;
 }
+
+/** From when on this person may know now of what happened to the page. Null: of nothing. */
+export const knownSince = (db: DbLike, userId: string, pageId: string) =>
+  atLeast(getPageRole(db, userId, pageId), "viewer") ? historyStart(db, userId, pageId) : null;
 
 /** Of these comments, those that are still there and that this person has no mention or reply for: that notice says it already. */
 export function untoldComments(db: DbLike, userId: string, pageId: string, commentIds: string[]) {

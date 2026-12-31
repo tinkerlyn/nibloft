@@ -166,7 +166,7 @@ it("does not resolve an inaccessible mention using invented directory data", asy
   expect(view.comments.map(({ target: _revision, ...comment }) => comment)).toEqual(web.comments.map(deviceComment));
   const names = new Map(view.comments.map(({ authorId, authorName }) => [authorId, authorName]));
   expect(commentParts(view.comments[1].body, names)).toContainEqual({ text: "@?", mention: true });
-  expect(await d.engine.personal.readFrames("notification")).toEqual(expect.not.arrayContaining([expect.objectContaining({ id: outsiderId })]));
+  expect(await d.engine.personal.readFrames("notice")).toEqual(expect.not.arrayContaining([expect.objectContaining({ id: outsiderId })]));
 }, 120_000);
 
 it("reconciles all pages of a large discussion with 300 threads and a 300-reply thread", async () => {

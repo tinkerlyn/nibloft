@@ -200,7 +200,7 @@ export function connectionTransport(connection: ConnectionClient, identity: Acco
       () => {
         const personal = operations()?.personal;
         return {
-          stream: !!(personal?.comments || personal?.tasks || personal?.reminders || personal?.notifications || personal?.timerSync || personal?.savedSearches),
+          stream: !!(personal?.comments || personal?.tasks || personal?.reminders || personal?.notifications || personal?.timerSync || personal?.savedSearches || personal?.notices),
           pages: !!personal?.commentPages,
           comments: !!personal?.comments,
           commentWrites: personal?.commentWrites === true && personal.comments === true && personal.commentPages === true,
@@ -209,6 +209,7 @@ export function connectionTransport(connection: ConnectionClient, identity: Acco
           taskSetAssignees: personal?.tasks === true && personal.taskSetAssignees === true && personal.taskAssigneeDirectory === true,
           taskAssigneeDirectory: personal?.taskAssigneeDirectory === true,
           savedSearches: personal?.savedSearches,
+          notices: personal?.notices === true,
           reminders: personal?.reminders,
           notifications: personal?.notifications,
           timer: personal && (personal.timer === true || personal.timerSync === true),

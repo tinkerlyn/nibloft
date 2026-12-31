@@ -211,7 +211,8 @@ vi.mock("../../src/tasks/TasksView", () => ({
     return null;
   },
 }));
-vi.mock("../../src/reminders/ReminderInbox", () => ({}));
+vi.mock("../../src/notices/Inbox", () => ({}));
+vi.mock("../../src/notices/watching/WatchBell", () => ({}));
 vi.mock("../../src/database/DatabasePage", () => ({ DatabasePage: () => null }));
 vi.mock("../../src/database/DatabaseRowPage", () => ({
   DatabaseRowPage: (props: { rowId: string; place?: Place }) => {

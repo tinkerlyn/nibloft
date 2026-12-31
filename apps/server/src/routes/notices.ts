@@ -11,14 +11,13 @@ import {
   type Locale,
 } from "@nibloft/shared";
 import type { FastifyPluginAsync } from "fastify";
-import type { DbLike } from "../db/index.js";
 import { needsPageError } from "../databases.js";
 import { HttpError, notFound, parseBody, requireUser } from "../http.js";
 import { countUnread, markDone, markRead, putOff, readInbox } from "../inbox.js";
+import { contentBudget } from "../mobile/parity/content-admin/requests.js";
 import { noteAdded } from "../notices.js";
-import { requirePageRole } from "../permissions.js";
 import { setWatchingView, viewFor, watchedViews } from "../view-watching.js";
-import { addableWatchers, addWatcher, setWatching, setWatchPrefs, watchInfo, watchPrefs } from "../watching.js";
+import { addableWatchers, addWatcher, requireWatchable, setWatching, setWatchPrefs, watchInfo, watchPrefs } from "../watching.js";
 
 /** The inbox, and who watches a page. Like the older notifications, none of it is open to API tokens (api-tokens.ts). */
 export const noticeRoutes: FastifyPluginAsync = async (app) => {
@@ -61,8 +60,10 @@ export const noticeRoutes: FastifyPluginAsync = async (app) => {
     return { prefs: watchPrefs(db, user.id) };
   });
 
-  app.get<{ Params: { id: string } }>("/pages/:id/watch", async (req) => {
+  // Devices ask here too. They watch and stop with a command (`page.watch`).
+  app.get<{ Params: { id: string } }>("/pages/:id/watch", async (req, reply) => {
     const user = requireUser(req);
+    contentBudget(req, reply);
     requireWatchable(db, user.id, req.params.id);
     return watchInfo(db, user.id, req.params.id);
   });
@@ -123,9 +124,3 @@ export const noticeRoutes: FastifyPluginAsync = async (app) => {
     return { views: watchedViews(db, user.id) };
   });
 };
-
-/** Whoever can read a page or a row can watch it. Of a database, its views are watched. */
-function requireWatchable(db: DbLike, userId: string, pageId: string, role: "viewer" | "commenter" = "viewer") {
-  const { page } = requirePageRole(db, userId, pageId, role);
-  if (page.kind !== "page" && page.kind !== "row") throw new HttpError(400, "not_a_page", t("error.notAPage"));
-}

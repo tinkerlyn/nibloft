@@ -22,6 +22,8 @@ import { hasCommentHead, readCommentHead } from "./personal/store";
 import { differentTaskOccurrence, isTaskCommand, isTaskEdit } from "../tasks/model";
 import { hasDocumentBody } from "../reuse/sidebar";
 import { isInboxCommand } from "../reminders/model";
+import { isNoticeCommand } from "../notices/commands";
+import { forgetWatching, receiveWatching } from "../notices/watching/store";
 import type { PersonalTransport } from "./personal/wire";
 import {
   MOBILE_COMMAND_BATCH_MAX,
@@ -336,6 +338,7 @@ export function* enqueueIn(
   if (
     isPersonalCommand(command) &&
     !isSavedSearchCommand(command) &&
+    !isNoticeCommand(command) &&
     (!(isDiscussionCommand(command) || isInboxCommand(command) || isTaskCommand(command)) || !effect.personal?.pageId)
   ) {
     throw new Error("The personal command needs a supported local scope.");
@@ -610,8 +613,8 @@ async function canReplay(
     }
     case "reminder.dismiss":
     case "notification.read": {
-      const id = entry.effect.personal?.pageId;
-      return !!id && !!page(id);
+      const { pageId, source } = entry.effect.personal ?? {};
+      return (!!pageId && !!page(pageId)) || (!!source && !!page(source));
     }
     case "timer.start":
     case "timer.stop":
@@ -1076,7 +1079,8 @@ export async function planBatch(
       }
     }
     const { command, id } = entry;
-    const inbox = isInboxCommand(command);
+    const notice = isNoticeCommand(command);
+    const inbox = isInboxCommand(command) || notice;
     const savedSearch = isSavedSearchCommand(command);
     const supported =
       command.type === "task.check"
@@ -1087,9 +1091,11 @@ export async function planBatch(
           ? personalSupport?.reminders
           : command.type === "notification.read"
             ? personalSupport?.notifications
-            : savedSearch
-              ? personalSupport?.savedSearches
-              : personalSupport?.comments;
+            : notice
+              ? personalSupport?.notices
+              : savedSearch
+                ? personalSupport?.savedSearches
+                : personalSupport?.comments;
     const retryUnavailable = inbox && supported && entry.state === "not_sent" && entry.reason === "inbox_unavailable";
     const timerLog = command.type === "timer.log";
     if (timerLog && (
@@ -1155,6 +1161,22 @@ export async function planBatch(
         if (batch.length) break;
         batch.push({ entry, command: wire });
         break;
+      }
+      continue;
+    }
+    if (notice) {
+      if (batch.length && !isPersonalCommand(batch[0]!.command)) break;
+      if (!supported) rejected.set(id, "inbox_unavailable");
+      else if (expired) rejected.set(id, "expired");
+      else {
+        // Without a base, and the same again changes nothing: it goes as it was made, whatever sign-in that was under. Its id
+        // tells the server when the person did it.
+        const wire = entry.wire_command ?? command;
+        if (batchBytes(context.generation, [...batch.map((next) => next.command), wire]) > maxPayload) break;
+        const dispatch = { entry, command: wire };
+        batch.push(dispatch);
+        selected.set(id, dispatch);
+        if (batch.length === limit) break;
       }
       continue;
     }
@@ -2052,6 +2074,20 @@ export async function acknowledge(
           );
           continue;
         }
+      }
+      if (dispatch.command.type === "page.watch") {
+        // Whether somebody watches comes with no list. What was kept of it here changes with the answer.
+        const { id: pageId, watching } = dispatch.command.payload;
+        if (outcome.outcome === "applied") {
+          const now = outcome.target.fields.watching?.value;
+          yield* receiveWatching(tx, pageId, typeof now === "boolean" ? now : watching);
+          yield* tx.run(change, "DELETE FROM sync_outbox WHERE id = ?", [id]);
+        } else {
+          const refusal = "reason" in outcome ? outcome.reason : "conflicted";
+          if (refusal === "no_permission") yield* forgetWatching(tx, pageId);
+          yield* report(tx, id, refusal, dispatch.command);
+        }
+        continue;
       }
       const alreadyDeleted = dispatch.command.type === "page.deletePermanently" && outcome.outcome === "refused" && outcome.reason === "target_deleted";
       const applied = outcome.outcome === "applied" || Boolean(adopted) || alreadyDeleted;

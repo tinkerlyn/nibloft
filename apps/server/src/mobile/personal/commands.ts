@@ -10,6 +10,8 @@ import { enqueueEffect } from "../commands/effects.js";
 import type { CommandContext } from "../commands/handlers.js";
 import { commandTime, createRevisions, invalidCommand, type Actor } from "../commands/revisions.js";
 import type { CheckedCommandOutcome } from "../commands/store.js";
+import { markDone, markRead, putOff } from "../../inbox.js";
+import { requireWatchable, setWatchingFrom } from "../../watching.js";
 import { applySavedSearch } from "../library/saved-searches.js";
 import { applyCommentWrite, recheckCommentWrite } from "./comment-commands.js";
 import { comparePersonal } from "./revisions.js";
@@ -91,6 +93,27 @@ export function personalHandlers(app: FastifyInstance, liveUpdates: LiveTaskUpda
         stamp(row.pageId, notificationState(tx, revisions, userId, id, current));
         return { target: notificationState(tx, revisions, userId, id, current).snapshot() };
       }
+      case "notices.read":
+      case "notices.done":
+      case "notices.later":
+      case "page.watch": {
+        if (Object.keys(command.base).length) throw invalidCommand();
+        // What came, came back or was decided after the person did this isn't meant.
+        const then = new Date(Math.min(now, commandTime(command.id)));
+        const fields = new Map<string, { value: boolean; clock: number; hash: string }>();
+        // As in the browser, only their own notices: an id of anybody else's, or of none, changes nothing.
+        if (command.type === "notices.read") markRead(tx, userId, command.payload.ids, then);
+        else if (command.type === "notices.done") markDone(tx, userId, command.payload.ids, then);
+        else if (command.type === "notices.later") putOff(tx, userId, command.payload.ids, command.payload.until === null ? null : new Date(command.payload.until), then);
+        else {
+          requireWatchable(tx, userId, id);
+          const watching = setWatchingFrom(tx, userId, id, command.payload.watching, then);
+          fields.set("watching", { value: watching, clock: 0, hash: canonicalPayloadHash(watching) });
+          // No frame says who watches, but a restored backup has to be noticed.
+          tx.run(sql`UPDATE mobile_personal_clock SET seq = seq + 1 WHERE id = 1`);
+        }
+        return { target: revisions.project(id, 0, 0, fields).snapshot() };
+      }
       case "timer.start":
       case "timer.stop":
       case "timer.pause":
@@ -129,6 +152,13 @@ export function personalReplay(app: FastifyInstance) {
       case "notification.read":
       case "notification.dismiss":
         notificationAccess(tx, actor.userId, id);
+        return;
+      case "notices.read":
+      case "notices.done":
+      case "notices.later":
+        return;
+      case "page.watch":
+        requireWatchable(tx, actor.userId, id);
         return;
       case "timer.start":
       case "timer.stop":

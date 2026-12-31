@@ -83,7 +83,7 @@ export function PageMenu({ scheme, label, title, symbol, menu, onPick }: Menu) {
   // even on the first frame, without a second spoken label or a native size-event dependency.
   return (
     <View style={[styles.target, styles.titled]}>
-      <View style={styles.nativeGlyph} />
+      <View style={symbol === "chevron.down" ? styles.nativeGlyph : styles.nativeWideGlyph} />
       <Text
         accessible={false}
         accessibilityElementsHidden
@@ -106,5 +106,7 @@ const styles = StyleSheet.create({
   // UIKit's own button takes up to 3 points more than its title, symbol and insets add up to, at every text size: without
   // them it cuts the title.
   nativeGlyph: { width: 22, height: 18 },
+  /** A clock is wider than a chevron or a plus. */
+  nativeWideGlyph: { width: 25, height: 18 },
   text: { fontSize: typography.treeTitle.size, flexShrink: 1 },
 });

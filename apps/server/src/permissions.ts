@@ -546,6 +546,13 @@ const historyQuery = `
 export const accessColumnOf = (db: DbLike, databaseId: string) =>
   kept<[string], string>(db, "SELECT property_id FROM access_columns WHERE database_id = ?").pluck().get(databaseId) ?? null;
 
+const projectSharedQuery = `
+  SELECT s.scope_row_id FROM row_scopes s WHERE s.row_id = @row AND s.scope_row_id IN (SELECT page_id FROM effective_page_permissions WHERE user_id = @user)
+    AND NOT EXISTS (SELECT 1 FROM effective_page_permissions WHERE user_id = @user AND page_id = @row) ORDER BY 1 LIMIT 1`;
+/** Of a row that somebody reads without its database: the project shared with them that it belongs to, or null if it is shared by itself. */
+export const projectSharedWith = (db: DbLike, userId: string, rowId: string) =>
+  (kept<{ row: string; user: string }[], string>(db, projectSharedQuery).pluck().get({ row: rowId, user: userId }) as string | undefined) ?? null;
+
 /**
  * The line of the change record with which a row came to somebody whose past of it begins later (`historyStart` above 0): the
  * first since then that has the column which gives access. What else it changed says what the row was before, which isn't

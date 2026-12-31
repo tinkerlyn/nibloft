@@ -4,12 +4,15 @@ import { fileURLToPath } from "node:url";
 
 const mobile = fileURLToPath(new URL("../migrations/mobile", import.meta.url));
 
-/** Device migrations with triggers on a table that a later main migration makes: the end of that migration's tag. */
-const NEEDS: Record<string, string> = { "0037_s21_presentation_document": "_database_presentations" };
+/** Device migrations with triggers on what a later main migration makes: the end of that migration's tag. */
+const NEEDS: Record<string, string> = {
+  "0037_s21_presentation_document": "_database_presentations",
+  "0039_s23_notices": "_comment_reactions",
+};
 
 /**
  * Adds the device migrations to the migration folder of an older server, for tests that upgrade from one: all but those
- * that need a table which that server doesn't have yet. `entries`: its main migrations.
+ * that need what that server doesn't have yet. `entries`: its main migrations.
  */
 export function addMobileMigrations(folder: string, entries: { tag: string }[]) {
   const target = path.join(folder, "mobile");

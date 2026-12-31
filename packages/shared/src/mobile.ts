@@ -53,6 +53,8 @@ export const mobileOperationsSchema = z.object({
       commentPages: flag,
       commentWrites: flag,
       notifications: flag,
+      /** Every kind of notice with `includeNotices`, the commands `notices.*` and `page.watch`, and who watches a page. */
+      notices: flag,
       timer: flag,
       timerSync: flag,
       timerLogDestination: flag,

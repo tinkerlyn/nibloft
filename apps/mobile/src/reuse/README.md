@@ -11,6 +11,7 @@ Import workspace APIs through these entry points. Add a named export when a new 
 | `content` | `@nibloft/shared` annotation input and File quotes, the reader's text anchors (`textAnchorFromSelection`, shared with the browser's `readSelection`), legacy drawing sanitization/geometry, link target rules and video source mapping | Document renderer, File reader and PencilKit conversion (C05) |
 | `i18n` | `@nibloft/shared` locale resolver, translation functions and Intl formatters. Loading the shared barrel also installs its localized Zod error map. | App shell, validation and account preferences |
 | `personal` | `@nibloft/shared` personal replica and command schemas, comment types and mention text, and the text of a formatted comment (`@nibloft/shared/comment-format`) | Personal replica and page discussion |
+| `notices` | `@nibloft/shared` kinds, lists, sentences and state of a notice, the choices of "Remind me later", the notice commands, and who watches a page | The inbox and the bell |
 | `sharing` | `@nibloft/shared` page roles, page and group grant contracts, guest invitation validation | Private page sharing (A05a) |
 | `sidebar` | `@nibloft/shared` sidebar keys, space permissions and page-type rules shared with the web | Sidebar layout and row menus (R03), the Document editor's "@" list |
 | `fileImport` | `@nibloft/shared` supported document extensions and file-job types | File import (A06a) |

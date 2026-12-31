@@ -1,12 +1,13 @@
-import { AUTOMATIC_WATCHING, type AddableWatcher, type WatchInfo, type WatchPrefs } from "@nibloft/shared";
+import { AUTOMATIC_WATCHING, t, type AddableWatcher, type WatchInfo, type WatchPrefs } from "@nibloft/shared";
 import { taskColumns } from "@nibloft/shared/task-columns";
 import { and, asc, eq } from "drizzle-orm";
 import { withoutTokenScope } from "./api-tokens.js";
 import { listProperties } from "./databases.js";
 import type { DbLike } from "./db/index.js";
 import { pages, pageWatches, users } from "./db/schema.js";
+import { HttpError } from "./http.js";
 import { knownTo } from "./narrowing.js";
-import { kept, pageRolesForReaders } from "./permissions.js";
+import { kept, pageRolesForReaders, requirePageRole } from "./permissions.js";
 import { avatarUrl, pickablePeople } from "./users.js";
 
 /**
@@ -51,12 +52,33 @@ export const watcherIds = (db: DbLike, pageId: string) => kept<[string], string>
 const watchesQuery = "SELECT 1 FROM page_watches WHERE page_id = ? AND user_id = ? AND watching = 1";
 export const isWatching = (db: DbLike, userId: string, pageId: string) => !!kept<[string, string], unknown>(db, watchesQuery).get(pageId, userId);
 
+/** Whoever can read a page or a row can watch it. Of a database, its views are watched. */
+export function requireWatchable(db: DbLike, userId: string, pageId: string, role: "viewer" | "commenter" = "viewer") {
+  const { page } = requirePageRole(db, userId, pageId, role);
+  if (page.kind !== "page" && page.kind !== "row") throw new HttpError(400, "not_a_page", t("error.notAPage"));
+}
+
 export function setWatching(db: DbLike, userId: string, pageId: string, watching: boolean, at = new Date()) {
   const values = { watching, reason: "manual" as const, at };
   db.insert(pageWatches)
     .values({ pageId, userId, ...values })
     .onConflictDoUpdate({ target: [pageWatches.pageId, pageWatches.userId], set: values })
     .run();
+}
+
+/**
+ * What somebody chose on a device at that time, which arrives now. What they chose later, or somebody who added them
+ * after that, stays. Watching that began by itself meanwhile gives way: they had decided. Returns what counts now.
+ */
+export function setWatchingFrom(db: DbLike, userId: string, pageId: string, watching: boolean, at: Date): boolean {
+  const own = db
+    .select()
+    .from(pageWatches)
+    .where(and(eq(pageWatches.pageId, pageId), eq(pageWatches.userId, userId)))
+    .get();
+  if (own && (own.reason === "manual" || own.reason === "added") && own.at > at) return own.watching;
+  setWatching(db, userId, pageId, watching, at);
+  return watching;
 }
 
 /**

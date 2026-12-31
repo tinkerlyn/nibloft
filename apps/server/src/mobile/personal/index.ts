@@ -82,6 +82,7 @@ export const mobileArea: MobileArea = {
           commentPages: true,
           commentWrites: true,
           notifications: true,
+          notices: true,
           timer,
           timerSync: timer,
           timerTracking: timer,
@@ -123,7 +124,7 @@ export const mobileArea: MobileArea = {
     app.post(
       prefix + "/changes",
       {
-        bodyLimit: 684 * 1024,
+        bodyLimit: 700 * 1024,
         config: accountScope("POST", "/api/comments/notifications/read"),
       },
       async (req, reply) => {

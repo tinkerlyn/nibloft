@@ -1219,8 +1219,8 @@ what `taskColumns` says (above): another column of people tells nobody.
 **Tables.** `view_watches` has a line for each person who watches a saved view; stopping deletes it, as nobody watches one by
 itself. `page_watches` has a line for each person and page: watching or not, why, since when. Off is a line, too: whoever
 stopped doesn't start again by itself. A line says nothing of access. `notifications` has the notices of assignments and of
-watching. Mentions, replies and reminders stay in `comment_notifications`, `page_mentions` and `reminders`, which the iPad and
-its pushes read.
+watching. Mentions, replies and reminders stay in `comment_notifications`, `page_mentions` and `reminders`, which the pushes of the
+iPad read.
 
 **Watching begins by itself** (`watchByItself`, rows only) for whoever makes a row, comments on it, is assigned to it or is
 mentioned by name (not with a group). `users.watch_prefs` turns a reason off (`{ "assigned": false }`; missing is on), set
@@ -1306,14 +1306,22 @@ one announces them together: one e-mail.
 **Live.** `{ type: "notices" }` to the person whose inbox changed, `{ type: "watching", pageId }` to those who can read a page whose
 watchers changed.
 
-**iPad.** Knows mentions, replies and reminders as before, and none of the new kinds: `MobilePersonalItem` has a fixed list of them. Done
-and read are the same on both, "later" isn't known there: it still shows what was put off. To bring the new kinds (C10.4): a kind of
-its own in the replica, projected from delivered lines of `notifications` through `readInbox`'s rules, triggers on that table for
-the clock (`mobile_personal_clock_*`), and the badge query in `mobile/personal/sidebar.ts`.
+**iPad** (C10.4). The personal stream has every kind of notice as frame `notice` when the app asks for it (`includeNotices`,
+[`mobile/personal/README.md`](../apps/server/src/mobile/personal/README.md)); without that it sends the old three as before. `deviceNotices` reads them
+with the inbox's own rules, so a device is never sent more than the browser shows. A frame has times instead of a list: both the
+server's inbox and the app get the list from `noticeState`. A notice also says by what its reader reaches the item (`source`), because
+the app has no list of all rows: it hides a notice once neither the page nor its `source` is in its catalog, before the server has
+taken it away. What is done with notices, and watching a page, are commands without a base (`notices.read`, `notices.done`,
+`notices.later`, `page.watch`). They count from the time they were made, which is in their id. Who watches a page comes from the
+browser's route when the page is open, and the last answer is kept (`page_watching`) until the page goes. What a notice says can
+change without a write to it, as when a reaction is taken back: `0039_s23_notices` moves the stream's clock then. A new kind of notice
+needs its words in `noticeSentence` and a symbol in `NoticeLine.tsx` of the app; the frames carry any kind of `NOTICE_KINDS`. The
+schema of an app from before refuses a kind it doesn't know, so that raises the contract version.
 
 **Later packages.** *Push (C10.3):* a second handler for `notice.given`, with `readGiven` when it sends. *Automations (C16.1)* get the same events, `comment.created` too.
 
-**In use** since C10.1, e-mail and settings since C10.2, views and adding others since C10.5, on the server and on the web.
+**In use** since C10.1, e-mail and settings since C10.2, views and adding others since C10.5, on the server and on the web; the
+inbox and watching pages on the iPad since C10.4.
 
 ## The filter tree
 

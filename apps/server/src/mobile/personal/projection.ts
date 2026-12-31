@@ -7,6 +7,7 @@ import {
   MOBILE_PERSONAL_CATEGORIES,
   TASKS_DONE_DAYS,
   type Locale,
+  type DeviceNotice,
   type MobileSavedSearch,
   type MobilePersonalCategory,
   type MobilePersonalFrame,
@@ -147,6 +148,13 @@ function activity(db: Db, principal: MobilePrincipal, revisions: ReturnType<type
   return { frames, limited };
 }
 
+/** With `includeNotices`: every kind of notice, and what a device needs to know of the reminders beside their frames. */
+export interface PersonalNotices {
+  notices: { pageId: string; value: DeviceNotice }[];
+  limited: boolean;
+  reminders: ReadonlyMap<string, { laterUntil?: string; databaseId?: string; source?: string }>;
+}
+
 export function projectPersonal(
   db: Db,
   principal: MobilePrincipal,
@@ -156,6 +164,7 @@ export function projectPersonal(
   directory: TaskMentionDirectory,
   timer?: { handlers: MobileTimerHandlers; prefsRev: number },
   searches?: MobileSavedSearch[],
+  notices?: PersonalNotices,
 ) {
   const { user, sessionId } = principal;
   const revisions = createRevisions({ userId: user.id, sessionId, incarnation }, secret);
@@ -197,11 +206,15 @@ export function projectPersonal(
       const target = reminderState(db, revisions, reminderAccess(db, user.id, reminder.id)).snapshot();
       tieOrder = reminder.remindAt === time ? tieOrder + 1 : 0;
       time = reminder.remindAt;
-      yield { kind: "reminder", id: reminder.id, pageId: reminder.pageId, value: reminder, target, tieOrder };
+      yield { kind: "reminder", id: reminder.id, pageId: reminder.pageId, value: reminder, target, tieOrder, ...notices?.reminders.get(reminder.id) };
     }
   }
 
   function* notifications(): Generator<MobilePersonalItem> {
+    if (notices) {
+      for (const { pageId, value } of notices.notices) yield { kind: "notice", id: value.id, pageId, value };
+      return;
+    }
     for (const notification of listPersonalNotifications(db, user.id, user.locale as Locale, references)) {
       const row = notificationAccess(db, user.id, notification.id);
       const state = notificationState(db, revisions, user.id, notification.id, row);
@@ -237,6 +250,7 @@ export function projectPersonal(
       if (category === "tasks") transition(now + 60_000);
     }
   }
+  if (notices?.limited && !limited.includes("notifications")) limited.push("notifications");
   if (timer) frames.push(frame(projectTimer(revisions, timer.handlers, user, timer.prefsRev)).value);
   for (const search of searches ?? []) frames.push(frame({ kind: "savedSearch", id: search.id, pageId: null, value: search }).value);
   return { frames, limited, next, references, tasksTruncated };

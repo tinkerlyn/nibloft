@@ -21,6 +21,7 @@ const browserAdmission = [
   ["GET", "/api/pages/:id/attachments"],
   ["PATCH", "/api/pages/:id/attachments/:fileId"],
   ["DELETE", "/api/pages/:id/attachments/:fileId"],
+  ["GET", "/api/pages/:id/watch"],
   ["POST", "/api/file-pages"],
   ["GET", "/api/import/files"],
   ["POST", "/api/import/files"],

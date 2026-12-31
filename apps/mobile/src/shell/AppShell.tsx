@@ -102,7 +102,10 @@ import { TasksView } from "../tasks/TasksView";
 import { HomeView } from "../home/HomeView";
 import { reminderAccountAvailable } from "../notifications/reminder-source";
 import { useReminderCount } from "../sidebar/useReminderCount";
-import { ReminderInbox } from "../reminders/ReminderInbox";
+import { askForThread } from "../discussion/asked";
+import { Inbox } from "../notices/Inbox";
+import type { NoticeTarget } from "../notices/model";
+import { WatchBell } from "../notices/watching/WatchBell";
 import { connection, partitionId } from "../connection/runtime";
 import { accountKey, type AccountConnection, type ServerProfile } from "../connection/types";
 import {
@@ -403,6 +406,9 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
   // An item that the catalog doesn't list, but its database: it has comments and backlinks as any page.
   const item = selected.type === "page" && !page ? databaseRowParent(selected, undefined) && selected.id : undefined;
   const inspectedPage = page ? (canShowBacklinks(page) ? page.id : undefined) : item;
+  // A page or an item, as on the web: no database, nor the home page, nor what the server hasn't got yet.
+  const watchable = inspectedPage && page?.kind !== "database" &&
+    !replica.pending.some(({ target, type }) => target === inspectedPage && (type === "page.create" || type === "row.create")) ? inspectedPage : undefined;
   const inspectorType = page ? (page.kind === "database" ? "database" : (page.pageType ?? "document")) : item ? "document" : "destination";
   const registeredTabs = registeredInspectors.get(inspectorType);
   const discussionTab = useDiscussionInspector(
@@ -741,6 +747,19 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
     setOverlay(false);
   }
 
+  // A notice about a comment opens the comments beside its page, once the page is the one in use.
+  const [noticeThread, setNoticeThread] = useState<string>();
+  function openNotice({ pageId, databaseId, threadId }: NoticeTarget, wanted = focusedPane) {
+    if (threadId) askForThread(pageId, threadId);
+    go({ type: "page", id: pageId, databaseId }, false, wanted);
+    setNoticeThread(threadId && pageId);
+  }
+  useEffect(() => {
+    if (!noticeThread) return;
+    setNoticeThread(undefined);
+    if (selected.type === "page" && selected.id === noticeThread && discussionTab) handlers.current.showInspector("comments");
+  }, [noticeThread, selected, discussionTab]);
+
   const { openItem, sheet: itemChoice } = useItemLinks({
     identity: account.identity,
     engine: replica.engine,
@@ -751,7 +770,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
     place: JSON.stringify([isFocused, compact.page, focusedPane, history.id, selected.type, selected.id]),
     open: ({ id, databaseId }) => go({ type: "page", id, databaseId }),
   });
-  const handlers = useRef({ go, openBeside, back, setSidebar, showInspector, swap, focusOther, pin });
+  const handlers = useRef({ go, openNotice, openBeside, back, setSidebar, showInspector, swap, focusOther, pin });
   const notificationTarget = useNotificationTarget();
   const mainStatus = usePaneStatus(visiblePanes.includes("main") ? main : undefined);
   const sideStatus = usePaneStatus(visiblePanes.includes("side") ? side : undefined);
@@ -780,6 +799,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
       (id) => handlers.current.go({ type: "page", id }),
       spaceTransition.current ?? undefined,
       openItem,
+      (target) => handlers.current.openNotice(target),
     );
   }, [account, catalogReady, isFocused, notificationTarget, openItem, restored, spaceTransition]);
   useEffect(() => {
@@ -815,7 +835,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
     setPendingPage(undefined);
   }, [catalog, pendingPage]);
   useLayoutEffect(() => {
-    handlers.current = { go, openBeside, back, setSidebar, showInspector, swap, focusOther, pin };
+    handlers.current = { go, openNotice, openBeside, back, setSidebar, showInspector, swap, focusOther, pin };
   });
   const registerInspector = useCallback((type: string, tabs: readonly InspectorTab[]) => {
     setRegisteredInspectors((previous) => new Map(previous).set(type, tabs));
@@ -2199,10 +2219,10 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
     }
     if (target.type === "destination" && target.id === "reminders") {
       return (
-        <ReminderInbox
+        <Inbox
           key={key}
           account={account.identity}
-          open={(id) => go({ type: "page", id }, false, paneId)}
+          open={(target) => openNotice(target, paneId)}
           contentStyle={paneContentStyle}
           accessibilityLabel={label}
           initialOffset={offset}
@@ -2354,6 +2374,16 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
         </InspectorPane>
       </NativeShell>
       <SidebarTimer shell={nativeShell} />
+      {watchable && replica.engine && operations?.personal?.notices === true && (
+        <WatchBell
+          key={watchable}
+          identity={account.identity}
+          name={replica.profile?.name ?? account.displayName}
+          engine={replica.engine}
+          pageId={watchable}
+          online={replica.canPrefetch}
+        />
+      )}
       {spaceSettings && (
         <SpaceSettingsSheet
           account={account}
