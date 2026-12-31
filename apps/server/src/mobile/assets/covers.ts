@@ -210,6 +210,17 @@ async function runCoverExpiry(app: FastifyInstance, now: number) {
             if (!draft) continue;
             if (discardCoverAttachment(tx, pageId, id, referenced.has(id) || changed.has(id))) deleted.push(id);
             tx.run(sql`DELETE FROM mobile_cover_drafts WHERE attachment_id = ${id}`);
+            // Kept, it is a file like others from now on, also in the section "Files" of a row: a device has the row compared.
+            tx.run(sql`INSERT INTO mobile_database_delta_events (database_id, row_id)
+              SELECT p.parent_id, p.id FROM pages p JOIN attachments a ON a.page_id = p.id
+              WHERE a.id = ${id} AND p.kind = 'row' AND p.parent_id IS NOT NULL`);
+            // Without a new revision a device is told that nothing changed, until somebody edits the database.
+            tx.run(sql`UPDATE mobile_database_clock SET seq = seq + 1 WHERE id = 1 AND EXISTS (
+              SELECT 1 FROM pages p JOIN attachments a ON a.page_id = p.id WHERE a.id = ${id} AND p.kind = 'row')`);
+            tx.run(sql`INSERT INTO mobile_database_revisions (database_id, seq)
+              SELECT p.parent_id, (SELECT seq FROM mobile_database_clock WHERE id = 1) FROM pages p JOIN attachments a ON a.page_id = p.id
+              WHERE a.id = ${id} AND p.kind = 'row' AND p.parent_id IS NOT NULL
+              ON CONFLICT(database_id) DO UPDATE SET seq = excluded.seq`);
           }
           return deleted;
         });

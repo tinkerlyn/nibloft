@@ -104,11 +104,11 @@ describe("a read that computes for long", { timeout: 30_000 }, () => {
         if (cells!.known(row, "outer")) continue;
         // Another formula of the row, read by this one.
         if (!cells!.known(row, "inner")) {
-          readRelated!("other", `inner of ${row.id}`, property);
+          readRelated!("other", `inner of ${row.id}`, property, row.id);
           busy(10);
           cells!.keep(row, "inner", { value: null }, 100);
         }
-        readRelated!("other", row.id, property);
+        readRelated!("other", row.id, property, row.id);
         busy(10);
         cells!.keep(row, "outer", { value: null }, 200_000);
       }

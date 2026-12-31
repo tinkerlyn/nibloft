@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { gunzipSync } from "node:zlib";
-import { MOBILE_CLIENT_ID, type CommentThread, type DatabaseProperty, type MobileDatabaseCursor, type MobileDatabaseFrame } from "@nibloft/shared";
+import { MOBILE_CLIENT_ID, mobileDatabaseFrameKey, type CommentThread, type DatabaseProperty, type MobileDatabaseCursor, type MobileDatabaseFrame } from "@nibloft/shared";
 import { completeLayout, resolveLayout } from "@nibloft/shared/page-arrangement";
 import { presentationDocumentSchema, type PresentationDocument } from "@nibloft/shared/presentation";
 import Database from "better-sqlite3";
@@ -18,7 +18,9 @@ import { loadConfig } from "../src/config.js";
 import { newToken } from "../src/auth/tokens.js";
 import { readContent } from "../src/collab.js";
 import { openDb } from "../src/db/index.js";
+import { withLocale } from "../src/i18n.js";
 import { countUnread, readInbox } from "../src/inbox.js";
+import * as projection from "../src/mobile/database/projection.js";
 import { cleanPageLinks } from "../src/page-links.js";
 import { effectivePolicy, workspaceScope } from "../src/policy.js";
 import { changesOfDatabase, recordedSince } from "../src/row-change-log.js";
@@ -920,6 +922,35 @@ describe.each(releases)("a database of $version", ({ version, facts, lastMigrati
       let page = responsePage(await copyOfItems("changes", { databaseId: work }, ipad.cursor as MobileDatabaseCursor));
       applyPage(frames, page);
       while (page.more) applyPage(frames, (page = responsePage(await copyOfItems("changes", { databaseId: work }, page.cursor))));
+
+      // Later edits: by the short way, on an index that began with the copy of the older release.
+      const db = app.db.$client;
+      const spied = vi.spyOn(projection, "projectDatabase");
+      const assignee = db.prepare("SELECT id FROM database_properties WHERE database_id = ? AND type = 'person'").pluck().get(work) as string;
+      const rows = db
+        .prepare("SELECT id FROM pages WHERE parent_id = ? AND kind = 'row' AND template = 0 AND deleted_at IS NULL ORDER BY position")
+        .pluck()
+        .all(work) as string[];
+      const account = db.prepare("SELECT account_id FROM mobile_database_index_heads WHERE database_id = ?").pluck().get(work) as string;
+      for (const [at, row] of rows.slice(0, 5).entries()) {
+        ok(await browser("admin").patch(`/api/databases/${work}/rows/${row}`, { values: { [assignee]: at % 2 ? [] : [users.editor] } }));
+        spied.mockClear();
+        page = responsePage(await copyOfItems("changes", { databaseId: work }, page.cursor));
+        expect(spied.mock.calls.map((call) => (call[6] ? "short" : "long"))).toEqual(["short"]);
+        applyPage(frames, page);
+        const whole = withLocale("fr", () =>
+          projection.projectDatabase(
+            app.db,
+            account,
+            { databaseId: work },
+            projection.selectionAccess(app.db, account, { databaseId: work }),
+            Date.now(),
+          ),
+        );
+        const fresh = whole.frames.map((frame) => [mobileDatabaseFrameKey(frame), JSON.parse(JSON.stringify(frame))] as const);
+        expect(Object.fromEntries(frames)).toEqual(Object.fromEntries(fresh));
+      }
+      spied.mockRestore();
       expect(frames).toEqual((await collect(copyOfItems, { databaseId: work })).frames);
     });
   }

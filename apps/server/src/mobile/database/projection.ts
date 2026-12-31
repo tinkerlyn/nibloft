@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   atLeast,
   currentLocale,
@@ -31,6 +32,7 @@ import {
   namedInFilters,
   optionConditions,
   namesOf,
+  personIdsIn,
   readableColumns,
   readableGroups,
   toRow,
@@ -92,9 +94,9 @@ interface Target {
   schema: Set<string>;
 }
 
-function requireField(target: Target, rowId: string, propertyId: string) {
-  let fields = target.required.get(rowId);
-  if (!fields) target.required.set(rowId, (fields = new Set()));
+function requireField({ required }: Pick<Target, "required">, rowId: string, propertyId: string) {
+  let fields = required.get(rowId);
+  if (!fields) required.set(rowId, (fields = new Set()));
   fields.add(propertyId);
 }
 
@@ -137,7 +139,9 @@ function relatedInputs(target: Target, visible: (id: string, databaseId: string 
       else values[id] = value;
     }
     for (const id of needed) visit(id);
-    return { raw: { id: row.id, title: row.title, values, ...(row.keys && { keys: row.keys }), cellAccess }, visited };
+    // In the order of the columns, whichever row asked first.
+    const ordered = Object.fromEntries(target.properties.flatMap(({ id }) => (Object.hasOwn(values, id) ? [[id, values[id]!]] : [])));
+    return { raw: { id: row.id, title: row.title, values: ordered, ...(row.keys && { keys: row.keys }), cellAccess }, visited };
   };
 }
 
@@ -153,6 +157,8 @@ function conditionPeople(db: DbLike, userId: string, properties: DatabasePropert
 interface ProjectionSlice {
   after: ReadonlyMap<string, string | null>;
   relatedSchemas: Record<string, string[]>;
+  /** The fields that the copy has of these related rows: other rows than those of the slice may have requested them. */
+  published: (databaseId: string, ids: string[]) => ReadonlyMap<string, readonly string[]>;
 }
 
 function usesPlugin(properties: DatabaseProperty[]) {
@@ -172,12 +178,29 @@ function usesPlugin(properties: DatabaseProperty[]) {
   });
 }
 
+const shapeOf = (fields: Iterable<string>) => JSON.stringify([...fields].sort());
+
+/** The length of what `needs` has for each link. */
+export const NEEDS_LENGTH = 8;
+const needsOf = (fields: Set<string> | undefined) =>
+  fields ? createHash("sha256").update(shapeOf(fields)).digest("base64url").slice(0, NEEDS_LENGTH) : "-".repeat(NEEDS_LENGTH);
+
 export interface FrameDetails {
   // For a related row, the full set of fields the source requested.
   shape?: string;
+  // For a row whose formulas read fields of related ones: which, as a digest for each of `links`, in their order. While that
+  // of a link is the same for the rows that change, so is what all rows together requested of the row it leads to. What
+  // roll-ups request follows from the columns and the links alone, unless two relations lead to one database: then it is here too.
+  needs?: string;
   // Only links already authorized and published by this selection.
   links?: string[];
   references?: number;
+  // The people this frame names whose names the copy has, for the counts in `uses`.
+  people?: string[];
+  // All entries of its person cells, as the limit counts them.
+  personRefs?: number;
+  // For a person: how many frames name them, the conditions together as one. Without any, their name leaves the copy.
+  uses?: number;
   after?: string | null;
 }
 
@@ -227,15 +250,24 @@ export function projectDatabase(
   const rows = records.map((r) => toRow(r, properties));
   let relationValues = 0;
   let peopleRefs = 0;
-  function peopleFor(properties: DatabaseProperty[], rows: DatabaseRow[]) {
-    for (const property of properties) {
-      if (!PEOPLE_TYPES.includes(property.type)) continue;
-      for (const row of rows) peopleRefs += (row.values[property.id] as string[] | null)?.length ?? 0;
+  const personRefsOf = (properties: DatabaseProperty[]) => {
+    const columns = properties.filter((p) => PEOPLE_TYPES.includes(p.type));
+    return (row: DatabaseRow) => columns.reduce((count, p) => count + ((row.values[p.id] as string[] | null)?.length ?? 0), 0);
+  };
+  function peopleFor(properties: DatabaseProperty[], rows: DatabaseRow[], details: Map<string, FrameDetails>) {
+    const refsOf = personRefsOf(properties);
+    for (const row of rows) {
+      const personRefs = refsOf(row);
+      peopleRefs += personRefs;
       if (peopleRefs > MAX_RELATION_VALUES) tooLarge();
+      if (personRefs) details.set(row.id, { ...details.get(row.id), personRefs });
     }
     return collectPeople(db, properties, rows);
   }
   const sourceDetails = new Map<string, FrameDetails>();
+  const relatedDetails = new Map<string, FrameDetails>();
+  /** Of a slice: the fields that its own rows request, where the copy has more. */
+  const requested = new Map<string, string>();
   for (const row of rows) {
     const references = relations.reduce((count, p) => count + ((row.values[p.id] as string[] | null)?.length ?? 0), 0);
     relationValues += references;
@@ -262,15 +294,15 @@ export function projectDatabase(
     },
   });
   const permissions = new Map(dependencies.map((id) => [id, canRead.grants(id)]));
-  const names = new Map(Object.entries(peopleFor(properties, rows)));
+  const names = new Map(Object.entries(peopleFor(properties, rows, sourceDetails)));
   const targets = new Map<string, Target>();
+  /** What the formulas of each row read of related ones, by the related row. */
+  const needs = new Map<string, Target["required"]>();
   let recomputeClock: RecomputeDatabaseClock | undefined;
   let relatedCount = 0;
   let relatedOrderTied = false;
   let nestedRelation = false;
-  let peopleProperties = properties.some((p) => PEOPLE_TYPES.includes(p.type));
   let plugin = usesPlugin(properties);
-  const relatedDetails = new Map<string, FrameDetails>();
   const relatedSchemas: Record<string, string[]> = Object.create(null);
   const result = enrichRows(
     db,
@@ -303,15 +335,19 @@ export function projectDatabase(
           const records = ids.length ? readRows(id, MAX_ROWS - relatedCount + 1, ids) : [];
           relatedCount += records.length;
           relatedOrderTied ||= records.some((row, i) => i > 0 && row.position === records[i - 1]!.position && +row.createdAt === +records[i - 1]!.createdAt);
-          peopleProperties ||= properties.some((p) => PEOPLE_TYPES.includes(p.type));
           plugin ||= usesPlugin(properties);
           const rows = records.map((record) => toRow(record, properties));
-          for (const [id, name] of Object.entries(peopleFor(properties, rows))) names.set(id, name);
+          for (const [id, name] of Object.entries(peopleFor(properties, rows, relatedDetails))) names.set(id, name);
           targets.set(id, { properties, rows: new Map(rows.map((row) => [row.id, row])), required: new Map(), schema: new Set() });
           return { properties, rows };
         },
         personName: (id) => names.get(id) ?? "",
-        readProperty: (id, rowId, p) => requireField(targets.get(id)!, rowId, p.id),
+        readProperty: (id, rowId, p, from) => {
+          requireField(targets.get(id)!, rowId, p.id);
+          let required = needs.get(from);
+          if (!required) needs.set(from, (required = new Map()));
+          requireField({ required }, rowId, p.id);
+        },
         ...(digestAt !== evaluatedAt
           ? {
               captureClock: (run: RecomputeDatabaseClock) => {
@@ -322,11 +358,11 @@ export function projectDatabase(
       },
     },
   );
-  // Computed with all columns, whatever is sent of them. A slice only sends rows: a change of the layout has the whole copy compared.
-  const layout = slice ? null : selectionLayout(db, userId, selection, access.role, properties, canRead);
-  const published = layout?.part ? namedTargets(properties, layout.properties, result.rollupTargets) : (layout?.properties ?? properties);
+  // Computed with all columns, whatever is sent of them. A slice only sends rows and people: when anything else has changed, the whole copy is compared.
+  const layout = selectionLayout(db, userId, selection, access.role, properties, canRead);
+  const published = layout.part ? namedTargets(properties, layout.properties, result.rollupTargets) : layout.properties;
   // Which options are sent depends on the cells of all rows then, and a slice has only some.
-  let withheld = !!slice && readableColumns(db, databaseId, properties, canRead) !== properties;
+  let withheld = layout.properties !== properties;
   const sentColumns = new Set(published.map((p) => p.id));
   /** Of a related database: its columns as they are sent, by their ids. */
   const relatedColumns = (id: string) => new Map((result.relatedColumns ? result.relatedColumns(id) : targets.get(id)!.properties).map((p) => [p.id, p]));
@@ -344,7 +380,16 @@ export function projectDatabase(
     target.schema.add(property.id);
     if (!rollup.config.rollupFunction) continue;
     if (relatedClocks.get(relation.config.databaseId!)?.has(property.id)) clockRollups.add(id);
-    for (const row of rows) for (const rowId of (row.values[relation.id] as string[] | null) ?? []) requireField(target, rowId, property.id);
+    // Two relations to one database can link a row to the same page: then the links alone don't tell which roll-ups read it.
+    const shared = relations.some((p) => p !== relation && p.config.databaseId === relation.config.databaseId);
+    for (const row of rows)
+      for (const rowId of (row.values[relation.id] as string[] | null) ?? []) {
+        requireField(target, rowId, property.id);
+        if (!shared) continue;
+        let required = needs.get(row.id);
+        if (!required) needs.set(row.id, (required = new Map()));
+        requireField({ required }, rowId, property.id);
+      }
   }
 
   const collected: MobileDatabaseFrame[] = [];
@@ -361,14 +406,26 @@ export function projectDatabase(
     ...(owner ? { linked: { ...owner, canEditViews: !!access.canEditViews, inherited } } : {}),
   });
   for (const view of readableGroups(db, databaseId, properties, views, canRead)) collected.push({ type: "view", view });
-  if (layout) collected.push({ type: "presentation", databaseId, ...layout.presentation });
+  collected.push({ type: "presentation", databaseId, ...layout.presentation });
 
   // For the names in the editors of the arrangement and of options, and beside options that a row isn't offered. One row's
   // page needs only the ids, and its copy doesn't hold the names.
-  const conditions = rowId || !layout ? [] : [...conditionsOf(layout.presentation.document), ...optionConditions(published)];
-  const publishedPeople = new Map(
-    Object.entries({ ...conditionPeople(db, userId, properties, conditions), ...collectPeople(db, published, rows, result.rollupTargets) }),
-  );
+  const conditions = rowId ? [] : [...conditionsOf(layout.presentation.document), ...optionConditions(published)];
+  const inConditions = conditionPeople(db, userId, properties, conditions);
+  const publishedPeople = new Map(Object.entries({ ...inConditions, ...collectPeople(db, published, rows, result.rollupTargets) }));
+  const personDetails = new Map<string, FrameDetails & { uses: number }>(Object.keys(inConditions).map((id) => [id, { uses: 1 }]));
+  // For a slice: a person whom no other frame names any more leaves the copy with the row that did.
+  function countPeople(details: FrameDetails, ids: Iterable<string>) {
+    const people = [...ids].filter((id) => publishedPeople.has(id)).sort();
+    if (people.length) details.people = people;
+    for (const id of people) {
+      const found = personDetails.get(id);
+      if (found) found.uses++;
+      else personDetails.set(id, { uses: 1 });
+    }
+  }
+  const peopleOf = personIdsIn(published, result.rollupTargets);
+  for (const row of rows) countPeople(sourceDetails.get(row.id)!, peopleOf(row));
   for (const [id, target] of targets) {
     const rawRows: DatabaseRow[] = [];
     const columns = relatedColumns(id);
@@ -377,17 +434,24 @@ export function projectDatabase(
     const numbered = [...columns.values()].find((p) => p.type === "unique_id");
     if (numbered) for (const rowId of target.rows.keys()) requireField(target, rowId, numbered.id);
     const disposable = relatedInputs(target, (rowId, databaseId) => result.related[rowId]?.databaseId === databaseId && !!databaseId);
+    const had = slice?.published(id, [...target.rows.keys()]);
     for (const [rowId, row] of target.rows) {
       const found = result.related[rowId];
       if (!found || found.databaseId !== id) continue;
       // `raw` has them.
       const { keys: _keys, ...label } = found;
-      const { raw, visited } = disposable(row, target.required.get(rowId) ?? new Set());
+      const required = target.required.get(rowId) ?? new Set();
+      let { raw, visited } = disposable(row, required);
+      const others = had?.get(rowId)?.filter((id) => !visited.has(id));
+      if (others?.length) {
+        requested.set(rowId, shapeOf(visited));
+        ({ raw, visited } = disposable(row, new Set([...required, ...others])));
+      }
       for (const id of visited) if (!columns.has(id)) delete raw.values[id];
       const keys = onlyKeys(raw.keys, (id) => columns.has(id));
       if (keys) raw.keys = keys;
       else delete raw.keys;
-      relatedDetails.set(rowId, { shape: JSON.stringify([...visited].sort()) });
+      relatedDetails.set(rowId, { ...relatedDetails.get(rowId), shape: shapeOf(visited) });
       collected.push({ type: "relatedRow", databaseId: id, label, raw });
       rawRows.push({ ...row, values: { ...raw.values } });
     }
@@ -402,8 +466,11 @@ export function projectDatabase(
       collected.push({ type: "relatedSchema", databaseId: id, properties: schema });
     }
     for (const [id, name] of Object.entries(collectPeople(db, selected, rawRows))) publishedPeople.set(id, name);
+    const peopleOf = personIdsIn(selected);
+    for (const row of rawRows) countPeople(relatedDetails.get(row.id)!, peopleOf(row));
   }
-  for (const [id, name] of publishedPeople) collected.push({ type: "person", id, name });
+  // In one order, whichever of the frames name them: a slice has only some.
+  for (const [id, name] of [...publishedPeople].sort(([a], [b]) => (a < b ? -1 : 1))) collected.push({ type: "person", id, name });
   function sendColumn(databaseId: string, column: DatabaseProperty) {
     const sent = (relatedSchemas[databaseId] ??= []);
     if (sent.includes(column.id)) return;
@@ -522,6 +589,8 @@ export function projectDatabase(
       relations.flatMap((p) => ((cached[p.id] as string[] | null) ?? []).map((id) => JSON.stringify(["relatedRow", p.config.databaseId, id]))),
     );
     if (links.size) details.links = [...links].sort();
+    const read = details.links && needs.get(row.id);
+    if (read) details.needs = details.links!.map((link) => needsOf(read.get((JSON.parse(link) as string[])[2]!))).join("");
     const old = former.get(row.id);
     const stamp = files.get(row.id);
     collected.push({ type: "row", after, row, computed, ...(old && { formerKeys: old }), ...(stamp && { files: stamp }) });
@@ -536,10 +605,14 @@ export function projectDatabase(
     digestValues,
     inputBytes,
     relationValues,
+    personRefs: peopleRefs,
+    personDetails,
+    conditionPeople: Object.keys(inConditions).sort(),
     relatedSchemas,
     sourceDetails,
     relatedDetails,
+    requested,
     tiedOrder,
-    bounded: !withheld && !peopleProperties && !nestedRelation && !plugin && !clock.size && !relatedOrderTied,
+    bounded: !withheld && !nestedRelation && !plugin && !clock.size && !relatedOrderTied,
   };
 }

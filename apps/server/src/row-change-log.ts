@@ -172,6 +172,13 @@ export async function cleanRowChanges(db: DbLike, graceDays = DEFAULT_HISTORY_RE
               .values({ databaseId: id, since: cutoff })
               .onConflictDoUpdate({ target: rowChangeStarts.databaseId, set: { since: sql`max(${rowChangeStarts.since}, excluded.since)` } })
               .run();
+            // Each part can bring files back into the section "Files" of their rows, and the date is the same after all of them: a
+            // device that asked between two parts has the whole copy compared once more (`projectDelta`).
+            tx.run(sql`INSERT INTO mobile_database_delta_events (database_id) VALUES (${id})`);
+            // Without a new revision a device is told that nothing changed, until somebody edits the database.
+            tx.run(sql`UPDATE mobile_database_clock SET seq = seq + 1 WHERE id = 1`);
+            tx.run(sql`INSERT INTO mobile_database_revisions (database_id, seq) SELECT ${id}, seq FROM mobile_database_clock WHERE id = 1
+              ON CONFLICT(database_id) DO UPDATE SET seq = excluded.seq`);
           }
           return changes;
         });
