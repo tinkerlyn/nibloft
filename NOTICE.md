@@ -297,3 +297,6 @@ Newest last. Keep this list up to date with each significant change.
 - 2026-12-31: comments can be written with that formatting in the iPad app, also offline: a bar, what is typed, shortcuts, "@" for
   people, pages and items, and keys of items. Pictures and files can be added from Photos, the camera, Files, the clipboard and by
   dropping them; a comment that is written without a connection arrives once, with its files.
+- 2026-12-31: prepared, and still switched off: whoever has only one project sees changes to its items at once in what they have
+  open, and stops editing an item within a second when it leaves the project or their access ends. Changes to anything hidden
+  aren't announced to them.

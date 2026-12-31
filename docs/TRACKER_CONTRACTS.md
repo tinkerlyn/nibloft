@@ -1689,6 +1689,8 @@ do.
 | `listComments`, `givenThread` (`comments.ts`), `threadForReader` (`routes/comments.ts`) | The comments somebody is given, and a thread as they are given it | C28.6 |
 | `listVersions(db, userId, pageId)`, `requireVersion` (`history.ts`) | The versions somebody is given. `getSnapshot` asks nothing: for the server itself | C28.6 |
 | `projectHistory`, `showEarlierHistory` (`access-columns.ts`) | From when on people with only the project see an item's past, for who may show them all of it; and doing that. C28.9 offers it after a move | C28.6 |
+| `createPartEvents` (`part-events.ts`): `take`, `deliver`, `givenComments` | Who with a part of a database is told by a live event that it changed, and who of the readers of a page that its comments did | C28.5 |
+| `projectReaders(db, userIds, projectsId, workspaceId, restored)`, `projectsOfRows`, `sharedAmong`, `databasesWithProjects` | For several people or rows at once: who has which projects; which project each item is in; who has a page shared directly; every pair of databases | C28.5 |
 | `entranceOf(db, rowId, databaseId, start)` | The line of the record with which an item came to somebody whose past of it begins at `start`: what it was before isn't theirs | C10.1 |
 | `setAccessColumn(tx, userId, databaseId, propertyId, { earlierHistory })` | The only one that writes which column gives access. Refuses while `partialDatabases` is off | C28.1; its route in C28.9 |
 
@@ -1751,6 +1753,17 @@ type DatabaseAccess =
   notes on them. For whoever has a part of a database nothing in it is ranked by how often a word occurs, since that is counted
   over the whole index: what has the words in its title or name comes first, then the newest. Tasks asks for the pages of
   somebody once, however many items there are.
+- *Live events.* A message holds no more than an id, and still says that something happened. So whoever has a part is told only of
+  a change to something they are given, before or after it: `part-events.ts` keeps what was there before, and compares what each
+  person sees. A hidden item, column, option, view, comment or end of a relation that changes is told to nobody but those who can
+  see it, and neither is a place in the order that leaves their own rows in the same order. The event names the database, never the
+  item. An item that comes or goes for somebody is `access`, which makes a window ask for everything again. Whatever is added to
+  the answer of a part gets its trigger there, or open windows keep the old state.
+- *Editing sessions* end when the right on the page does, whoever changed it and however: triggers on `row_scopes`, `pages`
+  and `access_columns` have the open rooms looked at again after the transaction (`recheckRooms` in `collab.ts`). The connection
+  of whoever may no longer write is set to read only before it is closed, so nothing of theirs is stored that arrives after the
+  change. What was typed before it is stored; what wasn't sent yet stays in that browser. Who keeps the right to write is only asked
+  to connect again, and what they had sent is stored: they may be closing the page, and then nothing sends it again. This doesn't ask `partialDatabases`, since it only takes something away.
 - *Lists of databases* name a part only for who asks for it with `?partial=1`, marked `partial` and with `createIn`: whoever knows
   only whole databases would offer what is refused. The path above an item begins at the item. It has the id of its database, for
   who has a project in it, and never the title.
