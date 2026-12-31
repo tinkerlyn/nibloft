@@ -28,8 +28,8 @@ const uses = (names: RegExp) =>
 const shares: Record<string, [count: number, reason: string]> = {
   "src/db/schema.ts": [8, "Defines them"],
   "src/permissions.ts": [
-    16,
-    'What is shared with somebody by itself: for "Shared with me", to find their rows and projects of a database, and the databases of their projects (whose roles then come from the other view), to say from when on they see the past of a row, and in which spaces they have something (keys are looked for there, and search refreshes the text of cells there). Also by which project somebody reads a row, which is told to their iPad. And says which view to use',
+    18,
+    'What is shared with somebody by itself: for "Shared with me", to find their rows and projects of a database, and the databases of their projects (whose roles then come from the other view), to say from when on they see the past of a row, and in which spaces they have something (keys are looked for there, and search refreshes the text of cells there). Also by which project somebody reads a row, which is told to their iPad; and whose projects those are that a live event is about. And says which view to use',
   ],
   "src/routes/pages.ts": [31, "Shares pages, and lists the shares"],
   "src/routes/admin.ts": [6, "Lists the shares of guests for administrators"],
@@ -82,19 +82,27 @@ it("writes an access column in one place, and what follows from it nowhere", () 
     "src/access-columns.ts": 7,
     "src/db/row-scopes.ts": 6,
     "src/db/schema.ts": 3,
-    // Reads which database the projects of one are in (`databaseAccess`), the other way round (`databasesOfProjectsQuery`), and which column it is (`accessColumnOf`).
-    "src/permissions.ts": 3,
+    // Whether any page that is moved, or put in the trash, can end an editing session by it.
+    "src/collab.ts": 2,
+    // Whether a change is to a database of which somebody may have a part, or to one with its projects; and that a database became one, or no more.
+    "src/part-events.ts": 8,
+    // Reads which database the projects of one are in (`databaseAccess`), the other way round (`databasesOfProjectsQuery`), and which column it is (`accessColumnOf`); and all pairs, for live events.
+    "src/permissions.ts": 4,
     // Asks whether the rows of a database are projects that give access.
     "src/row-rights.ts": 1,
   });
   expect(Object.keys(uses(/row_scopes|rowScopes|row_scope_past|rowScopePast|row_scope_source/gi)).sort()).toEqual([
     "src/access-columns.ts",
+    // Hears of them, to look again at the pages that are open.
+    "src/collab.ts",
     // Checks them at the start.
     "src/db/index.ts",
     "src/db/row-scopes.ts",
     "src/db/schema.ts",
     // Only asks whether a row points anywhere.
     "src/events.ts",
+    // Hears of them, to tell those who had an item, and those who have it now.
+    "src/part-events.ts",
     // The rows of somebody's projects (`databaseAccess`), and since when they are in them (`historyStart`).
     "src/permissions.ts",
   ]);
@@ -107,7 +115,7 @@ it("leaves access to a part of a database switched off, but for the tests that a
     // Setting the column, and showing the past of an item to those who came to it later.
     "src/access-columns.ts": 4,
     // Also the names of tokens, and that others have access from above: what is told of a page shared by itself stays as it is; and of which databases somebody has a part.
-    "src/permissions.ts": 6,
+    "src/permissions.ts": 7,
     // Writing with rights on a part: nowhere else is asked whether they count.
     "src/row-rights.ts": 10,
   });

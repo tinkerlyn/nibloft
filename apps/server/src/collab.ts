@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { assertDocumentBody, isTypedPage } from "./page-types.js";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { Hocuspocus, type WebSocketLike } from "@hocuspocus/server";
@@ -10,7 +11,7 @@ import type { Db, DbLike } from "./db/index.js";
 import { pages, pageSnapshots } from "./db/schema.js";
 import { findSessionUser, SESSION_COOKIE } from "./auth/sessions.js";
 import { guestsAllowed, isGuest } from "./guests.js";
-import { getPageRole, getWorkspaceRole } from "./permissions.js";
+import { getPageChains, getPageRole, getWorkspaceRole, pageRolesForReaders, pageRolesFromChains } from "./permissions.js";
 import { workspaceScope, type PolicyScope } from "./policy.js";
 import { guestBarrier } from "./sharing-policy.js";
 import { recordSnapshot } from "./history.js";
@@ -360,11 +361,104 @@ export function createCollab(db: Db) {
    * authorized again, and sync what they kept meanwhile, for every page and synced block on the socket. A per-page
    * CLOSE would leave the provider detached on an open socket, unsynced, with nothing to tell it to come back.
    */
-  function resetBrowserSockets(rooms: Iterable<{ getConnections(): { webSocket: WebSocketLike }[] }>) {
+  function resetBrowserSockets(rooms: Iterable<EditingRoom>, mayWrite: (socket: WebSocketLike, pageId: string) => boolean = editorsOf(rooms)) {
     const carrying = new Set<WebSocketLike>();
-    for (const room of rooms) for (const { webSocket } of room.getConnections()) if (sockets.has(webSocket)) carrying.add(webSocket);
+    for (const room of rooms)
+      for (const connection of room.getConnections()) {
+        if (!sockets.has(connection.webSocket)) continue;
+        // Until the other side has closed too, what it had sent still comes in. That of somebody who keeps the right to write
+        // is stored: they may be closing the page, and then nothing sends it again.
+        if (!mayWrite(connection.webSocket, room.name)) connection.readOnly = true;
+        carrying.add(connection.webSocket);
+      }
     for (const socket of carrying) socket.close(4000, "revalidate");
   }
+  type EditingRoom = { name: string; getConnections(): { webSocket: WebSocketLike; readOnly: boolean }[] };
+
+  /** Whose session goes on, with the right to write on these pages. Nobody, if that can't be looked up. */
+  function editorsOf(rooms: Iterable<EditingRoom>): (socket: WebSocketLike, pageId: string) => boolean {
+    if (!sockets.size) return () => false;
+    try {
+      return outside(() => {
+        const signedIn = new Map([...sockets].filter(([, { userId, session }]) => findSessionUser(db, session)?.id === userId).map(([socket, { userId }]) => [socket, userId]));
+        const role = pageRolesForReaders(
+          db,
+          new Set(signedIn.values()),
+          [...rooms].map(({ name }) => name),
+        );
+        return (socket, pageId) => signedIn.has(socket) && atLeast(role(signedIn.get(socket)!, pageId), "editor");
+      });
+    } catch (error) {
+      console.error("[collab] Rights on open pages not checked", error);
+      return () => false;
+    }
+  }
+
+  /**
+   * After the access column of a database, or what it points to, changed: whoever has another right on an open page than when
+   * they connected has their socket closed, as above. The others stay connected, also in the same room. `rows`: only on these
+   * and the pages below them; null: on any page.
+   */
+  function recheckRooms(rows: ReadonlySet<string> | null) {
+    mobileAccess.revalidate();
+    if (!sockets.size) return;
+    const chains = getPageChains(db, hocuspocus.documents.keys());
+    // Without a chain that goes to the top: the page, or one above it, was deleted.
+    const affected = [...hocuspocus.documents.keys()].filter((id) => {
+      const chain = chains.get(id);
+      return !rows || !chain || chain.at(-1)!.parentId !== null || chain.some((page) => rows.has(page.id));
+    });
+    const roleOf = pageRolesFromChains(db, new Set([...sockets.values()].map(({ userId }) => userId)), chains);
+    const carrying = new Set<WebSocketLike>();
+    for (const pageId of affected)
+      for (const connection of hocuspocus.documents.get(pageId)!.getConnections()) {
+        const userId = sockets.get(connection.webSocket)?.userId;
+        if (!userId) continue;
+        const role = roleOf(userId, pageId);
+        // Who may write now, and couldn't, has to connect again too: until then nothing they type is taken.
+        const stays = connection.readOnly ? atLeast(role, "viewer") && (!atLeast(role, "editor") || isLocked(db, pageId)) : atLeast(role, "editor");
+        if (stays) continue;
+        connection.readOnly = true;
+        carrying.add(connection.webSocket);
+      }
+    for (const socket of carrying) socket.close(4000, "revalidate");
+  }
+
+  // Caught by triggers, so that it makes no difference who moves an item: the interface, an iPad, an assistant, an import, an
+  // automation or a deletion. They fire inside the transaction, and the rooms are looked at after it. While no database has an
+  // access column, they cost a look into an empty table when a page is moved or put in the trash, and nothing otherwise.
+  let changedRooms: Set<string> | null | undefined;
+  // The rights are those of the people connected, not of the token or plugin whose request made the change.
+  const outside = AsyncLocalStorage.snapshot();
+  db.$client.function("nibloft_rooms_changed", (rowId: string | null) => {
+    if (changedRooms === undefined)
+      queueMicrotask(() => {
+        const rows = changedRooms!;
+        changedRooms = undefined;
+        try {
+          outside(recheckRooms, rows);
+        } catch (error) {
+          // Nobody waits for this. Without an answer, everybody has to ask again.
+          console.error("[collab] Rights on open pages not checked", error);
+          resetBrowserSockets([...hocuspocus.documents.values()], () => false);
+        }
+      });
+    if (rowId === null) changedRooms = null;
+    else if (changedRooms !== null) (changedRooms ??= new Set()).add(rowId);
+    return null;
+  });
+  db.$client.exec(`
+    CREATE TEMP TRIGGER IF NOT EXISTS rooms_scope_insert AFTER INSERT ON main.row_scopes BEGIN SELECT nibloft_rooms_changed(NEW.row_id); END;
+    CREATE TEMP TRIGGER IF NOT EXISTS rooms_scope_delete AFTER DELETE ON main.row_scopes BEGIN SELECT nibloft_rooms_changed(OLD.row_id); END;
+    CREATE TEMP TRIGGER IF NOT EXISTS rooms_page_update AFTER UPDATE OF deleted_at, parent_id, workspace_id, template ON main.pages
+      WHEN (OLD.deleted_at IS NOT NEW.deleted_at OR OLD.parent_id IS NOT NEW.parent_id OR OLD.workspace_id IS NOT NEW.workspace_id OR OLD.template IS NOT NEW.template)
+        AND EXISTS (SELECT 1 FROM main.access_columns)
+      BEGIN SELECT nibloft_rooms_changed(NULL); END;
+    -- A project deleted while it was there: its items still point to it, and nobody has a share of it any more.
+    CREATE TEMP TRIGGER IF NOT EXISTS rooms_project_delete AFTER DELETE ON main.pages
+      WHEN OLD.kind = 'row' AND OLD.deleted_at IS NULL AND EXISTS (SELECT 1 FROM main.access_columns WHERE scope_database_id = OLD.parent_id)
+      BEGIN SELECT nibloft_rooms_changed(NULL); END;
+  `);
 
   function requireDocumentRoom(id: string) {
     const page = db.select({ id: pages.id, kind: pages.kind, pageType: pages.pageType }).from(pages).where(eq(pages.id, id)).get();
@@ -523,6 +617,8 @@ export function createCollab(db: Db) {
     /** Rechecks device readers and resets browser sockets so they reconnect with their current rights. */
     revalidateAll() {
       mobileAccess.revalidate();
+      resetBrowserSockets([...hocuspocus.documents.values()]);
+      // Those that carry no page yet.
       for (const socket of sockets.keys()) socket.close(4000, "revalidate");
     },
     /** Recheck this user's rooms after team removal commits, leaving other editors connected. */

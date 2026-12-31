@@ -488,6 +488,74 @@ export function hasProjectsIn(db: DbLike, userId: string, databaseId: string): b
   return given.size > 0 && projectsNow(given, userId, pageRolesForReaders(db, [userId], given.keys())).size > 0;
 }
 
+// The people as a list to look in: joined to it, SQLite would work out the shares of everybody first.
+const projectsOfManyQuery = `
+  SELECT DISTINCT g.user_id AS userId, p.id, p.workspace_id AS workspaceId FROM effective_page_permissions g CROSS JOIN pages p
+  WHERE g.user_id IN (SELECT value FROM json_each(?)) AND p.id = g.page_id AND p.kind = 'row' AND p.template = 0 AND p.parent_id = (SELECT ?)`;
+
+/**
+ * Of these people, those with projects in a database of projects, and which: for live events, which ask for everybody
+ * connected at once. Also those who can read the whole of it. `workspaceId`: that of the items, without which a project gives
+ * nothing. `restored`: as if these pages weren't in the trash. Nobody while access to a part is switched off.
+ */
+export function projectReaders(db: DbLike, userIds: Iterable<string>, projectsId: string, workspaceId: string, restored?: ReadonlySet<string>) {
+  const readers = new Map<string, Set<string>>();
+  if (!partialDatabases.on) return readers;
+  const given = kept<[string, string], { userId: string; id: string; workspaceId: string }>(db, projectsOfManyQuery)
+    .all(JSON.stringify([...userIds]), projectsId)
+    .filter((share) => share.workspaceId === workspaceId);
+  if (!given.length) return readers;
+  const chains = getPageChains(
+    db,
+    given.map(({ id }) => id),
+  );
+  if (restored) for (const [id, chain] of chains) chains.set(id, untrashed(chain, restored));
+  const role = pageRolesFromChains(db, new Set(given.map(({ userId }) => userId)), chains);
+  for (const { userId, id } of given) {
+    if (!role(userId, id)) continue;
+    let projects = readers.get(userId);
+    if (!projects) readers.set(userId, (projects = new Set()));
+    projects.add(id);
+  }
+  return readers;
+}
+
+/** A chain as it is without these pages being in the trash. */
+export const untrashed = (chain: ChainEntry[], pageIds: ReadonlySet<string>) =>
+  chain.map((page) => (pageIds.has(page.id) ? { ...page, deletedAt: null } : page));
+
+const sharesOfManyQuery = `
+  SELECT DISTINCT g.user_id AS userId, g.page_id AS id FROM effective_page_permissions g
+  WHERE g.user_id IN (SELECT value FROM json_each(?)) AND g.page_id IN (SELECT value FROM json_each(?))`;
+
+/** Which of these pages each of these people was given by itself, whatever has become of the page since. */
+export function sharedAmong(db: DbLike, userIds: Iterable<string>, pageIds: Iterable<string>): Map<string, ReadonlySet<string>> {
+  const shared = new Map<string, Set<string>>();
+  for (const { userId, id } of kept<[string, string], { userId: string; id: string }>(db, sharesOfManyQuery).all(
+    JSON.stringify([...userIds]),
+    JSON.stringify([...pageIds]),
+  )) {
+    let ids = shared.get(userId);
+    if (!ids) shared.set(userId, (ids = new Set()));
+    ids.add(id);
+  }
+  return shared;
+}
+
+const scopesOfRowsQuery =
+  "SELECT row_id AS id, database_id AS databaseId, scope_row_id AS project FROM row_scopes WHERE row_id IN (SELECT value FROM json_each(?))";
+/** The projects by which these rows are read, of those that are read by one. */
+export const projectsOfRows = (db: DbLike, rowIds: Iterable<string>) =>
+  new Map(
+    kept<[string], { id: string; databaseId: string; project: string }>(db, scopesOfRowsQuery)
+      .all(JSON.stringify([...rowIds]))
+      .map((row) => [row.id, row]),
+  );
+
+/** The databases with an access column, and the one its projects are in. */
+export const databasesWithProjects = (db: DbLike) =>
+  kept<[], { databaseId: string; projectsId: string }>(db, "SELECT database_id AS databaseId, scope_database_id AS projectsId FROM access_columns").all();
+
 /** The databases that somebody opens a part of (`opens`), and in which projects they may make rows there. */
 export function partsOf(db: DbLike, userId: string): Map<string, { createIn: ReadonlySet<string> }> {
   const parts = new Map<string, { createIn: ReadonlySet<string> }>();

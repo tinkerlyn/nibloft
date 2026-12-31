@@ -6,6 +6,8 @@ import type { PresentationDocument } from "@nibloft/shared/presentation";
 import type { Db } from "./db/index.js";
 import { requireUser, unauthorized } from "./http.js";
 import { getChain, getPageChains, getPageRole, isTrashed, pageRolesFromChains, roleFromChain, sharedPageIdsOf, type ChainEntry } from "./permissions.js";
+import { listDescendants } from "./pages.js";
+import { createPartEvents } from "./part-events.js";
 import { opensPart, presentationFor } from "./presentations.js";
 import { requestCredential, resolveCredential } from "./request-credentials.js";
 import { storedPresentation } from "./stored-presentation.js";
@@ -22,7 +24,8 @@ const MAX_STREAMS = 32;
  *   people with only some pages shared with them of those in the part they can read, where the page is or was;
  * - "access": the spaces or the pages shared with you changed;
  * - "page": a page was locked or unlocked, so that open tabs show it read-only (or editable) at once;
- * - "database": the rows, cells, columns or views of a database changed (what is typed in a row's page doesn't count);
+ * - "database": the rows, cells, columns or views of a database changed (what is typed in a row's page doesn't count). People with a
+ *   part of it hear of that part alone, also of the next one and of "comments" (part-events.ts);
  * - "presentation": how the pages of a database's rows are arranged changed. `pageId`: the database, or, for somebody who can't
  *   read it, one of its rows that they can;
  * - "comments": the comments of a page changed;
@@ -49,7 +52,7 @@ export type LiveEvent =
 type Reach = { chain: ChainEntry[]; roleOf: ReturnType<typeof pageRolesFromChains> };
 
 /** One edit answered with its result, by the id its tab made up for it (X-Nibloft-Edit). */
-type Edit = { databaseId: string; userId: string; id: string };
+export type Edit = { databaseId: string; userId: string; id: string };
 /** Of a burst with more edits, every tab reads the database again. */
 const MAX_EDITS = 100;
 /** Of a burst with more pages whose watchers changed (an import that assigns people), nobody is told: a bell that is opened asks. */
@@ -95,6 +98,7 @@ export function createLiveEvents(db: Db, log?: { error: (obj: unknown, msg?: str
   const changedPresentations = new Map<string, string | null>();
   let answered: Edit | null = null;
   let timer: NodeJS.Timeout | null = null;
+  const parts = createPartEvents(db, { wake: () => wake(), edit: (id) => (answered?.databaseId === id ? answered : null), max: MAX_EDITS });
   // The timer starts in the request that makes the first change of a burst: what its token or plugin may reach says
   // nothing of the people told.
   const outside = AsyncLocalStorage.snapshot();
@@ -170,7 +174,7 @@ export function createLiveEvents(db: Db, log?: { error: (obj: unknown, msg?: str
   };
 
   const rowsAmong = sqlite.prepare("SELECT id FROM pages WHERE parent_id = ? AND kind = 'row' AND deleted_at IS NULL AND id IN (SELECT value FROM json_each(?))").pluck();
-  /** The rows of the database that somebody can read who can't read the database: those shared on their own (of a project: C28.5). */
+  /** The rows of the database that somebody can read who can't read the database: those shared on their own. Those of a project: part-events.ts. */
   const readableRows = (userId: string, databaseId: string) => {
     const shared = sharedPageIdsOf(db, userId);
     const ids = shared.length ? (rowsAmong.all(databaseId, JSON.stringify(shared)) as string[]) : [];
@@ -221,6 +225,7 @@ export function createLiveEvents(db: Db, log?: { error: (obj: unknown, msg?: str
     newPages.clear();
     const arranged = [...changedPresentations];
     changedPresentations.clear();
+    const ofParts = parts.take();
     if (!clients.size) return changedUsers.clear();
     const members = sqlite.prepare("SELECT DISTINCT user_id AS userId FROM effective_workspace_members WHERE workspace_id = ?");
     for (const id of renamed) for (const { userId } of members.all(id) as { userId: string }[]) changedUsers.add(userId);
@@ -263,12 +268,14 @@ export function createLiveEvents(db: Db, log?: { error: (obj: unknown, msg?: str
       for (const userId of found?.users ?? [])
         if (!host || host.roleOf(userId, hostId!)) send(userId, { type: "database", pageId: databaseId }, false, found!, edits);
     }
-    for (const [databaseId, before] of arranged) {
+    const layouts = new Map(arranged.map(([id, before]) => [id, before === null ? null : (JSON.parse(before) as PresentationDocument)]));
+    withoutTokenScope(() => parts.deliver(ofParts, [...clients.keys()], layouts, (userId, event, edits) => send(userId, event, false, "allowed", edits)));
+    for (const [databaseId, before] of layouts) {
       const found = reach(databaseId);
       if (!found) continue;
       const whole = new Set(found.users.filter((userId) => atLeast(found.roleOf(userId, databaseId), "viewer")));
       for (const userId of whole) send(userId, { type: "presentation", pageId: databaseId, databaseId }, false, found);
-      const old = { version: 0, document: before === null ? null : (JSON.parse(before) as PresentationDocument) };
+      const old = { version: 0, document: before };
       const now = storedPresentation(db, databaseId);
       for (const userId of clients.keys()) {
         if (whole.has(userId)) continue;
@@ -285,8 +292,20 @@ export function createLiveEvents(db: Db, log?: { error: (obj: unknown, msg?: str
     }
     for (const pageId of commented) {
       const found = reach(pageId);
-      for (const userId of found?.users ?? []) send(userId, { type: "comments", pageId }, false, found!);
+      if (!found?.users.length) continue;
+      const given = parts.givenComments(
+        ofParts,
+        pageId,
+        found.chain.map(({ id }) => id),
+      );
+      for (const userId of found.users) if (given(userId)) send(userId, { type: "comments", pageId }, false, found);
     }
+    // Its whole past was opened to those who have its project: also that of the pages below it.
+    for (const rowId of ofParts.opened)
+      for (const pageId of [rowId, ...listDescendants(db, rowId).map(({ id }) => id)].slice(0, MAX_FILE_PAGES)) {
+        const found = reach(pageId);
+        for (const userId of found?.users ?? []) send(userId, { type: "comments", pageId }, false, found!);
+      }
     for (const userId of inboxes) send(userId, { type: "notices" });
     for (const pageId of watched) {
       const found = reach(pageId);
@@ -370,6 +389,10 @@ export function createLiveEvents(db: Db, log?: { error: (obj: unknown, msg?: str
       watchers: changedWatchers,
     };
     queues[kind]?.add(id);
+    wake();
+    return null;
+  };
+  const wake = () => {
     // A burst of changes (an import, a copied template) makes one message.
     timer ??= setTimeout(() => {
       try {
@@ -379,7 +402,6 @@ export function createLiveEvents(db: Db, log?: { error: (obj: unknown, msg?: str
         log?.error({ err }, "live events");
       }
     }, 150);
-    return null;
   };
   sqlite.function("nibloft_changed", { deterministic: false, varargs: false }, changed);
   sqlite.function("nibloft_presentation_changed", { deterministic: false, varargs: false }, presentationChanged);
@@ -391,7 +413,7 @@ export function createLiveEvents(db: Db, log?: { error: (obj: unknown, msg?: str
   const cells = ["title", "icon", "cover", "cover_position", "props", "position", "parent_id", "deleted_at", "template"];
   const own = ["title", "icon", "default_template_id", "deleted_at"];
   const differ = (columns: string[]) => columns.map((c) => `OLD.${c} IS NOT NEW.${c}`).join(" OR ");
-  const parts = { database_properties: "", database_views: "|| coalesce(' ' || #.owner_page_id, '')" };
+  const listed = { database_properties: "", database_views: "|| coalesce(' ' || #.owner_page_id, '')" };
   const shown = ["name", "type", "config", "position"];
   // The tables of the inbox (inbox.ts). A notice that waits isn't in it yet.
   const inbox = {
@@ -410,7 +432,7 @@ export function createLiveEvents(db: Db, log?: { error: (obj: unknown, msg?: str
       BEGIN SELECT nibloft_changed('database', OLD.parent_id); END;
     CREATE TEMP TRIGGER IF NOT EXISTS live_database_update AFTER UPDATE OF ${own} ON main.pages WHEN NEW.kind = 'database' AND (${differ(own)})
       BEGIN SELECT nibloft_changed('database', NEW.id); END;
-    ${Object.entries(parts)
+    ${Object.entries(listed)
       .map(([table, host]) => {
         const tell = (row: string) => `BEGIN SELECT nibloft_changed('database', ${row}.database_id ${host.replace("#", row)}); END;`;
         return `
@@ -533,8 +555,8 @@ export function createLiveEvents(db: Db, log?: { error: (obj: unknown, msg?: str
     return found;
   }
 
-  /** `known`: what `reach` already read of the page the event names. `edits`: named only to the person who made them all. */
-  function send(userId: string, event: LiveEvent, lock = false, known?: Reach, edits: Set<Edit> | null = null) {
+  /** `known`: what `reach` already read of the page the event names, or that it was found out otherwise who may hear of it. `edits`: named only to the person who made them all. */
+  function send(userId: string, event: LiveEvent, lock = false, known?: Reach | "allowed", edits: Set<Edit> | null = null) {
     const tabs = clients.get(userId);
     if (!tabs) return;
     const own = edits && [...edits].every((edit) => edit.userId === userId) ? { edits: [...edits].map((edit) => edit.id) } : {};
@@ -544,7 +566,7 @@ export function createLiveEvents(db: Db, log?: { error: (obj: unknown, msg?: str
     for (const connection of tabs) {
       const found = admit(connection);
       if (!found || (found.scope && event.type !== "surface" && !lock)) continue;
-      if ("pageId" in event) {
+      if ("pageId" in event && known !== "allowed") {
         const key = found.scope?.tokenId ?? "";
         if (!roles.has(key)) {
           const role = withoutTokenScope(() =>

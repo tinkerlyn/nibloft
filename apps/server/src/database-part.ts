@@ -23,6 +23,7 @@ import {
   type ViewFilter,
 } from "@nibloft/shared";
 import { readableOptions } from "@nibloft/shared/narrow-database";
+import type { PresentationDocument } from "@nibloft/shared/presentation";
 import { settledColumns, shownFor } from "./conditional-columns.js";
 import {
   addImagePreviews,
@@ -77,10 +78,19 @@ export interface PartPlace {
 
 export type ReadPart = ReturnType<typeof readPart>;
 
-/** The rows they may read, their cells as they are stored, and the columns cut down to them. */
-export function readPart(db: DbLike, userId: string, access: PartAccess, canRead: CanRead = canReadAs(db, userId)) {
+/**
+ * The rows they may read, their cells as they are stored, and the columns cut down to them. `columns` and `document` (the
+ * layout): as they were before, instead of as they are.
+ */
+export function readPart(
+  db: DbLike,
+  userId: string,
+  access: PartAccess,
+  canRead: CanRead = canReadAs(db, userId),
+  { columns, document }: { columns?: DatabaseProperty[]; document?: PresentationDocument | null } = {},
+) {
   const databaseId = access.page.id;
-  const all = listProperties(db, databaseId);
+  const all = columns ?? listProperties(db, databaseId);
   const rows = listRowPages(db, databaseId, { ids: access.rows.keys() }).map((row) => toRow(row, all));
   const scope = accessColumnOf(db, databaseId);
   const narrowed = narrowedTo(
@@ -92,7 +102,7 @@ export function readPart(db: DbLike, userId: string, access: PartAccess, canRead
       // What is offered for a new row of a project they may change is theirs to know, also while it has none.
       ...(scope ? [...access.createIn].map((project) => ({ values: {}, next: { [scope]: [project] }, role: "editor" as const })) : []),
     ],
-    { canRead, properties: all },
+    { canRead, properties: all, ...(document !== undefined && { document }) },
   );
   const properties = withoutFormulas(narrowed.properties);
   const optionsOf = (id: string) => new Set(properties.find((property) => property.id === id)?.config.options?.map((option) => option.id));
@@ -108,6 +118,7 @@ export function readPart(db: DbLike, userId: string, access: PartAccess, canRead
     rows,
     scope,
     properties,
+    document: narrowed.document,
     conditions: narrowed.document?.properties ?? {},
     /** The people they know, if not everybody: asked for only where a view names one. */
     known: () => (people === undefined ? (people = knownTo(db, userId)) : people),
@@ -321,6 +332,15 @@ const groupsAreWorkedOut = ({ all }: ReadPart, { config }: DatabaseViewInfo) =>
     return !!(config[order]?.length || config[collapsed]?.length) && all.some(({ id, type }) => id === config[axis] && (type === "formula" || type === "rollup"));
   });
 
+const viewsSent = (part: ReadPart, told: DatabaseViewInfo[]) =>
+  told.map((view) => (groupsAreWorkedOut(part, view) ? asSent(part, view) : cutView(part, view, NO_CONTEXT)));
+
+/** Whether somebody is sent something else of the views of a place than before. */
+export const viewsDiffer = (part: ReadPart, before: DatabaseViewInfo[], now: DatabaseViewInfo[]) => {
+  const [was, is] = [before, now].map((views) => JSON.stringify(viewsSent(part, viewsTold(part, { views }))));
+  return was !== is;
+};
+
 /**
  * The tag of the answer. It is made from what they are sent: a change of a row, view, option or project that is hidden from
  * them doesn't change it. For the rows, their clocks stand for the cells. Before `loadPart`, which fills in the rows.
@@ -336,7 +356,7 @@ export function partVersion(part: ReadPart, place: PartPlace = {}): string {
     [page.title, page.icon, page.locked, access.rows.has(page.defaultTemplateId ?? "") && page.defaultTemplateId],
     rowClocks(db, access.rows.keys()),
     properties,
-    told.length ? told.map((view) => (groupsAreWorkedOut(part, view) ? asSent(part, view) : cutView(part, view, NO_CONTEXT))) : [plainView(part, place)],
+    told.length ? viewsSent(part, told) : [plainView(part, place)],
     place.linked,
     collectPeople(db, properties, rows),
   ]);
