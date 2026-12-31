@@ -138,6 +138,11 @@ A link to an item with a key shows its key and its status too. They are looked u
 [TRACKER_CONTRACTS.md](TRACKER_CONTRACTS.md#row-keys), "Keys in texts". In the editor, `keyLinks.ts` turns a key that
 somebody typed or pasted into such a link, as a step of its own in the undo history.
 
+Anything put into a line (a link, a date, a new line) cuts the shared text of the paragraph in two, which Yjs can only do by
+writing the second part anew. `besideTyping.ts` keeps what others are typing there: each browser takes its own letters and
+its cursor along to the new part. It relies on `_prosemirrorChanged` and `beforeTransactionSelection` of y-tiptap's binding:
+check both after an update of that package (`test/besideTyping.test.ts` fails without them).
+
 The text of a comment is a small part of Markdown (or plain text) that `packages/shared/src/comment-format.ts` reads and
 writes; every list of comments comes from `comments.ts` on the server, and the web draws them with `comments/FormattedComment.tsx`,
 without the editor. `comment-document.ts` beside it is what the editors of the web and the iPad app make of it and back. See [TRACKER_CONTRACTS.md](TRACKER_CONTRACTS.md), "Keys in texts".

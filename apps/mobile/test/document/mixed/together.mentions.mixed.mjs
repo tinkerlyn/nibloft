@@ -79,8 +79,8 @@ const KINDS = {
 };
 const label = (kind) => KINDS[kind][1];
 
-// Nothing is lost in either order. The line after the item is written again behind it, as after a line break: what the
-// browser typed there meanwhile shows right before the item, as when two browsers do this.
+// Nothing is lost in either order. The line after the item is written again behind it, as after a line break: the browser
+// takes what was typed there meanwhile along (besideTyping.ts in apps/web/src/editor).
 it.each(ORDERS)(
   "the iPad puts a person, a group, a page and dates in a line, in its middle and at its end, while the browser types around them: %s",
   async (order) => {
@@ -114,7 +114,7 @@ it.each(ORDERS)(
     await expectSame(
       page,
       kinds.flatMap((k) => [
-        `paragraph: start-mid${k} wbeforemid${k} one-mid${k} waftermid${k} ${label(k)}  two-mid${k} end-mid${k}`,
+        `paragraph: start-mid${k} wbeforemid${k} one-mid${k} ${label(k)}  two-mid${k} waftermid${k} end-mid${k}`,
         `paragraph: start-end${k} wbeforeend${k} one-end${k} ${label(k)} `,
       ]),
       { once: kinds.flatMap((k) => [`wbeforemid${k}`, `waftermid${k}`, `wbeforeend${k}`, `two-mid${k}`, `end-mid${k}`]) },
@@ -166,7 +166,7 @@ it.each(ORDERS)("the iPad shows a link as a chip while the browser types before 
       await tab.typeAt("alpha", " wend");
     },
   });
-  await expectSame(page, ["paragraph: start wbefore one wafter <plans> two end", "paragraph: alpha wend <beta> "], { once: ["wbefore", "wafter", "wend"] });
+  await expectSame(page, ["paragraph: start wbefore one <plans> two wafter end", "paragraph: alpha wend <beta> "], { once: ["wbefore", "wafter", "wend"] });
   expect(itemsOf(w, pageId)).toEqual([chip("plans"), chip("beta")]);
 });
 

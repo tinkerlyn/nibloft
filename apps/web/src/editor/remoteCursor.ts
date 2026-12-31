@@ -3,6 +3,7 @@ import type { Node } from "@tiptap/pm/model";
 import { Plugin, PluginKey, TextSelection, type EditorState, type Transaction } from "@tiptap/pm/state";
 import { relativePositionToAbsolutePosition, ySyncPluginKey } from "@tiptap/y-tiptap";
 import { createAbsolutePositionFromRelativePosition, type RelativePosition } from "yjs";
+import { besideTyping } from "./besideTyping";
 
 /** How many blocks of text other than this one hold exactly these words. */
 function othersWith(doc: Node, text: string, except: Node) {
@@ -65,5 +66,5 @@ export const RemoteCursor = Extension.create({
   name: "remoteCursor",
   // Before anything else adds to the change of others.
   priority: 10000,
-  addProseMirrorPlugins: () => [new Plugin({ key: new PluginKey("remoteCursor"), appendTransaction: keepCursor })],
+  addProseMirrorPlugins: () => [new Plugin({ key: new PluginKey("remoteCursor"), appendTransaction: keepCursor }), besideTyping()],
 });
