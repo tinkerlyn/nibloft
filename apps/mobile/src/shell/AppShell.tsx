@@ -557,7 +557,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
         ? sendRefused
           ? t("sync.refused")
           : t("sync.pending", { count })
-        : captures.length
+        : captures.length || replica.locked
           ? t("mobileSidebar.changesNotSent")
           : undefined;
   const badges = useMemo(() => {
@@ -1717,6 +1717,11 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
               ),
             ].join(" ")}
           />
+          {replica.locked && (
+            <View style={styles.held}>
+              <Text style={foreground}>{t("mobileSidebar.changesLocked")}</Text>
+            </View>
+          )}
           {captures.map((note) => (
             <View key={note.id} style={styles.held}>
               {!!note.input.title && (

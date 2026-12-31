@@ -1,21 +1,20 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Alert, Image, Pressable, StyleSheet, Text, View } from "react-native";
 import { connectionKeychain, type DroppedFile } from "../../../modules/connection-keychain";
-import { nibloftCore } from "../../../modules/nibloft-core";
 import { NativeMenuButton } from "../../../modules/popover";
 import { NativeShellSymbol } from "../../../modules/shell";
 import { useAccountPresentation } from "../../account/preferences/AccountProvider";
-import { accountKey, type AccountIdentity } from "../../connection/types";
+import type { AccountIdentity } from "../../connection/types";
 import { PageAction } from "../../design/PageAction";
 import { colors, hitTarget, radius, space, typography } from "../../design/tokens";
 import { useDownloadQueue, usePageReadiness } from "../../downloads/context";
-import { outOfRoom } from "../../downloads/messages";
 import { DiscoveryButton, DiscoveryText } from "../../library/DiscoveryViews";
 import { intlLocale } from "../../reuse/database";
 import type { PageFile } from "../../reuse/page-files";
 import { FileDropView } from "../files/FileDrop";
-import type { FileCellRuntime, PickResult, PickSource } from "../files/native";
+import type { PickResult, PickSource } from "../files/native";
 import { describeFileChange, formatFileSize } from "../files/refusals";
+import { useFilePreview } from "../files/useFilePreview";
 import { useFileCellRuntime, useItemFiles, useKeptFiles, useRefusedFileChanges } from "../files/useFileCells";
 import { filePickLimit, pageFilesPlace, type KeptFile } from "../files/uploads";
 import type { DatabaseSelection } from "../model";
@@ -57,7 +56,7 @@ export function FilesSection({ identity, selection, rowId, rowTitle, title, fold
   const target = useMemo(() => ({ selection, rowId, rowTitle }), [selection, rowId, rowTitle]);
   const canEdit = editable && list?.canEdit === true && !!runtime;
   const camera = useMemo(() => connectionKeychain.cameraAvailable(), []);
-  const open = usePreview(identity, selection.databaseId, rowId, runtime, online, setNotice);
+  const open = useFilePreview({ identity, databaseId: selection.databaseId, rowId, runtime, online, say: setNotice });
 
   // What was asked for on this page is asked about right here, once; later, "Changes not sent" does.
   const asked = useRef(new Set<string>());
@@ -330,72 +329,6 @@ function useThumbnail(rowId: string, id?: string) {
     };
   }, [queue, rowId, id, readiness]);
   return file && file.queue === queue && file.id === id ? file.uri : undefined;
-}
-
-/**
- * Opens a file with the system's viewer: the copy that was downloaded with the item, or the one kept here until it is sent. One
- * that isn't here yet is downloaded, and opens then, unless something else was opened meanwhile.
- */
-function usePreview(
-  identity: AccountIdentity,
-  databaseId: string,
-  rowId: string,
-  runtime: FileCellRuntime | undefined,
-  online: boolean,
-  say: (notice?: string) => void,
-) {
-  const { t } = useAccountPresentation();
-  const downloads = useDownloadQueue();
-  const readiness = usePageReadiness(rowId);
-  const noRoom = outOfRoom(readiness);
-  const [wanted, setWanted] = useState<{ id: string; name: string }>();
-  const live = useRef(true);
-  useEffect(() => {
-    live.current = true;
-    return () => {
-      live.current = false;
-    };
-  }, []);
-  const show = useCallback(
-    async (id: string, name: string) => {
-      const path = (await downloads?.readAsset(rowId, id)) ?? (await runtime?.uploads.localFile(databaseId, rowId, id));
-      if (!path || !live.current) return false;
-      await nibloftCore.previewDatabaseFile(path, name, accountKey(identity));
-      return true;
-    },
-    [downloads, runtime, databaseId, rowId, identity],
-  );
-  useEffect(() => {
-    if (!wanted) return;
-    let current = true;
-    void show(wanted.id, wanted.name).then(
-      (shown) => {
-        if (!current || !shown) return;
-        setWanted(undefined);
-        say(undefined);
-      },
-      () => undefined,
-    );
-    return () => {
-      current = false;
-    };
-  }, [wanted, readiness, show, say]);
-  useEffect(() => {
-    if (wanted) say(noRoom ? t(noRoom) : t("mobilePageFiles.opensLater", { name: wanted.name }));
-  }, [wanted, noRoom, say, t]);
-  return async (id: string, name: string) => {
-    say(undefined);
-    setWanted(undefined);
-    try {
-      if (await show(id, name)) return;
-      if (online) await downloads?.recordOpen(rowId);
-    } catch {
-      // Said below: it isn't here.
-    }
-    if (!live.current) return;
-    if (online && downloads) setWanted({ id, name });
-    else say(t("mobileSidebar.notDownloaded"));
-  };
 }
 
 const styles = StyleSheet.create({

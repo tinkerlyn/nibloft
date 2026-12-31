@@ -44,14 +44,50 @@ func checkInspector() -> [String] {
   narrow.app.window.addSubview(sheet.view)
   expectOneListener(narrow.content, inShell: false, "inspector, narrow")
 
-  // Swiped down, the sheet is closed for React too. Beside the page UIKit also hides it while the window changes size.
-  for (app, expected) in [(narrow.app, 1), (wide.app, 0)] {
+  // Swiped down, or closed with a tap on the page beside it, the inspector is closed for React too. Beside the page
+  // UIKit also hides it for a moment while the window changes size: then it is there again, or narrower than before.
+  func expectHidden(_ app: Harness, _ expected: Int, _ step: String, _ hide: (UISplitViewController) -> Void) {
     var hidden = 0
     app.shell.onShellEvent.handler = { if $0["action"] as? String == "inspectorHidden" { hidden += 1 } }
-    guard let split = app.root.children.compactMap({ $0 as? UISplitViewController }).first else { continue }
-    app.shell.splitViewController(split, didHide: .inspector)
-    if hidden != expected { failures.append("inspector, hidden by UIKit: \(hidden) events, not \(expected)") }
+    guard let split = app.root.children.compactMap({ $0 as? UISplitViewController }).first else { return }
+    hide(split)
+    spin()
+    if hidden != expected { failures.append("inspector, \(step): \(hidden) events, not \(expected)") }
   }
+  expectHidden(narrow.app, 1, "swiped down") { narrow.app.shell.splitViewController($0, didHide: .inspector) }
+  expectHidden(wide.app, 0, "hidden for a moment") { wide.app.shell.splitViewController($0, didHide: .inspector) }
+  expectHidden(wide.app, 0, "hidden while the window changes size") {
+    $0.hide(.inspector)
+    wide.app.shell.splitViewController($0, didHide: .inspector)
+    wide.app.resize(width: 900, height: 820, step: "inspector, smaller window")
+  }
+  wide.app.open(document)
+  wide.app.open(document, inspector: true)
+  expectHidden(wide.app, 1, "closed beside the page") {
+    $0.hide(.inspector)
+    wide.app.shell.splitViewController($0, didHide: .inspector)
+  }
+
+  // No second sheet opens beside the inspector's: a shortcut for the page closes it first. Beside the page it may stay.
+  func expectShortcut(_ id: String, inspector: Bool, narrow: Bool, _ expected: [String]) {
+    let app = start().app
+    if narrow { app.resize(width: 375, height: 820, step: "shortcut, narrow") }
+    app.open(document, inspector: inspector)
+    var events: [String] = []
+    app.shell.onShellEvent.handler = {
+      if let action = $0["action"] as? String, action == "inspectorHidden" || action == id { events.append(action) }
+    }
+    let split = app.root.children.compactMap { $0 as? UISplitViewController }.first
+    let key = UIKeyCommand(title: "", action: NSSelectorFromString("routeKey:"), input: "k", modifierFlags: .command, propertyList: id)
+    split?.perform(key.action!, with: key)
+    spin()
+    if events != expected { failures.append("shortcut \(id), inspector \(inspector), narrow \(narrow): \(events), not \(expected)") }
+  }
+  expectShortcut("capture", inspector: true, narrow: true, ["inspectorHidden", "capture"])
+  expectShortcut("inspector", inspector: true, narrow: true, ["inspector"])
+  expectShortcut("escape", inspector: true, narrow: true, ["escape"])
+  expectShortcut("capture", inspector: false, narrow: true, ["capture"])
+  expectShortcut("capture", inspector: true, narrow: false, ["capture"])
 
   // The window is made wide and narrow again: UIKit moves the column from the sheet to the split view and back.
   guard let column = narrow.content.superview?.superview else { return failures + ["inspector, narrow: no column"] }

@@ -33,6 +33,9 @@ const native = vi.hoisted(() => ({
   state: undefined as AppListener | undefined,
   alert: vi.fn<(_title: string, _message: string | undefined, _buttons: AlertAction[]) => void>(),
   interpolate: false,
+  downloads: undefined as unknown,
+  readiness: {},
+  preview: vi.fn(async () => {}),
   fileCells: { supported: false, runtime: undefined as unknown, kept: [] as unknown[] },
 }));
 
@@ -97,13 +100,17 @@ vi.mock("expo", () => ({
   requireNativeModule: () => ({}),
 }));
 vi.mock("../../src/downloads/context", () => ({
-  useDownloadQueue: () => undefined,
+  useDownloadQueue: () => native.downloads,
   useDownloadView: () => ({ pages: new Map() }),
+  usePageReadiness: () => native.readiness,
 }));
+vi.mock("../../modules/nibloft-core", () => ({ nibloftCore: { previewDatabaseFile: native.preview } }));
 vi.mock("../../src/sync/native", () => ({ nativePageId: () => "00000000-0000-4000-8000-000000000010" }));
 vi.mock("react-native-safe-area-context", () => ({ SafeAreaView: ({ children }: { children: ReactNode }) => children }));
 vi.mock("../../src/account/preferences/AccountProvider", () => ({
-  useAccountPreferences: () => ({ account: { identity: { userId: native.id }, displayName: "Riley" } }),
+  useAccountPreferences: () => ({
+    account: { identity: { issuer: "https://example.test", instanceId: "a".repeat(32), userId: native.id }, displayName: "Riley" },
+  }),
   useAccountPresentation: () => ({
     scheme: "light",
     dateOrder: "mdy",
@@ -760,14 +767,16 @@ describe("file cell editor", () => {
   async function render(value: { id: string; name: string }[] | null, online = true) {
     const setValue = vi.fn();
     const root = createRoot(container);
-    await act(async () =>
-      root.render(
-        <AdvancedCellContext.Provider value={{ model: undefined as never, selection, online, weekStartsOn: 1 }}>
-          <FileFields prop={{ id: "files", name: "Files" }} rowId="row-0" rowTitle="Morning log" value={value} setValue={setValue} />
-        </AdvancedCellContext.Provider>,
-      ),
-    );
-    return { setValue, unmount: () => act(async () => root.unmount()) };
+    const again = () =>
+      act(async () =>
+        root.render(
+          <AdvancedCellContext.Provider value={{ model: undefined as never, selection, online, weekStartsOn: 1 }}>
+            <FileFields prop={{ id: "files", name: "Files" }} rowId="row-0" rowTitle="Morning log" value={value} setValue={setValue} />
+          </AdvancedCellContext.Provider>,
+        ),
+      );
+    await again();
+    return { setValue, again, unmount: () => act(async () => root.unmount()) };
   }
   const button = (prefix: string) => [...native.buttons.keys()].find((label) => label.startsWith(prefix));
 
@@ -810,6 +819,43 @@ describe("file cell editor", () => {
     await act(async () => native.buttons.get('mobileDatabase.removeItem{"name":"waiting.txt"}')!());
     expect(remove).toHaveBeenCalledWith("waiting");
     await unmount();
+  });
+
+  it("downloads a file that isn't here yet and opens it then, and offline says why it can't", async () => {
+    native.interpolate = true;
+    let path: string | null = null;
+    const close = vi.fn();
+    const queue = {
+      readAsset: vi.fn(async (page: string) => (page === "row-0" ? path : null)),
+      recordOpen: vi.fn(async () => {}),
+      viewPage: vi.fn(() => close),
+    };
+    native.downloads = queue;
+    const open = () => act(async () => native.buttons.get(button('mobileDatabase.openItem{"name":"notes.txt"}')!)!());
+    try {
+      const value = [{ id: "a", name: "notes.txt" }];
+      const offline = await render(value, false);
+      await open();
+      expect(native.text.has("offline.unavailable")).toBe(true);
+      expect(queue.viewPage).not.toHaveBeenCalled();
+      await offline.unmount();
+      const { again, unmount } = await render(value);
+      await open();
+      expect(queue.viewPage).toHaveBeenCalledExactlyOnceWith("row-0");
+      expect(native.text.has('mobilePageFiles.opensLater{"name":"notes.txt"}')).toBe(true);
+      expect(native.preview).not.toHaveBeenCalled();
+      path = "/store/notes";
+      native.readiness = { status: "ready" };
+      await again();
+      await act(async () => {});
+      expect(native.preview).toHaveBeenCalledExactlyOnceWith("/store/notes", "notes.txt", expect.any(String));
+      // The item's files are kept while the editor is open, and only then.
+      expect(close).not.toHaveBeenCalled();
+      await unmount();
+      expect(close).toHaveBeenCalledOnce();
+    } finally {
+      native.downloads = undefined;
+    }
   });
 
   it("explains a full cell, a file too large to keep and an offline wait", async () => {

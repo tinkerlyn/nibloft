@@ -4924,6 +4924,7 @@ export const es: Catalogue = {
   "mobileSidebar.inspector": "Inspector",
   "mobileSidebar.forward": "Adelante",
   "mobileSidebar.changesNotSent": "Cambios sin enviar",
+  "mobileSidebar.changesLocked": "Algunos cambios hechos en este iPad no se envían porque ahora no puedes editar aquello a lo que pertenecen. Permanecen bloqueados en este iPad: no puedes abrirlos, copiarlos ni descartarlos. Se desbloquearán cuando vuelvas a tener acceso de edición.",
   "mobileSidebar.editFailed": "El iPad no pudo guardar este cambio, así que no se cambió nada. Inténtalo de nuevo. Si vuelve a fallar, cierra Nibloft y ábrelo otra vez.",
   "mobileSidebar.notAccepted": "El servidor no aceptó este cambio. Descártalo, mira cómo está ahora y vuelve a hacer el cambio.",
   "mobileSidebar.noPermission": "Ya no tienes permiso para cambiar esto. Pide acceso de edición o descarta el cambio.",

@@ -169,6 +169,7 @@ function mount(initialRole: "guest" | "member" = "guest", server?: ServerProfile
     }),
     readPendingPageCommands: async () => [],
     readNotSent: async () => [],
+    readChangesLocked: async () => false,
   });
   let current!: ReturnType<typeof useReplicaSidebar> & {
     showBrand: boolean;

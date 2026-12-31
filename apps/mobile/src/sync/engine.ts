@@ -1,7 +1,7 @@
 import { rowPlace } from "./rowPlace";
 import { guardCommit, storageTransaction } from "../storage/transaction";
 import type { RequestOptions } from "../connection/client";
-import { capturePermission, commandDeadlineChecks, editHeld, holdEdit, listedSpace, pendingAccessChange, reconcilePendingEdits, supportsPendingEdits, unappliedFileCell, visibleCommand, visibleFileCell, visibleFileChange, visibleInk } from "../policy/pending";
+import { capturePermission, commandDeadlineChecks, editHeld, hasHeldEdits, holdEdit, listedSpace, pendingAccessChange, reconcilePendingEdits, supportsPendingEdits, unappliedFileCell, visibleCommand, visibleFileCell, visibleFileChange, visibleInk } from "../policy/pending";
 import { canCreatePage } from "../sidebar/creationAccess";
 import { seedDocument } from "../document/drafts";
 import { endDocumentAccess, endDraftAccess, releaseTrashHold } from "../document/edit/access";
@@ -148,6 +148,7 @@ import {
   readHeldPersonalWork,
   releaseDocumentEdits,
   type HeldDocument,
+  hasDocumentEditHolds,
 } from "../policy/document-access";
 
 const stopping = new Set(["session_expired", "session_revoked", "needs_sign_in", "signed_out", "server_identity_changed", "identity_mismatch"]);
@@ -592,6 +593,19 @@ export class SyncEngine {
 
   };
 
+  /**
+   * Whether changes made here are locked, because the person may not edit what they belong to now. Which ones stays
+   * unsaid: locked changes can't be shown, copied or discarded (docs/CLIENT-POLICY.md, "Locked edits").
+   */
+  readChangesLocked = async () => {
+    await this.checkPolicyDeadlines();
+    if (this.frozen || this.replica.restoredFromBackup) return false;
+    return this.replica.readSnapshot(function* (tx) {
+      if ((yield* recoveryLocked(tx)) || !(yield* supportsPendingEdits(tx))) return false;
+      return (yield* hasHeldEdits(tx)) || (yield* hasDocumentEditHolds(tx));
+    });
+  };
+
   /** The shell uses pending targets for badges, dependent edits and waiting for new surfaces. */
   readPendingPageCommands = async () => {
     await this.checkPolicyDeadlines();
@@ -627,7 +641,7 @@ export class SyncEngine {
       if (
         changes.some(
           ({ table, key }) =>
-            table === "sync_frames" || table === "sync_outbox" || table === "file_page_outbox" || table === "sync_recovery" || table === documentEditHolds ||
+            table === "sync_frames" || table === "sync_outbox" || table === "file_page_outbox" || table === "sync_recovery" || table === documentEditHolds || table === pendingAccessChange ||
             (catalog && ["sidebar_revisions", "document_drafts", "document_trash", "sync_detached_updates"].includes(table)) || (table === "sync_catalog" && (catalog || key === "reset")),
         )
       )

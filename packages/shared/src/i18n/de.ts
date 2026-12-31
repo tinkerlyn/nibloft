@@ -4935,6 +4935,7 @@ export const de: Catalogue = {
   "mobileSidebar.inspector": "Inspektor",
   "mobileSidebar.forward": "Vorwärts",
   "mobileSidebar.changesNotSent": "Nicht gesendete Änderungen",
+  "mobileSidebar.changesLocked": "Einige Änderungen von diesem iPad werden nicht gesendet, weil du das, wozu sie gehören, zurzeit nicht bearbeiten darfst. Sie bleiben auf diesem iPad gesperrt: Du kannst sie weder öffnen noch kopieren oder verwerfen. Sie werden entsperrt, sobald du wieder Bearbeitungsrechte hast.",
   "mobileSidebar.editFailed": "Das iPad konnte diese Änderung nicht speichern, deshalb wurde nichts geändert. Versuche es noch einmal. Wenn es wieder nicht klappt, schließe Nibloft und öffne es erneut.",
   "mobileSidebar.notAccepted": "Der Server hat diese Änderung nicht angenommen. Verwirf sie, sieh dir den jetzigen Stand an und nimm die Änderung noch einmal vor.",
   "mobileSidebar.noPermission": "Du darfst das nicht mehr ändern. Bitte um Bearbeitungsrechte oder verwirf die Änderung.",

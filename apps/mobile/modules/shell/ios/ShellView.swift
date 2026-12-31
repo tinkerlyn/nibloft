@@ -155,7 +155,7 @@ final class ShellView: ExpoView, UISplitViewControllerDelegate, UIDropInteractio
       if !onInspector.isEmpty { DispatchQueue.main.async { [weak self] in self?.returnSheets() } }
     }
     sidebar.send = { [weak self] in self?.onShellEvent($0) }
-    split.send = { [weak self] id in self?.route(id) }
+    split.send = { [weak self] id in self?.routeShortcut(id) }
   }
 
   override func didMoveToWindow() {
@@ -440,6 +440,23 @@ final class ShellView: ExpoView, UISplitViewControllerDelegate, UIDropInteractio
     onShellEvent(["action": action])
   }
 
+  /// In a narrow window the inspector is a sheet, and a second one for the page can't open beside it: React Native would
+  /// take it for open, and no later shortcut would bring it. So the inspector closes first.
+  private func routeShortcut(_ id: String) {
+    guard split.isCollapsed, id != "inspector", id != "escape",
+          let sheet = split.presentedViewController, inspector.viewIfLoaded?.isDescendant(of: sheet.view) == true else { return route(id) }
+    // With something open on top of the inspector, that comes first.
+    guard sheet.presentedViewController == nil else { return }
+    let send = { [weak self] in
+      guard let self else { return }
+      onShellEvent(["action": "inspectorHidden"])
+      route(id)
+    }
+    // Without animation, so that what is typed right after the shortcut lands in what it opens.
+    UIView.performWithoutAnimation { split.hide(.inspector) }
+    if let closing = sheet.transitionCoordinator { closing.animate(alongsideTransition: nil) { _ in send() } } else { send() }
+  }
+
   private func setMinimumWindowSize(_ config: ShellConfiguration) {
     guard let width = config.metrics["windowMinWidth"], let height = config.metrics["windowMinHeight"],
           let restrictions = window?.windowScene?.sizeRestrictions else { return }
@@ -535,9 +552,23 @@ final class ShellView: ExpoView, UISplitViewControllerDelegate, UIDropInteractio
 
   func splitViewController(_ svc: UISplitViewController, didHide column: UISplitViewController.Column) {
     if column == .primary { reportSidebarVisibility() }
-    // The sheet was swiped down: React must know, or the next tap on the inspector's button would only close it "again".
-    // With more than one column UIKit also hides it for a moment while the window changes size.
-    if column == .inspector, split.isCollapsed, let config, config.inspector != "closed" { onShellEvent(["action": "inspectorHidden"]) }
+    if column == .inspector { reportInspectorHidden() }
+  }
+
+  /// The sheet was swiped down, or the page beside the inspector was tapped: React must know, or the next tap on the
+  /// inspector's button would only close it "again".
+  private func reportInspectorHidden() {
+    let report = { [weak self] in
+      guard let self, let config, config.inspector != "closed" else { return }
+      onShellEvent(["action": "inspectorHidden"])
+    }
+    if split.isCollapsed { return report() }
+    // Beside the page UIKit also hides it for a moment while the window changes size. That was nobody's wish.
+    let width = split.view.bounds.width
+    Timer.scheduledTimer(withTimeInterval: 0.3, repeats: false) { [weak self] _ in
+      guard let self, !split.isCollapsed, split.view.bounds.width == width, !split.isShowing(.inspector) else { return }
+      report()
+    }
   }
 
   private func reportSidebarVisibility() {
