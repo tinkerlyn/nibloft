@@ -2,7 +2,7 @@ import { atLeast, COMPUTED_TYPES, type DatabaseProperty, type DatabaseRow, type 
 import { namedInPart, narrowDatabase } from "@nibloft/shared/narrow-database";
 import type { PresentationDocument } from "@nibloft/shared/presentation";
 import { eq } from "drizzle-orm";
-import { canReadAs, collectPeople, enrichRows, keepReadableRelations, listProperties, readableColumns, toRow, type CanRead } from "./databases.js";
+import { canReadAs, collectPeople, enrichRows, keepReadableRelations, listProperties, readableColumns, toRow, withoutButtonSteps, type CanRead } from "./databases.js";
 import type { DbLike } from "./db/index.js";
 import { pages, users } from "./db/schema.js";
 import { notFound } from "./http.js";
@@ -38,7 +38,7 @@ export function narrowedTo(
   const known = named.people.size ? knownTo(db, userId) : null;
   const seen = rows.map(({ values }) => ({ values: { ...values } }));
   keepReadableRelations(db, properties, seen, canRead);
-  return narrowDatabase(
+  const part = narrowDatabase(
     {
       properties,
       document,
@@ -47,6 +47,7 @@ export function narrowedTo(
     },
     { row: readable, person: (id) => !known || known.has(id), database: readable, gone: (id) => canRead.knows(null, id, databaseId) },
   );
+  return { ...part, properties: withoutButtonSteps(part.properties) };
 }
 
 /**

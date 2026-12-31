@@ -271,3 +271,5 @@ Newest last. Keep this list up to date with each significant change.
   added from Photos, the camera, the Files app or by dragging, looked at, renamed and deleted, and are sent later.
 - 2026-12-30: "Customise page" in the iPad app changes all that the web's does, also without a connection: the tabs with their
   columns, the header with its pinned properties, layouts for the rows with certain values, and sections with views. Sections of plugins, which the iPad can't show yet, stay.
+- 2026-12-31: somebody who was given only a row of a database is no longer sent the steps of the database's buttons, such as the
+  address of a webhook. They can press the buttons as before.
