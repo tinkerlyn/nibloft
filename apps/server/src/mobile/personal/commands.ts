@@ -108,7 +108,10 @@ export function personalHandlers(app: FastifyInstance, liveUpdates: LiveTaskUpda
         // As in the browser, only their own notices: an id of anybody else's, or of none, changes nothing.
         if (command.type === "notices.read") markRead(tx, userId, command.payload.ids, then);
         else if (command.type === "notices.done") markDone(tx, userId, command.payload.ids, then);
-        else if (command.type === "notices.later") putOff(tx, userId, command.payload.ids, command.payload.until === null ? null : new Date(command.payload.until), then);
+        else if (command.type === "notices.later") {
+          const { ids, until } = command.payload;
+          putOff(tx, userId, ids, until === null ? null : new Date(until), new Date(now), then);
+        }
         else {
           const { payload } = command;
           if (command.type === "page.watch") requireWatchable(tx, userId, id);

@@ -110,6 +110,8 @@ A `notice` holds what the browser says of it, read with the account's rights at 
 
 The frames carry times (`came`, `laterUntil`, `doneAt`) and `read`; the device works out with `noticeState` which list a notice is in, so nothing is sent when one comes back from "later". Reminders that aren't done stay `reminder` frames, with `laterUntil`, `databaseId` and `source` where they have them; done ones are `notice` frames of the kind `reminder`. A device is sent the latest 300 that are open or put off and the latest 50 that are done (`DEVICE_NOTICES`). If there are more open ones, `limited` names the category `notifications`.
 
+`kind`, the `sign` of a reaction and the `color` of an option may be ones that a device doesn't know yet, and a notice may say more than it knows. Keep such a frame as it came: its fingerprint belongs to the baseline, and an update may know it.
+
 ### Comments on offline pages
 
 Use `POST /comments/pages` with the last sequence for each cached page. A changed head appears in `{ incarnation, changed: [{ id, sequence }], unavailable: [id] }`. Every supplied page is checked for live access, including those with a matching sequence. Remove cached threads and drop the stored sequence for every unavailable page. Probe that page without a sequence when it becomes available again. Trash and restore may leave the sequence unchanged. Unchanged heads are omitted and need no thread read.
@@ -141,7 +143,7 @@ Use the S06 envelope for every command, including a lowercase UUIDv7, `base` and
 | `notification.read` | `{ id }` | `read` | Own the notification and read its page. |
 | `notification.dismiss` | `{ id }` | `dismissed` | Own the notification and read its page. |
 | `notices.read`, `notices.done` | `{ id: "notices", ids }`, up to 1,000 | Empty. | Own the notices. An ID of anybody else's changes nothing, and the answer doesn't say so. |
-| `notices.later` | `{ id: "notices", ids, until }`. `null` brings them back. | Empty. | The same. |
+| `notices.later` | `{ id: "notices", ids, until }`. `null` brings them back. | Empty. | The same. What was put off, brought back or read after the command was made stays; one that was only read is still put off if `until` hasn't passed. |
 | `page.watch` | `{ id: pageId, watching }` | Empty. The outcome includes `watching`, what counts now. | Read the page or item. Refused alike whether it doesn't exist or can't be read. |
 | `view.watch` | `{ id: viewId, databaseId, watching }`, with the database that the view is of | Empty. The outcome includes `watching`, what counts now. | To watch: open the view, and its database is the one named. Refused alike otherwise; one that needs the page it is shown on is refused as `validation`. Stopping is answered alike for any ID. |
 

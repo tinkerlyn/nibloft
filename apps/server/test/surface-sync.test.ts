@@ -29,7 +29,7 @@ import {
   type SurfacePageType,
   type SurfaceOpResult,
 } from "@nibloft/surface";
-import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
+import { accessReads, Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 import { purgeSurfaces, projectSurfaceText } from "../src/surface-maintenance.js";
 import { surfaceReadLimit } from "../src/surface-reads.js";
 import { RETENTION_MS, idBytes } from "../src/surface-store.js";
@@ -1315,10 +1315,10 @@ describe("surface notifications and concurrency", () => {
 
     applied(await mutate(a, [newItem(a.scopes[0].id)]));
     const prepare = vi.spyOn(sqlite, "prepare");
-    app.liveEvents.flush();
+    const reads = await accessReads(app.db, () => app.liveEvents.flush());
     expect(Object.fromEntries(writes)).toEqual({ [grouped]: 4, [shared]: 4 });
     // Before: two credential and role lookups for each of the 188 streams.
-    expect(prepare.mock.calls.length).toBeLessThan(40);
+    expect(prepare.mock.calls.length + reads).toBeLessThan(40);
   });
 
   it("maintains strictly ordered row seqs across concurrent operations and detaches authors without changing revisions", async () => {

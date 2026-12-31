@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FastifyInstance } from "fastify";
 import type { ServerResponse } from "node:http";
-import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
+import { accessReads, Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 
 let app: FastifyInstance;
 let boris: Client;
@@ -142,15 +142,15 @@ describe("live events", () => {
     const queries = async (count: number) => {
       for (let i = 0; i < count; i++) await boris.createPage(space, `Page ${i}`, top);
       const prepare = vi.spyOn(app.db.$client, "prepare");
-      app.liveEvents.flush();
+      const reads = await accessReads(app.db, () => app.liveEvents.flush());
       const { length } = prepare.mock.calls;
       prepare.mockRestore();
-      return length;
+      return { length, reads };
     };
-    // Statements that are prepared once and kept are not counted.
+    // Of the statements that are prepared once and kept, only the reads of rights are counted.
     await queries(1);
     const one = await queries(1);
-    expect(await queries(25)).toBe(one);
+    expect(await queries(25)).toEqual(one);
     expect(eveTab).toEqual([]);
   });
 

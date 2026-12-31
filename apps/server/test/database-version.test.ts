@@ -1,7 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
 import type { DatabaseData } from "@nibloft/shared";
-import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
+import { accessReads, Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 
 // The app refreshes an open database now and then: "not modified" while nothing it shows changed.
 let app: FastifyInstance;
@@ -110,11 +110,10 @@ describe("database version", () => {
       const course = (await boris.post(`/api/databases/${courses.id}/rows`, { values: {}, title: `Cours ${i}` })).json().row.id;
       await boris.post(`/api/databases/${lectures.id}/rows`, { values: { [relation]: [course] }, title: `Séance ${i}` });
     }
-    const prepare = vi.spyOn(app.db.$client, "prepare");
-    const loaded = (await boris.get(`/api/databases/${lectures.id}`)).json().database;
-    const chains = prepare.mock.calls.filter(([source]) => String(source).includes("WITH RECURSIVE chain")).length;
-    prepare.mockRestore();
+    let loaded!: { related: object };
+    const reads = await accessReads(app.db, async () => (loaded = (await boris.get(`/api/databases/${lectures.id}`)).json().database));
     expect(Object.keys(loaded.related)).toHaveLength(30);
-    expect(chains).toBeLessThan(10);
+    expect(reads).toBeGreaterThan(0);
+    expect(reads).toBeLessThan(10);
   });
 });

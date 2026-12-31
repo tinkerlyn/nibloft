@@ -16,7 +16,7 @@ import { insertFilePageRecord } from "../src/file-pages.js";
 import { patchPolicy } from "../src/policy.js";
 import { recordChanges } from "../src/row-changes.js";
 import { storageUsage } from "../src/storage-quota.js";
-import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
+import { accessReads, Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 import { snapshot, pull } from "./fixtures/mobile-changes.js";
 import { bearer, PATH, signInDevice } from "./mobile-session-helpers.js";
 import { fakeS3Env, startFakeS3 } from "./s3-fake.js";
@@ -420,11 +420,10 @@ describe("File page HTTP creation", () => {
         insertFilePageRecord(tx, { ...page, id: randomUUID() });
       }
     });
-    const prepare = vi.spyOn(app.db.$client, "prepare");
-    app.liveEvents.flush();
-    const chains = prepare.mock.calls.filter(([source]) => String(source).includes("WITH RECURSIVE chain")).length;
+    const reads = await accessReads(app.db, () => app.liveEvents.flush());
     // One check per open tab for the database, and one per open tab for the parent: not one per File.
-    expect(chains).toBeLessThanOrEqual(2 * tabs.length);
+    expect(reads).toBeGreaterThan(0);
+    expect(reads).toBeLessThanOrEqual(2 * tabs.length);
     expect(tabs[0]).toEqual(
       expect.arrayContaining([
         { type: "page", pageId: db },
