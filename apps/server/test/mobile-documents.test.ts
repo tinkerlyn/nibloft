@@ -131,7 +131,7 @@ const documentChanges = (id = page) => scalar<string | undefined>("SELECT CAST(s
 
 function seedBody(doc: Y.Doc, id = page) {
   const { state, json } = encodeContent(doc);
-  const text = contentSearchText(app.db, json);
+  const text = contentSearchText(json);
   app.db.$client.prepare("UPDATE pages SET content_state = ?, content_json = ?, content_text = ? WHERE id = ?").run(state, JSON.stringify(json), text, id);
   return state;
 }

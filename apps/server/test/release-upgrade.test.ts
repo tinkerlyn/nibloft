@@ -16,12 +16,12 @@ import { makeTestTempDir, removeTestTempDirSync } from "../../../scripts/test-te
 import { buildApp } from "../src/app.js";
 import { loadConfig } from "../src/config.js";
 import { newToken } from "../src/auth/tokens.js";
-import { readContent } from "../src/collab.js";
+import { contentSearchText, readContent } from "../src/collab.js";
 import { openDb } from "../src/db/index.js";
 import { withLocale } from "../src/i18n.js";
 import { countUnread, readInbox } from "../src/inbox.js";
 import * as projection from "../src/mobile/database/projection.js";
-import { cleanPageLinks } from "../src/page-links.js";
+import { cleanPageLinks, listSearchTexts } from "../src/page-links.js";
 import { effectivePolicy, workspaceScope } from "../src/policy.js";
 import { changesOfDatabase, recordedSince } from "../src/row-change-log.js";
 import { captureScopedBackup, verifyScopedBackup } from "../src/scoped-backup.js";
@@ -1034,6 +1034,63 @@ describe.each(releases)("a database of $version", ({ version, facts, lastMigrati
 });
 
 /**
+ * The released versions put the titles of linked pages into the text for the search. After the upgrade a page is found by them
+ * only for those who may read them, also while the texts wait to be made again.
+ */
+it.each([
+  { version: "v0.4.0", facts: v040 as unknown as Facts },
+  { version: "v0.5.0", facts: v050 as unknown as Facts },
+])("searches the texts that $version stored, before and after they are made again", async ({ version, facts: { pages, cookies, generatedAt } }) => {
+  const release = fileURLToPath(new URL(`./fixtures/release-${version}`, import.meta.url));
+  vi.useFakeTimers({ toFake: ["Date"], now: generatedAt + 60_000 });
+  const dir = makeTestTempDir("nibloft-release-search-");
+  const file = path.join(dir, "nibloft.db");
+  fs.writeFileSync(file, gunzipSync(fs.readFileSync(path.join(release, "nibloft.db.gz"))));
+  fs.copyFileSync(path.join(release, "nibloft.db.mobile-generation"), `${file}.mobile-generation`);
+  fs.cpSync(path.join(release, "files"), dir, { recursive: true });
+  const titles = readFile(file, (db) => {
+    const title = db.prepare<[string], string>("SELECT title FROM pages WHERE id = ?").pluck();
+    const [open, hidden] = [title.get(pages.child)!, title.get(pages.confidential)!];
+    const content = body(line(text("Quokka "), { type: "pageLink", attrs: { pageId: pages.child } }, text(" and "), { type: "pageLink", attrs: { pageId: pages.confidential } }));
+    storeText(db, pages.plan, content, `Quokka ${open} and ${hidden}`);
+    return { open, hidden };
+  });
+  const config = loadConfig({ APP_SECRET: "release-fixture-secret", APP_URL: "http://localhost:3000", DATA_DIR: dir, DEMO_PAGE: "false", UPDATE_CHECK: "false" });
+  // A server that was stopped when it had listed the texts.
+  const first = openDb(file);
+  listSearchTexts(first);
+  const waiting = "SELECT count(*) FROM page_link_work";
+  expect(first.$client.prepare("SELECT page_id FROM page_link_work").pluck().all()).toContain(pages.plan);
+  first.$client.close();
+  const app = await buildApp({ db: openDb(file), config, mailSender: async () => undefined });
+  try {
+    const finds = async (name: "admin" | "reader", q: string) => {
+      const client = new Client(app);
+      client.cookie = cookies[name];
+      const answer = await client.get(`/api/search?${new URLSearchParams({ q })}`);
+      expect(answer.statusCode, answer.body).toBe(200);
+      return (answer.json().results as { id: string }[]).map(({ id }) => id).includes(pages.plan);
+    };
+    const check = async () => {
+      for (const name of ["admin", "reader"] as const) {
+        expect(await finds(name, "quokka"), name).toBe(true);
+        expect(await finds(name, `quokka ${titles.open}`), name).toBe(true);
+      }
+      expect(await finds("admin", `quokka ${titles.hidden}`)).toBe(true);
+      expect(await finds("reader", `quokka ${titles.hidden}`)).toBe(false);
+    };
+    await check();
+    await expect.poll(() => app.db.$client.prepare(waiting).pluck().get(), { timeout: 20_000 }).toBe(0);
+    await check();
+    const stored = app.db.$client.prepare("SELECT content_json, content_text FROM pages WHERE content_json IS NOT NULL").all() as Record<string, string>[];
+    for (const { content_json, content_text } of stored) expect(content_text ?? "").toBe(contentSearchText(JSON.parse(content_json!) as never));
+  } finally {
+    await app.close();
+    vi.useRealTimers();
+  }
+});
+
+/**
  * Links as the released versions stored them, with the title of their page, in texts of all kinds: they lose the title,
  * and nothing else changes for anybody who may see the pages.
  */
@@ -1058,7 +1115,7 @@ it("takes the titles out of links stored by v0.4.0, and shows them to those who 
   const holders = [pages.plan, pages.child, pages.template, pages.trashed, pages.confidential, pages.synced, pages.supplier, pages.locked];
   const about = (db: Database.Database) => ({
     pages: db
-      .prepare("SELECT id, parent_id, title, position, created_at, updated_at, updated_by, created_by, deleted_at, content_text FROM pages ORDER BY id")
+      .prepare("SELECT id, parent_id, title, position, created_at, updated_at, updated_by, created_by, deleted_at FROM pages ORDER BY id")
       .all(),
     versions: db.prepare("SELECT id, page_id, title, authors, created_at FROM page_snapshots ORDER BY id").all(),
     links: db.prepare("SELECT id FROM pages WHERE instr(content_json, 'pageLink') ORDER BY id").pluck().all(),

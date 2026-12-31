@@ -91,7 +91,7 @@ describe("search index", () => {
     for (const id of created.slice(0, 3)) app.db.$client.prepare("DELETE FROM pages WHERE id = ?").run(id);
     app.db.$client.exec("VACUUM");
     await boris.patch(`/api/pages/${created[4]}`, { title: "Page 4 narwhal" });
-    expect(await ids("walrus")).toEqual([created[3], created[5]].sort((a, b) => created.indexOf(a) - created.indexOf(b)));
+    expect(await ids("walrus")).toEqual([created[5], created[3]]);
     expect(await ids("narwhal")).toEqual([created[4]]);
     expectConsistent(app.db.$client);
   });

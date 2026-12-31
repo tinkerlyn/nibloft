@@ -121,7 +121,7 @@ function writePage(db: Db, values: typeof pages.$inferInsert, content?: N) {
     const doc = new Y.Doc();
     setProsemirrorJSON(doc, content);
     const { state, json } = encodeContent(doc);
-    extra = { contentState: state, contentJson: json, contentText: contentSearchText(db, json) };
+    extra = { contentState: state, contentJson: json, contentText: contentSearchText(json) };
   }
   db.insert(pages)
     .values({ ...values, ...extra })

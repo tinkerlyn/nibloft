@@ -19,7 +19,7 @@ import { columnsAsSent, getRowPage, listProperties, toRow, toViewInfo } from "./
 import type { DbLike } from "./db/index.js";
 import { databasePresentations, databaseViews } from "./db/schema.js";
 import { HttpError, notFound } from "./http.js";
-import { narrowedToRow } from "./narrowing.js";
+import { limitedKeys, narrowedToRow, searchKeysAgain } from "./narrowing.js";
 import { checkConditionValues } from "./option-conditions.js";
 import { databaseAccess, getPageRole, requirePageRole } from "./permissions.js";
 import { requireDatabase, requireRow } from "./row-creation.js";
@@ -290,10 +290,13 @@ export function savePresentation(
   if (input.document) checkReferences(db, userId, databaseId, input.document, withoutClosed(stored.document, opens));
   const document = input.document && withClosed(stored.document, input.document, opens);
   const next = { version: stored.version + 1, document, changedBy: userId, changedAt: new Date() };
+  const keys = () => [...limitedKeys(db, databaseId, listProperties(db, databaseId))].sort().join();
+  const before = keys();
   db.insert(databasePresentations)
     .values({ databaseId, ...next })
     .onConflictDoUpdate({ target: databasePresentations.databaseId, set: next })
     .run();
+  if (keys() !== before) searchKeysAgain(db, databaseId);
   settleViews(db, userId, databaseId, stored.document, next.document);
   settleSectionViews(db, databaseId, next.document);
   return { version: next.version, document: input.document };

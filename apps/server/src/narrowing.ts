@@ -1,7 +1,7 @@
 import { atLeast, COMPUTED_TYPES, type DatabaseProperty, type DatabaseRow, type PageRole } from "@nibloft/shared";
 import { namedInPart, narrowDatabase } from "@nibloft/shared/narrow-database";
 import type { PresentationDocument } from "@nibloft/shared/presentation";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { canReadAs, collectPeople, enrichRows, keepReadableRelations, listProperties, readableColumns, toRow, withoutButtonSteps, withoutFormula, type CanRead } from "./databases.js";
 import type { DbLike } from "./db/index.js";
 import { pages, users } from "./db/schema.js";
@@ -59,6 +59,19 @@ export function narrowedTo(
 export function limitedColumns(db: DbLike, databaseId: string, properties: readonly Pick<DatabaseProperty, "id" | "type">[]): Set<string> {
   const conditions = storedPresentation(db, databaseId).document?.properties ?? {};
   return new Set(properties.filter(({ id, type }) => COMPUTED_TYPES.includes(type) && Object.hasOwn(conditions, id)).map(({ id }) => id));
+}
+
+/** The ID columns of a database whose keys not everybody gets who may read a row. They stay out of its text for the search. */
+export const limitedKeys = (db: DbLike, databaseId: string, properties: readonly Pick<DatabaseProperty, "id" | "type">[]) =>
+  limitedColumns(
+    db,
+    databaseId,
+    properties.filter(({ type }) => type === "unique_id"),
+  );
+
+/** Has the text of all rows of a database for the search made again: which keys belong in it has changed. */
+export function searchKeysAgain(db: DbLike, databaseId: string) {
+  db.run(sql`INSERT OR IGNORE INTO search_stale (page_id) SELECT id FROM pages WHERE parent_id = ${databaseId} AND kind = 'row'`);
 }
 
 /** The same for one row, by its id. Whether they may read it is the caller's to check, who knows their role on it. */

@@ -6,7 +6,7 @@ import { HocuspocusProvider, HocuspocusProviderWebsocket } from "@hocuspocus/pro
 import { eq } from "drizzle-orm";
 import WebSocket from "ws";
 import * as Y from "yjs";
-import { writeContent } from "../src/collab.js";
+import { writeContent, contentSearchText } from "../src/collab.js";
 import { pageLinkWork, pages } from "../src/db/schema.js";
 import { recordSnapshot } from "../src/history.js";
 import { cleanPageLinks, createLinkCleaner } from "../src/page-links.js";
@@ -134,8 +134,9 @@ describe("the title of a page somebody may not see", () => {
     expect(JSON.parse(ok(await alice.get("/api/search?q=Acme"))).results).toEqual([]);
     expect(ok(await boris.get(`/api/pages/${page}/content?format=markdown`))).toContain(HIDDEN);
     expect(ok(await boris.get("/api/search?q=Acme"))).toContain(page);
-    // Only the page itself and the search index, which checks each reader, hold it.
-    expect(placesOf(app.db.$client, "Acme").filter((place) => !/^(pages\.(title|content_text)|pages_fts|audit)/.test(place))).toEqual([]);
+    // Only the page itself holds it: its own title, and that in the search index.
+    expect(placesOf(app.db.$client, "Acme").filter((place) => !/^(pages\.title|pages_fts|audit)/.test(place))).toEqual([]);
+    expect(app.db.$client.prepare("SELECT page_id FROM pages_fts WHERE pages_fts MATCH 'acme'").pluck().all()).toEqual([hidden]);
   });
 
   it("is not kept when an editor of an older version writes it into an open page", async () => {
@@ -153,7 +154,7 @@ describe("the title of a page somebody may not see", () => {
     // The open page loses it as well, on every screen.
     await expect.poll(() => bytes(mine).includes("Acme"), { timeout: 5000 }).toBe(false);
     expect(bytes(await join(alice))).not.toContain("Acme");
-    expect(placesOf(app.db.$client, "Acme").filter((place) => place.startsWith("pages."))).toEqual(["pages.title", "pages.content_text"]);
+    expect(placesOf(app.db.$client, "Acme").filter((place) => place.startsWith("pages."))).toEqual(["pages.title"]);
   });
 });
 
@@ -187,7 +188,8 @@ describe("links stored with titles by an older version", () => {
   const kept = () => app.db.$client.prepare("SELECT id, title, position, updated_at, updated_by, created_at, content_text FROM pages ORDER BY id").all();
 
   it("are cleaned once, and nothing else of the page changes", async () => {
-    storeText(app.db.$client, page, links([line(titled(null, "Broken"))]), "See the title");
+    const searched = contentSearchText(links([line(titled(null, "Broken"))]));
+    storeText(app.db.$client, page, links([line(titled(null, "Broken"))]), searched);
     app.db.$client
       .prepare("INSERT INTO page_snapshots (id, page_id, title, content, authors, created_at) VALUES ('version', ?, 'Agenda', ?, ?, 5)")
       .run(page, JSON.stringify(links()), JSON.stringify([await alice.id()]));
@@ -226,11 +228,15 @@ describe("links stored with titles by an older version", () => {
   it("are read without titles while they wait", async () => {
     storeText(app.db.$client, page, links());
     enqueue(page);
-    for (const path of [`/api/pages/${page}/content`, `/api/pages/${page}/content?format=markdown`, "/api/search?q=today"]) {
+    const read = async (path: string) => {
       const answer = ok(await alice.get(path));
       expect([path, answer.includes("Acme"), answer.includes(STALE)]).toEqual([path, false, false]);
-    }
+    };
+    for (const path of [`/api/pages/${page}/content`, `/api/pages/${page}/content?format=markdown`]) await read(path);
     expect(waiting()).toEqual([page]);
+    // The search makes the texts it needs.
+    await read("/api/search?q=today");
+    expect(waiting()).toEqual([]);
   });
 
   it("are cleaned in the background, on from where a stopped server was, and past a page that can't be read", async () => {

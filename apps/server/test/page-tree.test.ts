@@ -194,7 +194,9 @@ it("reads the tree, the lists of databases and the background queues from their 
   const plan = (source: string, params: unknown[] | Record<string, unknown>) =>
     (db.$client.prepare(`EXPLAIN QUERY PLAN ${source}`).all(params) as { detail: string }[]).map((r) => r.detail).join("\n");
   for (const source of statements) {
-    const params = source.includes("@reachPages") ? { reachPages: "[]", reachSpaces: "[]", reachToken: null } : source.match(/\?/g)!.map(() => "x");
+    const params = source.includes("@reachPages")
+      ? { reachPages: "[]", reachSpaces: "[]", reachClosed: "[]", reachToken: null }
+      : source.match(/\?/g)!.map(() => "x");
     expect(plan(source, params), source).toMatch(/SEARCH (p|pages) USING INDEX pages_tree_idx \(kind=\?/);
   }
   expect(parents).toHaveLength(1);
