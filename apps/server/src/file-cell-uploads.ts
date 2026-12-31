@@ -13,6 +13,9 @@ import { HttpError, notFound, parseBody } from "./http.js";
 import { assertUnlocked } from "./locks.js";
 import { sha256OfFile } from "./pdf.js";
 import { recheckRequest } from "./request-credentials.js";
+import { listProperties } from "./databases.js";
+import { columnsToWrite } from "./narrowing.js";
+import { databaseAccess } from "./permissions.js";
 import { prepareRowEdit, requireRow, writeRowEdit } from "./row-creation.js";
 import { checkWorkspaceStorageCapacity, writeStoredAttachment } from "./storage-quota.js";
 import { requestChange } from "./change-context.js";
@@ -45,6 +48,11 @@ export function requireFileCell(tx: DbLike, userId: string, databaseId: string, 
     .where(and(eq(databaseProperties.id, propertyId), eq(databaseProperties.databaseId, databaseId), eq(databaseProperties.type, "file")))
     .get();
   if (!property) throw notFound();
+  // A column they aren't sent is refused before the file is read, like one that doesn't exist.
+  if (databaseAccess(tx, userId, databaseId)?.kind === "part") {
+    const sent = columnsToWrite(tx, userId, databaseId, rowId, listProperties(tx, databaseId), () => ({}));
+    if (!sent.some(({ id }) => id === property.id)) throw notFound();
+  }
   return page;
 }
 

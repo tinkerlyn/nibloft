@@ -13,6 +13,7 @@ import { pageTitle } from "../lib/tree";
 import { keyedTitle } from "./blocked";
 import { cellMutation, dbKey, nameChosen, rowKey, type RowData } from "./hooks";
 import { OptionChip } from "./OptionPicker";
+import { projectOf } from "./rowRights";
 
 /** What the link dialog does once somebody has chosen. It stays open when the server refuses, which says why. */
 export interface LinkActions {
@@ -55,6 +56,8 @@ export function RowLinks({
   );
   const groups = linkGroups(properties, row.values, [...links.rows, ...named]);
   const editable = links.editable && !locked;
+  // Somebody who can add items in some projects only adds them to that of this one, if it is among them.
+  const project = data.createIn && projectOf(data, row);
   const shown = groups.filter(({ rows }) => rows.length);
   if (!shown.length && !editable) return null;
   const waiting = groups.find(({ role }) => role === "blockedBy")?.rows.filter(({ holdsUp }) => holdsUp) ?? [];
@@ -80,6 +83,7 @@ export function RowLinks({
       const values = newLinkedValues(properties, row, role);
       if (!values) return;
       const { column, linked } = ids(role);
+      if (project) values[data.accessPropertyId!] = [project];
       // After the last sub-item; elsewhere last, like a row added to the table.
       const after = role === "children" ? (groups.find((group) => group.role === role)!.rows.at(-1)?.id ?? row.id) : undefined;
       const made = await createRow(databaseId, { title, values, ...(after && { after }) });
@@ -172,7 +176,7 @@ export function RowLinks({
           // Offered while the item isn't closed already.
           closing={isClosedCategory(statusGroupOf(statusOf(data))) ? [] : closingOptions(properties, row.values)}
           limit={MAX_LINKED_ROWS}
-          creates={!template}
+          creates={!template && (!data.limits || !!project)}
           actions={actions}
           onClose={close}
         />

@@ -103,12 +103,31 @@ const endDay = (v: CellValue | undefined): string | null => {
 /**
  * When "move the rows it blocks" is on and a row's date moved, the rows it blocks (and the rows they block, and so
  * on) move by as many days, so the gaps between them stay. Each row moves once. Returns the ids of the rows moved.
+ *
+ * `movable`: which rows whoever moved the date may change, if not all. Another one stays where it is, and with it what waits for it.
+ * A row that moved because of a hidden one in between would tell of that one.
  */
-export function shiftDependents(db: DbLike, databaseId: string, properties: DatabaseProperty[], rowId: string, before: Props, after: Props): string[] {
-  return tidying("date_shift", () => moveDates(db, databaseId, properties, rowId, before, after));
+export function shiftDependents(
+  db: DbLike,
+  databaseId: string,
+  properties: DatabaseProperty[],
+  rowId: string,
+  before: Props,
+  after: Props,
+  movable: () => ((rowId: string) => boolean) | undefined = () => undefined,
+): string[] {
+  return tidying("date_shift", () => moveDates(db, databaseId, properties, rowId, before, after, movable));
 }
 
-function moveDates(db: DbLike, databaseId: string, properties: DatabaseProperty[], rowId: string, before: Props, after: Props): string[] {
+function moveDates(
+  db: DbLike,
+  databaseId: string,
+  properties: DatabaseProperty[],
+  rowId: string,
+  before: Props,
+  after: Props,
+  movable: () => ((rowId: string) => boolean) | undefined,
+): string[] {
   const deps = dependencyProps(properties);
   if (!deps?.blocks.config.shiftDependents) return [];
   const moved: string[] = [];
@@ -117,6 +136,7 @@ function moveDates(db: DbLike, databaseId: string, properties: DatabaseProperty[
     const to = endDay(after[date.id]);
     if (!from || !to || from === to) continue;
     const days = daysBetween(from, to);
+    const mayMove = movable();
     const seen = new Set([rowId]);
     let wave = idsOf(after, deps.blocks.id);
     for (let depth = 0; wave.length && depth < MAX_CHAIN_DEPTH; depth++) {
@@ -137,6 +157,7 @@ function moveDates(db: DbLike, databaseId: string, properties: DatabaseProperty[
       for (const r of found) {
         if (seen.has(r.id)) continue;
         seen.add(r.id);
+        if (mayMove && !mayMove(r.id)) continue;
         const props = { ...(r.props ?? {}) } as Props;
         const v = props[date.id] as DateValue | undefined;
         if (v?.start) {

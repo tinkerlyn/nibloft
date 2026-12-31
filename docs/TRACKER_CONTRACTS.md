@@ -1504,7 +1504,8 @@ the trash, and rows they may not read. **A write never removes those, and its an
 
 **On the server** both go through `linkWrites` (`link-writes.ts`), in `prepareRowEdit`, so every way of writing an existing
 row has them. It reads the cell in the turn that writes it. `cellEntries` says what somebody is sent of a cell, by
-`canReadAs`; C28.4 changes nothing here once it lets partial readers write links.
+`canReadAs`. Which of its entries come and go, as its writer sees them, is `edit`: what somebody with rights on a part may do is
+asked of that ([Writing with rights on a part](#writing-with-rights-on-a-part)), so a refusal tells of no hidden entry.
 
 - The limits and rules (500, one entry only, circles, the other side) are checked on the result. The 500 count what the
   writer can see, and only when something is added, so that a refusal doesn't tell of the others and an overfull cell can
@@ -1683,7 +1684,7 @@ type DatabaseAccess =
   database: title, columns, list of rows, live events, device copy.
 - The role of a single row comes from `getPageRole` of the row. In an answer it is `role` on the row where it is higher than the
   database's, and `roleOfRow(database, row)` (shared) reads it: a button that changes a row asks that, one that makes a row or
-  changes the order or a column asks `database.role`.
+  changes the order asks `mayMakeRows` (web), and one that changes a column asks `database.role`.
 - A part is asked for by `kind`, and then read through `database-part.ts`: never `loadDatabase` with fewer rows. Its columns,
   options and views are made from its rows, so whatever is added to the answer of a database is added there too, or stays away.
 - Rows are filtered **before** counting, limits, pages and sorting, in SQL where a limit is in SQL.
@@ -1697,7 +1698,8 @@ type DatabaseAccess =
 - Ask that view with the person or the pages given as values, or through `permissions.ts`. Never for one page inside a
   query over others (`WHERE page_id = p.id`): SQLite then works out the shares of everybody first. `project-access-scale`
   checks the plans of the most common requests.
-- The access column is in the table `access_columns`. An answer carries `accessPropertyId` for whole readers only.
+- The access column is in the table `access_columns`. An answer carries `accessPropertyId` for whole
+  readers, and beside `createIn` for whoever may make rows in some projects: they fill it in.
 - The access column is a relation that takes one entry only (`holdsOne`). `setAccessColumn` asks for it, and until C28.9
   nothing stops it from being switched off later. An item that ends up with two projects is in neither.
 - `row_scopes` holds the project of each item and since when, `row_scope_past` the earlier ones. Triggers write both, in
@@ -1706,8 +1708,8 @@ type DatabaseAccess =
   A migration that makes `pages` anew, or replaces its triggers, puts back those of `src/db/row-scopes.ts` (server).
 - The times of a row only go up. `since` equals the `until` before it exactly when the row went straight from one project
   to the other; after any gap it is later.
-- `partialDatabases`, a constant, stays off until C28.11. It guards two lines: one in `databaseAccess`, one in
-  `setAccessColumn`. What only *removes* something from an answer doesn't wait for it.
+- `partialDatabases`, a constant, stays off until C28.11. It is asked in `databaseAccess`, in `setAccessColumn`, and for writing
+  in `row-rights.ts` and nowhere else (`access-sources.test.ts`). What only *removes* something from an answer doesn't wait for it.
 
 **What is left out**
 
@@ -1722,7 +1724,7 @@ type DatabaseAccess =
 | Relations, rollups, formulas | From readable rows |
 | Button columns | Label, question and form, not the steps; `runs` says whether there are any |
 | Row templates | Those of a readable project, without hidden ids |
-| Which views are public, `accessPropertyId` | Nothing |
+| Which views are public | Nothing |
 
 The answer says what the reader is, not what is missing: `role: "viewer"`, `partial: true`, `createIn` (the projects in
 which they may make a row), and `role` on each row where it is higher.
@@ -1749,6 +1751,49 @@ access column until somebody switches it on. A backup of the instance contains t
 person typed stays in "Not sent". A device that is offline keeps its last copy until then.
 
 **Filled in by** C28.0 (repairs to sharing as it is today), C28.1 to C28.11.
+
+## Writing with rights on a part
+
+**For.** Writes by an editor of some rows of a database who is no editor of the database: with a project, or with a row shared on
+its own, and whether or not they may read the rest. Here *partial editors*. All rules are in `row-rights.ts` (server); nothing of
+it applies while `partialDatabases` is off.
+
+**The rule: the choice of a new target is checked, the server's tidying up isn't.** What can't be read is refused in the words for
+what doesn't exist, before anything else is said of the request.
+
+| | Case | What happens |
+| --- | --- | --- |
+| W1 | New row | It names exactly one project of `createIn`: in its cells, by the view it is added in (`links`), or by a template that was asked for. None or several: `project_needed`. Hidden or invented: `unknown_row`. One they may only read: `link_needs_editor`. Who has no project: "not found". Wished keys stay with full access |
+| W2 | Another project | The same. An item is never left without a project: clearing the cell is `project_needed` too. Where the only project is one they can't read, clearing changes nothing |
+| W3 | A relation cell with hidden entries | They stay, whichever [form](#writing-links) is sent |
+| W4 | New entries in a relation | Rows they can read; where the link shows on both sides, or has a role, rows they may edit. Taking out an entry they see takes no right on that row |
+| W5 | The project's own list of items | Adding one is W2, seen from the other side: they need to be an editor of the item. None can be taken out |
+| W6 | The other side, and what one entry only pushes out | Always tidied, in hidden rows too. The answer says nothing of it |
+| W7 | Dates that move with others | Rows they may not edit stay, and with them what waits for those. The answer names none |
+| W8 | Order by hand | For whoever may make rows, beside a row they can read; a hidden place is `unknown_place`. "First" is, for a partial reader, before the first other row they have |
+| W9 | Circles | Refused, also through hidden rows, without naming any |
+| W10 | Trash | An editor of a row may move it there; bringing it back takes full access. A project can be trashed, restored and deleted, and have its key changed, only by editors of the database it is in: `needs_whole_database` |
+| W11 | Copy | As W1, with the project of the original. Links that they may not make are left out |
+| W12 | Template | They have those whose project is in `createIn`, for rows of that project. What it sets is stored even if hidden, and not in the answer. The default one is used where its project is the one named, and else left out without a word |
+| W13 | People in a cell | Those who can read the row as the change leaves it. `GET …/rows/:rowId/people` lists them. Whoever is there already stays |
+| W14 | Files, notebooks, whiteboards | As W1; a file in a cell as the cell |
+| W15 | Buttons | Read the row as it is sent to who presses. If a step takes the row out of their reach, the next ones read nothing of it |
+| W16 | Import, columns, views of the database, automations, templates themselves, earlier history | "Not found" |
+
+- **Ask `linkRules`**, once for each request, which rows somebody may link in a column, never a role on the related database. The
+  picker (`findRows`) and the groups of a board (`relationGroups`: `writable`, `readOnly`) offer what it allows.
+- **Ask `requireRowMaker`** before a row is made or moved. With `within` set, each new row has to be in one of its projects.
+- **What a page is told beforehand**, so that nothing is offered that would be refused. In the answer of the database, and beside
+  a single row in the browser: `createIn` and `accessPropertyId`; `limits` (`CellLimits`) with the columns they can't write
+  (`fixed`), those that can't lose an entry (`kept`) and whether only readers can be named (`readers`). Templates have their
+  `project`. A page has `mayTrash` where the role on it doesn't say it. On the web `rowRights.ts` reads all of it.
+- **Devices** have no copy of a part until C28.8. What makes, places or copies a row there asks for an editor of the whole
+  database (`whole`), and answers a partial editor as if there were none. Cells of a row go through `prepareRowEdit` like
+  everywhere else.
+- A new way of writing a row gets its lines in `project-leaks-writes.test.ts` (server): in the browser, with an API token, through
+  an assistant and with a button.
+
+**Filled in by** C28.4. C28.8 opens the device's commands, C28.5 what buttons say of people.
 
 ## Order of changes
 

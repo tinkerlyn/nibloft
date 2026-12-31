@@ -300,7 +300,10 @@ function PageView({ page, opened }: { page: PageDetail; opened: number }) {
     });
   }
 
+  // Whoever may edit an item of theirs may also move it to the trash, from where only somebody with full access brings it back.
+  const canTrash = page.mayTrash ?? canManage;
   async function trash() {
+    if (!canManage && !confirm(t("table.confirmTrashForGood", { count: 1 }))) return;
     await api(`/pages/${page.id}`, { method: "DELETE" });
     await refresh();
     navigate("/");
@@ -431,14 +434,14 @@ function PageView({ page, opened }: { page: PageDetail; opened: number }) {
             </span>
           )}
           {canManage && !page.home && (
-            <>
-              <Button variant="ghost" onClick={openShare} aria-label={t("share.button")}>
-                <Share2 size={16} /> <span className={narrow ? "hidden" : "hidden sm:inline"}>{t("share.button")}</span>
-              </Button>
-              <Button variant="ghost" onClick={trash} title={t("page.trash")}>
-                <Trash2 size={16} />
-              </Button>
-            </>
+            <Button variant="ghost" onClick={openShare} aria-label={t("share.button")}>
+              <Share2 size={16} /> <span className={narrow ? "hidden" : "hidden sm:inline"}>{t("share.button")}</span>
+            </Button>
+          )}
+          {canTrash && !page.home && (
+            <Button variant="ghost" onClick={trash} title={t("page.trash")}>
+              <Trash2 size={16} />
+            </Button>
           )}
         </div>
       </header>

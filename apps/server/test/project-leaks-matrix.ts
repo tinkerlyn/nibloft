@@ -34,8 +34,10 @@ export interface Line {
   place: string;
   /** "yes": visible. "no": absent, without a trace. 404: the answer for something that doesn't exist. For G, E and V. */
   expected: Partial<Record<keyof typeof columns, string | 404>>;
-  /** Absent: `project-leaks.test.ts` has the tests of this line, under the same name. */
+  /** Absent, and without a `suite`: `project-leaks.test.ts` has the tests of this line, under the same name. */
   pending?: Package;
+  /** "writes": `project-leaks-writes.test.ts` has them. */
+  suite?: "writes";
   routes?: string[];
 }
 
@@ -196,7 +198,13 @@ export const matrix: Line[] = [
   },
   {
     place: "Links of an item, and rows to link it with",
-    expected: { ...hidden, points: "only the readable links, and no number of others", moved: "no", ended: 404, writes: "read-only: C28.4" },
+    expected: {
+      ...hidden,
+      points: "only the readable links, and no number of others",
+      moved: "no",
+      ended: 404,
+      writes: "what they may edit, or read where it shows on one side",
+    },
   },
   // Nothing takes a wished key yet: the package that lets somebody ask for one (C1.6) refuses it.
   { place: "A page by the key of an item", expected: { ...page, writes: "a wished key: refused" }, routes: ["GET /api/items/by-key/:key"] },
@@ -265,7 +273,7 @@ export const matrix: Line[] = [
   {
     place: "Files, pictures, drawings, notes on files",
     expected: { ...page, writes: "upload in 1" },
-    pending: "C28.4",
+    suite: "writes",
     routes: [
       "GET /api/attachments/:id",
       "GET /api/attachments/:id/info",
@@ -406,7 +414,7 @@ export const matrix: Line[] = [
       counts: "readable only",
       writes: "as the person who clicks",
     },
-    pending: "C28.4",
+    suite: "writes",
     routes: [
       "POST /api/buttons/run",
       "GET /api/buttons/webhook-policy",
@@ -539,23 +547,24 @@ export const matrix: Line[] = [
   {
     place: "New item and bulk edit",
     expected: { a: "in A", b: "refused", none: "refused", points: "hidden links kept", moved: "not found", ended: "not found", counts: "only ids sent in" },
-    pending: "C28.4",
+    suite: "writes",
     routes: [
       "POST /api/databases/:id/rows",
       "PATCH /api/databases/:id/rows/:rowId",
+      "GET /api/databases/:id/rows/:rowId/people",
       "POST /api/databases/:id/rows/:rowId/duplicate",
       "POST /api/databases/:id/rows/:rowId/move",
       "POST /api/databases/:id/rows/delete",
     ],
   },
-  { place: "An item with a hidden parent gets a new one", expected: { points: "answer without it; one parent" }, pending: "C28.4" },
+  { place: "An item with a hidden parent gets a new one", expected: { points: "answer without it; one parent" }, suite: "writes" },
   {
     place: "Template with a hidden value",
     expected: { points: "stored, not in the answer" },
-    pending: "C28.4",
+    suite: "writes",
     routes: ["GET /api/mobile/v1/content/templates/rows", "POST /api/mobile/v1/content/templates/rows"],
   },
-  { place: "Trash or key of project A", expected: { writes: "refused for E, also with full" }, pending: "C28.4" },
+  { place: "Trash or key of project A", expected: { writes: "refused for E, also with full" }, suite: "writes" },
   {
     // Whoever has full access to Projects can share a project, also with themselves, and all its items come along: with
     // nothing on the items they become their editor. The same with full access to one project, for others. Nobody can give

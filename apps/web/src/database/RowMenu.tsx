@@ -2,7 +2,8 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { Copy, CornerDownRight, ExternalLink, Link2, Maximize2, SmilePlus, Star, Trash2 } from "lucide-react";
-import { atLeast, intlLocale, ORDER_STEPS, subItemProps, t, type DatabaseData, type DatabaseRow } from "@nibloft/shared";
+import { intlLocale, ORDER_STEPS, subItemProps, t, type DatabaseData, type DatabaseRow } from "@nibloft/shared";
+import { cantRestore, mayAddTo } from "./rowRights";
 import { addSubItem } from "./subItems";
 import { STEP_ICONS, stepLabel, type OrderSteps } from "./ordering";
 import { api } from "../lib/api";
@@ -68,7 +69,7 @@ export function RowMenu({
   const qc = useQueryClient();
   const favorites = useFavorites();
   // A copy and a sub-item are new rows of the database.
-  const adds = editable && atLeast(data.role, "editor");
+  const adds = editable && rows.every((r) => mayAddTo(data, r));
   const { creatable } = useCapabilities(adds);
   const [query, setQuery] = useState("");
   const [picking, setPicking] = useState(false);
@@ -84,7 +85,8 @@ export function RowMenu({
   };
 
   function trash() {
-    if (rows.length > 1 && !confirm(t("table.confirmTrash", { count: rows.length }))) return;
+    const gone = cantRestore(data, rows);
+    if ((gone || rows.length > 1) && !confirm(t(gone ? "table.confirmTrashForGood" : "table.confirmTrash", { count: rows.length }))) return;
     actions.deleteRows.mutate(rows.map((r) => r.id));
     onDone?.();
   }

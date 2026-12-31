@@ -76,7 +76,7 @@ interface RowResponse {
 const withRoleOf = (row: DatabaseRow, shown: DatabaseRow | undefined): DatabaseRow => (shown?.role ? { ...row, role: shown.role } : row);
 
 /** One row opened as a page, with what its cells need of its database. */
-export interface RowData extends Pick<DatabaseData, "properties" | "role" | "people" | "related" | "rollupTargets"> {
+export interface RowData extends Pick<DatabaseData, "properties" | "role" | "people" | "related" | "rollupTargets" | "createIn" | "accessPropertyId" | "limits"> {
   row: DatabaseRow;
   links?: RowLinks;
 }
@@ -108,17 +108,20 @@ export function rowFromDatabase(qc: QueryClient, databaseId: string, rowId: stri
   for (const [, data] of qc.getQueriesData<DatabaseData>({ queryKey: dbKey(databaseId) })) {
     const row = data?.rows.find((r) => r.id === rowId);
     if (!data || !row) continue;
-    const { properties, people, related, rollupTargets } = data;
-    return { row, properties, role: roleOfRow(data, row), people, related, rollupTargets, ...linksFrom(data, row) };
+    const { properties, people, related, rollupTargets, createIn, accessPropertyId, limits } = data;
+    // As the server sends it with the row: only to its editor.
+    const rights = atLeast(roleOfRow(data, row), "editor") ? { ...(createIn?.length && { createIn, accessPropertyId }), ...(limits && { limits }) } : {};
+    return { row, properties, role: roleOfRow(data, row), people, related, rollupTargets, ...rights, ...linksFrom(data, row) };
   }
 }
 
 /** The links of a row as the server sends them with it, from a copy of its whole database. */
-function linksFrom({ properties, rows, role }: DatabaseData, row: DatabaseRow): Pick<RowData, "links"> {
+function linksFrom(data: DatabaseData, row: DatabaseRow): Pick<RowData, "links"> {
+  const { properties, rows, role } = data;
   if (!properties.some(isLinkColumn)) return {};
   const ids = new Set(linkedIds(properties, row.values));
   const linked = ids.size ? rows.filter(({ id }) => ids.has(id)).map((r) => linkedRowOf(properties, r)) : [];
-  return { links: { rows: linked, editable: atLeast(role, "editor") } };
+  return { links: { rows: linked, editable: atLeast(row.role ?? role, "editor") } };
 }
 
 /** Names a row that was just chosen for a cell, in every copy that shows the cell, until the server's answer does. */
@@ -384,6 +387,9 @@ export const changeOf = (prop: DatabaseProperty, config: ChangedConfig) => ({
 /** Views on their way to being stored for the first time, by where they are shown. */
 const beingStored = new Map<string, Promise<string>>();
 
+/** A row somebody has just made, who is an editor of some projects only: of this row too, which the answer to it doesn't say. */
+const asMaker = ({ role }: DatabaseData, row: DatabaseRow): DatabaseRow => (atLeast(role, "editor") ? row : { ...row, role: "editor" });
+
 /** Mutations of a database, with the local copy updated right away. */
 export function useDatabaseActions(id: string, owner?: ShownAt | null) {
   const qc = useQueryClient();
@@ -410,7 +416,7 @@ export function useDatabaseActions(id: string, owner?: ShownAt | null) {
     mutationFn: (values: Partial<NewRowValues> = {}) => createRow(id, values),
     onMutate: readMark,
     onSuccess: ({ row, related, people }, _values, since) => {
-      add(since, "rows", row.id, (d) => ({ ...d, related: { ...d.related, ...related }, people: { ...d.people, ...people }, rows: [...d.rows, row] }));
+      add(since, "rows", row.id, (d) => ({ ...d, related: { ...d.related, ...related }, people: { ...d.people, ...people }, rows: [...d.rows, asMaker(d, row)] }));
       void qc.invalidateQueries(groupedByRowsOf(id));
     },
   });
@@ -429,7 +435,7 @@ export function useDatabaseActions(id: string, owner?: ShownAt | null) {
     onSuccess: ({ row, related, people }, { after }, since) => {
       add(since, "rows", row.id, (d) => {
         const rows = d.rows.filter((r) => r.id !== row.id);
-        rows.splice(after === null ? 0 : rows.findIndex((r) => r.id === after) + 1, 0, row);
+        rows.splice(after === null ? 0 : rows.findIndex((r) => r.id === after) + 1, 0, asMaker(d, row));
         return { ...d, related: { ...d.related, ...related }, people: { ...d.people, ...people }, rows };
       });
       void qc.invalidateQueries(groupedByRowsOf(id));
@@ -444,7 +450,7 @@ export function useDatabaseActions(id: string, owner?: ShownAt | null) {
     onSuccess: ({ row, related, people }, rowId, since) => {
       add(since, "rows", row.id, (d) => {
         const rows = [...d.rows];
-        rows.splice(rows.findIndex((r) => r.id === rowId) + 1, 0, row);
+        rows.splice(rows.findIndex((r) => r.id === rowId) + 1, 0, asMaker(d, row));
         return { ...d, related: { ...d.related, ...related }, people: { ...d.people, ...people }, rows };
       });
       // Two-way relations show the copy in other databases.

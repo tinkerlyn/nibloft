@@ -282,7 +282,9 @@ export function SurfaceFrame({ page, children, toolbar, original, defaultExpande
     } else await actions.duplicate();
   }
 
+  const canTrash = page.mayTrash ?? canManage;
   async function trash() {
+    if (!canManage && !confirm(t("table.confirmTrashForGood", { count: 1 }))) return;
     await api(`/pages/${page.id}`, { method: "DELETE" });
     if (page.kind === "row" && page.parentId) await qc.invalidateQueries({ queryKey: dbKey(page.parentId) });
     await refresh();
@@ -626,7 +628,7 @@ export function SurfaceFrame({ page, children, toolbar, original, defaultExpande
                 </PageMenuItem>
               </>
             )}
-            {canManage && (
+            {canTrash && (
               <PageMenuItem icon={<Trash2 size={15} />} onClick={() => run(trash)} danger>
                 {t("page.trash")}
               </PageMenuItem>

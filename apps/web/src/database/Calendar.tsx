@@ -287,12 +287,13 @@ export function CalendarView(props: MoreViewProps) {
             }
           : undefined
       }
-      onAdd={dated && editable ? (day) => add({ [prop.id]: { start: day, end: null } }) : undefined}
+      onAdd={dated && editable ? (day) => void add(prefill({ [prop.id]: { start: day, end: null } })) : undefined}
       wrapAdd={(day, primary) => (
         <NewRowControl
-          databaseId={props.data.id}
+          data={data}
           primary={primary}
           prefill={() => prefill({ [prop.id]: { start: day, end: null } })}
+          add={add}
           onCreated={open}
           toggleClassName={calendarTypeButton}
         />

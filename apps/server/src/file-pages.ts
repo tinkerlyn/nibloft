@@ -9,9 +9,10 @@ import { HttpError, notFound } from "./http.js";
 import { settleKeys } from "./item-keys.js";
 import { nextPosition, type PageMeta } from "./pages.js";
 import { assertMayHaveChildren, assertPageTypeCreatable } from "./page-types.js";
-import { CAN_CREATE_ROOT_PAGES, requirePageRole, requireWorkspaceRole } from "./permissions.js";
+import { CAN_CREATE_ROOT_PAGES, getChain, requirePageRole, requireWorkspaceRole } from "./permissions.js";
 import { recordChanges } from "./row-changes.js";
-import { insertRow, requireDatabase } from "./row-creation.js";
+import { insertRow } from "./row-creation.js";
+import { requireRowMaker } from "./row-rights.js";
 
 export interface StoredPdf {
   id: string;
@@ -27,6 +28,8 @@ interface FileDestination {
   workspaceId?: string;
   parentId?: string | null;
   databaseId?: string;
+  /** Into a database, only for editors of the whole of it: see `requireRowMaker`. */
+  whole?: boolean;
 }
 
 interface NewFilePage extends FileDestination {
@@ -86,10 +89,10 @@ export function insertFilePageRecord(db: DbLike, input: FilePageInput) {
   return page;
 }
 
-export function checkFileDestination(db: DbLike, { userId, workspaceId, parentId, databaseId }: FileDestination) {
+export function checkFileDestination(db: DbLike, { userId, workspaceId, parentId, databaseId, whole }: FileDestination) {
   if (databaseId) {
-    const { page, chain } = requireDatabase(db, userId, databaseId, "editor");
-    if (chain.at(-1)?.parentId !== null) throw notFound();
+    const { page } = requireRowMaker(db, userId, databaseId, whole);
+    if (getChain(db, page.id).at(-1)?.parentId !== null) throw notFound();
     if (workspaceId !== undefined && page.workspaceId !== workspaceId) throw notFound();
     return page.workspaceId;
   }
@@ -112,7 +115,7 @@ export function insertFilePage(tx: DbLike, input: NewFilePage) {
   const workspaceId = checkFileDestination(tx, input);
   assertPageTypeCreatable(tx, "file");
   const page = databaseId
-    ? insertRow(tx, { id, databaseId, userId, title, icon, values: input.props ?? {}, pageType: "file" })
+    ? insertRow(tx, { id, databaseId, userId, title, icon, values: input.props ?? {}, pageType: "file", whole: input.whole })
     : tx
         .insert(pages)
         .values({

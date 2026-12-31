@@ -3,6 +3,7 @@ import { holdsOne } from "@nibloft/shared/property-meanings";
 import { sql } from "drizzle-orm";
 import { canReadAs, InvalidDatabaseCell, type CanRead } from "./databases.js";
 import type { DbLike } from "./db/index.js";
+import type { LinkEdit } from "./row-rights.js";
 
 /**
  * Writing relation cells. A cell can hold entries that its writer isn't sent: rows in the trash, and rows they may not
@@ -86,6 +87,8 @@ interface LinkWrite {
   /** The rows to check: those that this write links, and none that were linked and hidden. */
   check: string[];
   cell: string[];
+  /** What it does to the entries that the writer is sent. */
+  edit: LinkEdit;
   /** The rule that the result breaks. */
   broken?: InvalidDatabaseCell;
 }
@@ -97,9 +100,10 @@ function linkWrite(db: DbLike, prop: Relation, value: unknown, input: unknown, c
     if (input !== null && !Array.isArray(input)) return null;
     const list = [...new Set(entriesOf(input))];
     // They still had one that is in the trash by now: it stays, as it would if they had left it out.
-    const trashed = new Set(cellEntries(db, prop, value, canRead).trashed);
+    const { shown, trashed: inTrash } = cellEntries(db, prop, value, canRead);
+    const trashed = new Set(inTrash);
     const check = list.filter((id) => !trashed.has(id));
-    return { check, cell: keepUnseen(db, prop, value, one ? check : list, canRead) };
+    return { check, cell: keepUnseen(db, prop, value, one ? check : list, canRead), edit: editOf(shown, check) };
   }
   const change = linkChangeSchema.safeParse(input);
   if (!change.success) return null;
@@ -108,7 +112,9 @@ function linkWrite(db: DbLike, prop: Relation, value: unknown, input: unknown, c
   const remove = (change.data.remove ?? []).filter((id) => known.has(id));
   const check = [...new Set(change.data.add ?? [])].filter((id) => !seen.has(id));
   const cell = changedLinks(kept, { add: change.data.add, remove });
-  if (!check.length) return { check, cell };
+  const edit = editOf(shown, cell.filter((id) => seen.has(id) || check.includes(id)));
+  edit.removed.push(...trashed.filter((id) => !cell.includes(id)));
+  if (!check.length) return { check, cell, edit };
   // The limits count what the writer can see: a refusal because of the others would tell of them.
   const added = new Set(check);
   const visible = cell.filter((id) => seen.has(id) || added.has(id));
@@ -118,7 +124,13 @@ function linkWrite(db: DbLike, prop: Relation, value: unknown, input: unknown, c
       : one && visible.length > 1
         ? new InvalidDatabaseCell(prop.id, "one_entry", t("error.oneEntry", { name: prop.name }))
         : undefined;
-  return { check, cell: one ? visible : cell, broken };
+  return { check, cell: one ? visible : cell, edit, broken };
+}
+
+/** From the entries they are sent to those they will be. */
+function editOf(shown: string[], after: string[]): LinkEdit {
+  const [before, now] = [new Set(shown), new Set(after)];
+  return { added: after.filter((id) => typeof id === "string" && !before.has(id)), removed: shown.filter((id) => !now.has(id)), filled: after.length > 0 };
 }
 
 /**
@@ -136,6 +148,8 @@ export function linkWrites(db: DbLike, userId: string, properties: readonly Rela
   }
   const given = (of: (write: LinkWrite) => unknown) => (writes.size ? { ...input, ...Object.fromEntries([...writes].map(([id, write]) => [id, of(write)])) } : input);
   return {
+    /** Which entries of a column come and go, as the writer sees it. Undefined: what was sent is nothing a relation can be written with. */
+    edit: (id: string) => writes.get(id)?.edit,
     check() {
       for (const { broken } of writes.values()) if (broken) throw broken;
       return given(({ check }) => check);

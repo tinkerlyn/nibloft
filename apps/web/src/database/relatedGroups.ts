@@ -15,6 +15,7 @@ import {
 import { api } from "../lib/api";
 import { hasPageAccessLoss } from "../lib/offline-authorization";
 import { relatedGroupsKey, sectionQuery } from "./hooks";
+import { mayChange } from "./rowRights";
 
 /** As many as the server gives at once. */
 const PAGE = 100;
@@ -42,6 +43,8 @@ interface BoardGroups {
   waiting: boolean;
   /** Whether cards can be dropped in them. */
   writable: boolean;
+  /** In which of them, by key. */
+  takes: (key: string) => boolean;
   /** Shows the next ones, when there are more. */
   more?: () => void;
 }
@@ -88,14 +91,18 @@ export function useRelatedGroups(
       },
     [rows, answered, own, count, isPublic, chosen],
   );
-  if (!relation || isPublic) return { related, waiting: false, writable: !relation };
+  if (!relation || isPublic) return { related, waiting: false, writable: !relation, takes: () => !relation };
+  // Of this very database they may be an editor of some rows only.
+  const barred = own ? data.rows.filter((row) => !mayChange(data, row)).map(({ id }) => id) : (pages ?? []).flatMap((page) => page.readOnly ?? []);
+  const takes = barred.length ? (key: string) => !barred.includes(key) : () => true;
   if (own)
-    return { related, waiting: false, writable: true, ...(chosen !== "used" && rows!.length > count && { more: () => setShown({ of, count: count + PAGE }) }) };
+    return { related, waiting: false, writable: true, takes, ...(chosen !== "used" && rows!.length > count && { more: () => setShown({ of, count: count + PAGE }) }) };
   return {
     related,
     waiting: query.isPending && !query.isError,
     // Without an answer the server says no when a card is dropped, if it has to.
-    writable: pages?.[0]?.writable ?? true,
+    writable: pages?.some((page) => page.writable) ?? true,
+    takes,
     ...(chosen !== "used" && query.hasNextPage && { more: () => void (query.isFetchingNextPage || query.fetchNextPage()) }),
   };
 }

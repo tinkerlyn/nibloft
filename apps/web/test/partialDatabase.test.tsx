@@ -96,6 +96,27 @@ describe("a part of a database", () => {
       }
   });
 
+  it("lets somebody with a project add rows, where the view names none of another", () => {
+    const project = property("Project", "relation", { databaseId: "projects" });
+    const template = (id: string, of: string) => ({ id, title: id, icon: null, project: of }) as DatabaseData["templates"][number];
+    const maker = (templates: DatabaseData["templates"] = []) => ({ createIn: ["a"], accessPropertyId: "Project", properties: [...properties, project], templates });
+    const [add, templates, automations] = [t("table.newRow"), t("template.button"), t("automation.button")];
+    const html = drawAs("table", {}, maker([template("Bug", "a")]));
+    expect([add, templates, automations].map((word) => html.includes(word))).toEqual([true, true, false]);
+    expect(drawAs("table", {}, maker([template("Bug", "b")]))).not.toContain(templates);
+    const filtered = (rowId: string) => drawAs("table", { filters: [{ id: "f", propertyId: "Project", operator: "contains", rowIds: [rowId] }] } as unknown as ViewConfig, maker());
+    expect([filtered("a"), filtered("b")].map((shown) => shown.includes(add))).toEqual([true, false]);
+    for (const [type, config, words] of [["board", { groupBy: "State" }, t("board.new")], ["list", {}, t("board.new")], ["gallery", {}, t("board.new")]] as const) {
+      expect(drawAs(type, config, maker()), type).toContain(words);
+      expect(drawAs(type, config), type).not.toContain(words);
+    }
+  });
+
+  it("lets nobody write the cells that aren't theirs to change", () => {
+    const box = (limits?: DatabaseData["limits"]) => /<input[^>]*aria-label="Done"[^>]*>/.exec(draw(items({ rows: [row("change", "editor")], limits })))![0].includes("disabled");
+    expect([box(), box({ kept: ["Done"] }), box({ fixed: ["Done"] })]).toEqual([false, false, true]);
+  });
+
   it("lets the view be arranged only by somebody who may change it", () => {
     const sort = t("view.sort");
     expect(drawAs("table")).not.toContain(sort);
@@ -111,6 +132,11 @@ describe("a part of a database", () => {
     qc.setQueryData(["database", "items"], items());
     expect(rowFromDatabase(qc, "items", "read")?.role).toBe("viewer");
     expect(rowFromDatabase(qc, "items", "change")?.role).toBe("editor");
+    // And to the editor what they can do with it, as the server sends it beside the row.
+    const rights = { createIn: ["a"], accessPropertyId: "Project", limits: { fixed: ["Done"] } };
+    qc.setQueryData(["database", "items"], items(rights));
+    expect(rowFromDatabase(qc, "items", "read")).not.toHaveProperty("limits");
+    expect(rowFromDatabase(qc, "items", "change")).toMatchObject(rights);
   });
 });
 

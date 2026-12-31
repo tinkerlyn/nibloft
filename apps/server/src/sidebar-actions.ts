@@ -13,6 +13,7 @@ import { assertPageTypeUnspecified } from "./page-types.js";
 import { getPageMeta, listDescendants, pageMeta, placeAmongSiblings, sortPages, type PageMeta } from "./pages.js";
 import { CAN_CREATE_ROOT_PAGES, isTrashed, requirePageRole, requireWorkspaceRole } from "./permissions.js";
 import { requirePluginRequestDescendants } from "./plugin-policy.js";
+import { assertLifecycleOfRow, roleToTrash } from "./row-rights.js";
 import { copyTree, type CopyTarget } from "./templates.js";
 
 /**
@@ -40,6 +41,7 @@ export function assertNotBlock(page: Pick<PageMeta, "kind">) {
 export function requireLifecyclePage(db: DbLike, userId: string, id: string) {
   const target = requirePageRole(db, userId, id, "full", { includeTrashed: true });
   assertNotBlock(target.page);
+  assertLifecycleOfRow(db, userId, target.page);
   return target;
 }
 
@@ -83,8 +85,9 @@ export function reorderSpaces(db: DbLike, userId: string, workspaceIds: string[]
 }
 
 export function requireTrashablePage(db: DbLike, userId: string, id: string) {
-  const { page } = requirePageRole(db, userId, id, "full");
+  const { page } = requirePageRole(db, userId, id, roleToTrash(getPageMeta(db, id)));
   assertNotBlock(page);
+  assertLifecycleOfRow(db, userId, page);
   assertTrashablePage(db, userId, id);
   return page;
 }

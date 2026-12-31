@@ -11,6 +11,7 @@ import {
   type DatabaseData,
   type DatabaseRow,
   type DatabaseViewInfo,
+  type NewRowValues,
   type RowGroup,
   type RowPlace,
   type ViewContext,
@@ -80,9 +81,9 @@ export function useAddRow({ actions, ctx, view, rowHref }: Pick<MoreViewProps, "
     return { ...defaults, values: { ...defaults.values, ...values } };
   };
   const open = (id: string) => navigate(rowHref({ id } as DatabaseRow));
-  const add = async (values?: Record<string, CellValue>) => {
+  const add = async (values: NewRowValues) => {
     if (!actions) return;
-    const { row } = await actions.addRow.mutateAsync(prefill(values));
+    const { row } = await actions.addRow.mutateAsync(values);
     navigate(rowHref(row));
   };
   return { add, prefill, open };
@@ -156,7 +157,7 @@ export function ListView(props: MoreViewProps) {
   };
   const list = (shown: DatabaseRow[], group: RowGroup | null) => {
     const inGroup = group?.rows ?? rows;
-    const menu = (row: DatabaseRow) => (canOrder && inGroup.length > 1) || (canRegroup && mayChange(data, row));
+    const menu = (row: DatabaseRow) => ((canOrder && inGroup.length > 1) || canRegroup) && mayChange(data, row);
     return (
       <ul className="divide-y divide-neutral-100 dark:divide-neutral-800">
         {shown.map((row) => (
@@ -168,7 +169,7 @@ export function ListView(props: MoreViewProps) {
             data-prefetch={rowHref(row)}
             tabIndex={menu(row) ? 0 : undefined}
             onKeyDown={(e) => {
-              if (canOrder && stepByKey(e, () => steps(row, inGroup))) return;
+              if (canOrder && mayChange(data, row) && stepByKey(e, () => steps(row, inGroup))) return;
               if (menu(row) && e.key === "Enter" && e.target === e.currentTarget) navigate(rowHref(row));
             }}
             draggable={menu(row)}
@@ -231,11 +232,12 @@ export function ListView(props: MoreViewProps) {
               {isOpen(g) && list(shown, g)}
               {isOpen(g) && movable && shown.length === g.rows.length && (
                 <NewRowControl
-                  databaseId={props.data.id}
+                  data={props.data}
                   prefill={() => prefill(groupValues(ctx, view.config, prop, g.key))}
+                  add={add}
                   onCreated={open}
                   primary={
-                    <button data-print-hide onClick={() => add(groupValues(ctx, view.config, prop, g.key))} className={newButton}>
+                    <button data-print-hide className={newButton}>
                       <Plus size={14} /> {t("board.new")}
                     </button>
                   }
@@ -253,11 +255,12 @@ export function ListView(props: MoreViewProps) {
       {!rows.length && <p className="px-2 py-3 text-neutral-400">{t("view.noRows")}</p>}
       {editable && !movable && (
         <NewRowControl
-          databaseId={props.data.id}
-          prefill={prefill}
+          data={props.data}
+          prefill={() => prefill()}
+          add={add}
           onCreated={open}
           primary={
-            <button onClick={() => add()} className={`${newButton} mt-1`}>
+            <button className={`${newButton} mt-1`}>
               <Plus size={14} /> {t("board.new")}
             </button>
           }
@@ -338,15 +341,15 @@ export function GalleryView(props: MoreViewProps) {
 
   const newCard = (values?: Record<string, CellValue>) => (
     <NewRowControl
-      databaseId={props.data.id}
+      data={props.data}
       prefill={() => prefill(values)}
+      add={add}
       onCreated={open}
       className="relative grid"
       toggleClassName="absolute right-2 top-2 rounded p-1 text-neutral-500 hover:bg-neutral-100 dark:hover:bg-neutral-800"
       primary={
         <button
           data-print-hide
-          onClick={() => add(values)}
           className={`${card} group relative flex min-h-20 flex-col text-neutral-400 opacity-70 hover:bg-neutral-50 hover:text-neutral-700 hover:opacity-100 dark:hover:bg-neutral-700/60 dark:hover:text-neutral-200`}
         >
           {/* As tall as a card, even alone on its row. */}

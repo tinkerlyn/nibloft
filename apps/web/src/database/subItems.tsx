@@ -1,6 +1,7 @@
 import { useCallback, useState } from "react";
 import { subItemProps, subItemsOf, type DatabaseData, type DatabaseRow } from "@nibloft/shared";
 import type { useDatabaseActions } from "./hooks";
+import { projectOf } from "./rowRights";
 
 type Actions = ReturnType<typeof useDatabaseActions>;
 
@@ -38,7 +39,10 @@ export async function addSubItem(data: DatabaseData, actions: Actions, parent: D
   const sub = subItemProps(data.properties);
   if (!sub) return;
   const { items } = subItemsOf(data.properties, data.rows, parent);
-  const { row } = await actions.insertRow.mutateAsync({ values: { [sub.parent.id]: [parent.id] }, after: items[items.length - 1]?.id ?? parent.id });
+  // Somebody who can add rows in some projects only adds it to that of the parent.
+  const project = data.createIn && projectOf(data, parent);
+  const values = { [sub.parent.id]: [parent.id], ...(project && { [data.accessPropertyId!]: [project] }) };
+  const { row } = await actions.insertRow.mutateAsync({ values, after: items[items.length - 1]?.id ?? parent.id });
   added?.(row.id);
   await actions.refresh();
 }

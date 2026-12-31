@@ -145,7 +145,7 @@ const handlers: Handlers = {
     assertAvailable(ctx, payload.id, base, "row");
     revisions.currentPage(tx, payload.databaseId, "editor");
     assertJsonPageType(tx, payload.pageType);
-    const input = { ...payload, userId: actor.userId };
+    const input = { ...payload, userId: actor.userId, whole: true };
     const prepared = (() => {
       try {
         return prepareRow(tx, input);
@@ -171,7 +171,7 @@ const handlers: Handlers = {
     if (row.template) throw new HttpError(400, "validation", t("error.invalidInput"));
     const fields = Object.keys(values).map((key) => `p:${key}`);
     const place = placeOf(command.payload);
-    if (place) checkPlace(tx, actor.userId, databaseId, place);
+    if (place) checkPlace(tx, actor.userId, databaseId, id, place, true);
     else if (fields.length === 0) throw invalidCommand("Supply at least one cell to edit.");
     const putInPlace = () => {
       if (!place) return;

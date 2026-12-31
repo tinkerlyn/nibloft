@@ -146,7 +146,7 @@ describe("a change of a row", () => {
     expect(await titles()).toBe("ABDC");
   });
 
-  it("needs an editor of the database; somebody with a part of it learns nothing from a refusal", async () => {
+  it("needs an editor of the database, or of a part of it; whoever has a part learns nothing from a refusal", async () => {
     const person = async (name: string) => inviteUser(app, owner, { name, email: `${name}@example.test`, password: "row-order-passphrase" });
     const give = async (client: Client, pageId: string, role: "viewer" | "editor") =>
       app.db
@@ -168,20 +168,27 @@ describe("a change of a row", () => {
     await give(part, project, "editor");
     for (const on of [false, true]) {
       usePartialDatabases(on);
-      const answers = [];
-      // One they read, one that is hidden, and one that never was.
-      for (const after of [r.A, r.B, randomUUID(), null])
+      const answers: unknown[][] = [];
+      // One that is hidden, one that never was, and with the switch off also one they read, and the first place.
+      for (const after of [r.B, randomUUID(), ...(on ? [] : [r.A, null])])
         for (const values of [{}, { [status]: "done" }]) {
           const { statusCode, body } = await patch(r.D, { values, after }, part);
           answers.push([statusCode, body]);
         }
       expect(new Set(answers.map((answer) => JSON.stringify(answer))).size).toBe(1);
-      expect(answers[0]![0]).toBe(404);
+      expect(answers[0]![0]).toBe(on ? 400 : 404);
+      expect(await titles()).toBe("ABCD");
       // Their own cells they do change.
       expect((await patch(r.D, { values: { [status]: on ? "todo" : "doing" } }, part)).statusCode).toBe(200);
     }
+    // Beside what they read, and first among it: the rows they don't have keep their order.
+    ok(await patch(r.D, { after: r.A }, part));
+    expect(await titles()).toBe("ADBC");
+    ok(await patch(r.A, { after: r.D }, part));
+    expect(await titles()).toBe("DABC");
+    ok(await patch(r.A, { after: null }, part));
+    expect(await titles()).toBe("ADBC");
     usePartialDatabases(false);
-    expect(await titles()).toBe("ABCD");
   });
 });
 

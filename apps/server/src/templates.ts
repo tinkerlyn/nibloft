@@ -39,6 +39,8 @@ export interface CopyTarget {
   /** A gallery copy must not carry a private embed, linked view or cached page label into another space. */
   requireReadableReferences?: boolean;
   onFilesCopied?: () => void;
+  /** The live page the copy goes under, if whoever makes it may put one there; else it throws. Without: as an editor of that page. */
+  requireParent?: (tx: DbLike) => PageMeta;
   /** Finalize creation at the same commit as the copied pages and attachments. */
   beforeCommit?: (tx: DbLike) => void;
   afterCommit?: () => void;
@@ -240,7 +242,7 @@ export async function copyTree(
     const writeCopy = (tx: DbLike) => {
       target.beforeCommit?.(tx);
       if (target.parentId) {
-        const { page: liveParent } = requirePageRole(tx, target.userId, target.parentId, "editor");
+        const liveParent = target.requireParent ? target.requireParent(tx) : requirePageRole(tx, target.userId, target.parentId, "editor").page;
         if (liveParent.workspaceId !== target.workspaceId || (root.kind === "row" && liveParent.kind !== "database")) throw notFound();
         assertMayHaveChildren(liveParent);
         if (into) assertUnlocked(liveParent);

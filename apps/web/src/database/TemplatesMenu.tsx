@@ -4,6 +4,7 @@ import { FilePlus2, Pencil, Plus, Star, Trash2 } from "lucide-react";
 import { t, type DatabaseData, type DatabaseRow, type NewRowValues, type RowTemplate } from "@nibloft/shared";
 import { api } from "../lib/api";
 import { dbKey } from "./hooks";
+import { inProject, templatesFor } from "./rowRights";
 import { Popover } from "./Popover";
 import { pageIcon } from "../lib/icons";
 
@@ -16,14 +17,29 @@ const templateName = (tpl: RowTemplate) => tpl.title.trim() || t("template.untit
  * Row templates of a database: start a row from one, choose the default, edit or delete them, make a new one.
  * `newRow`: the values of the view it was opened from, so the new row shows up in it.
  */
-export function TemplatesMenu({ data, anchor, onClose, newRow }: { data: DatabaseData; anchor: HTMLElement; onClose: () => void; newRow?: () => NewRowValues }) {
+export function TemplatesMenu({
+  data,
+  anchor,
+  onClose,
+  newRow,
+}: {
+  data: DatabaseData;
+  anchor: HTMLElement;
+  onClose: () => void;
+  newRow?: () => NewRowValues;
+}) {
   const navigate = useNavigate();
   const qc = useQueryClient();
   const refresh = () => qc.invalidateQueries({ queryKey: dbKey(data.id) });
 
-  const addRow = async (templateId: string | null) => {
+  const templates = templatesFor(data);
+  // Whoever can't change the database itself starts rows from its templates, and does nothing else with them.
+  const editable = !data.createIn;
+  const addRow = async (template: RowTemplate | null) => {
     onClose();
-    const { values, links } = newRow?.() ?? { values: {}, links: {} };
+    const given = newRow?.() ?? { values: {}, links: {} };
+    const { values, links } = !editable && template?.project ? inProject(data.accessPropertyId!, template.project, given) : given;
+    const templateId = template?.id ?? null;
     const { row } = await api<{ row: DatabaseRow }>(`/databases/${data.id}/rows`, { method: "POST", body: { values, links, templateId } });
     await refresh();
     navigate(`/page/${row.id}`);
@@ -47,12 +63,12 @@ export function TemplatesMenu({ data, anchor, onClose, newRow }: { data: Databas
   return (
     <Popover anchor={anchor} onClose={onClose} width={300}>
       <div className="px-2 pb-1 pt-1 text-xs font-medium text-neutral-500">{t("template.button")}</div>
-      {!data.templates.length && <p className="px-2 py-1.5 text-xs text-neutral-500">{t("template.none")}</p>}
-      {data.templates.map((tpl) => {
-        const isDefault = data.defaultTemplateId === tpl.id;
+      {!templates.length && <p className="px-2 py-1.5 text-xs text-neutral-500">{t("template.none")}</p>}
+      {templates.map((tpl) => {
+        const isDefault = editable && data.defaultTemplateId === tpl.id;
         return (
           <div key={tpl.id} className="flex items-center gap-0.5" data-template={tpl.id}>
-            <button className={item} onClick={() => addRow(tpl.id)} title={t("template.useNow")}>
+            <button className={item} onClick={() => addRow(tpl)} title={t("template.useNow")}>
               <span className="w-5 shrink-0 text-center">{pageIcon(tpl.icon) ?? "📄"}</span>
               <span className="truncate">{templateName(tpl)}</span>
               {isDefault && (
@@ -61,41 +77,49 @@ export function TemplatesMenu({ data, anchor, onClose, newRow }: { data: Databas
                 </span>
               )}
             </button>
-            <button
-              className={icon}
-              aria-label={isDefault ? t("template.noDefault") : t("template.makeDefault")}
-              title={isDefault ? t("template.noDefault") : t("template.makeDefault")}
-              aria-pressed={isDefault}
-              onClick={() => setDefault(isDefault ? null : tpl.id)}
-            >
-              <Star size={14} className={isDefault ? "fill-amber-400 text-amber-400" : ""} />
-            </button>
-            <button
-              className={icon}
-              aria-label={t("template.edit")}
-              title={t("template.edit")}
-              onClick={() => {
-                onClose();
-                navigate(`/page/${tpl.id}`);
-              }}
-            >
-              <Pencil size={14} />
-            </button>
-            <button className={icon} aria-label={t("template.delete")} title={t("template.delete")} onClick={() => remove(tpl)}>
-              <Trash2 size={14} />
-            </button>
+            {editable && (
+              <>
+                <button
+                  className={icon}
+                  aria-label={isDefault ? t("template.noDefault") : t("template.makeDefault")}
+                  title={isDefault ? t("template.noDefault") : t("template.makeDefault")}
+                  aria-pressed={isDefault}
+                  onClick={() => setDefault(isDefault ? null : tpl.id)}
+                >
+                  <Star size={14} className={isDefault ? "fill-amber-400 text-amber-400" : ""} />
+                </button>
+                <button
+                  className={icon}
+                  aria-label={t("template.edit")}
+                  title={t("template.edit")}
+                  onClick={() => {
+                    onClose();
+                    navigate(`/page/${tpl.id}`);
+                  }}
+                >
+                  <Pencil size={14} />
+                </button>
+                <button className={icon} aria-label={t("template.delete")} title={t("template.delete")} onClick={() => remove(tpl)}>
+                  <Trash2 size={14} />
+                </button>
+              </>
+            )}
           </div>
         );
       })}
-      <div className="my-1 border-t border-neutral-200 dark:border-neutral-700" />
-      {data.templates.length > 0 && (
-        <button className={`${item} w-full`} onClick={() => addRow(null)}>
-          <Plus size={14} /> {t("template.blankRow")}
-        </button>
+      {editable && (
+        <>
+          <div className="my-1 border-t border-neutral-200 dark:border-neutral-700" />
+          {templates.length > 0 && (
+            <button className={`${item} w-full`} onClick={() => addRow(null)}>
+              <Plus size={14} /> {t("template.blankRow")}
+            </button>
+          )}
+          <button className={`${item} w-full`} onClick={create}>
+            <FilePlus2 size={14} /> {t("template.new")}
+          </button>
+        </>
       )}
-      <button className={`${item} w-full`} onClick={create}>
-        <FilePlus2 size={14} /> {t("template.new")}
-      </button>
     </Popover>
   );
 }

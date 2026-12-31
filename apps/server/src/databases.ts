@@ -4,6 +4,7 @@ import { getPageMeta } from "./pages.js";
 import { createHash, randomUUID } from "node:crypto";
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import {
+  atLeast,
   VIEW_TYPES,
   type ViewType,
   COMPUTED_TYPES,
@@ -69,6 +70,7 @@ import { HttpError } from "./http.js";
 import { addKeys, onlyKeys, settleKeys } from "./item-keys.js";
 import { findByKey } from "./key-lookup.js";
 import { databaseAccess, getChain, getPageRole, getWorkspaceRole, isTrashed, requirePageRole, type DatabaseAccess } from "./permissions.js";
+import { linkRules } from "./row-rights.js";
 import { pluginFormulaPolicy, requirePluginRequestPage, withPluginFormulaScope } from "./plugin-policy.js";
 import { effectivePolicy, workspaceScope } from "./policy.js";
 import { tidying } from "./row-changes.js";
@@ -579,6 +581,8 @@ export function findRows(db: DbLike, userId: string, databaseId: string, text: s
   const access = databaseAccess(db, userId, databaseId);
   if (!access) return null;
   const taken = new Set(cell && rowsNotToLink(db, userId, cell));
+  const rule = cell && linkableIn(db, userId, cell);
+  const offers = (id: string) => !taken.has(id) && (!rule || rule.links(id));
   const wanted = filterText(text);
   const canRead = canReadAs(db, userId);
   const readable = access.kind === "whole" ? undefined : [...access.rows.keys()];
@@ -589,9 +593,9 @@ export function findRows(db: DbLike, userId: string, databaseId: string, text: s
     .where(where)
     .orderBy(pages.position, pages.createdAt)
     // Without a text the first ones do.
-    .limit(wanted ? -1 : FOUND_ROWS + 1 + taken.size)
+    .limit(wanted || rule ? -1 : FOUND_ROWS + 1 + taken.size)
     .all()
-    .filter(({ id }) => !taken.has(id));
+    .filter(({ id }) => offers(id));
   const keysOf = rowKeysFor(db, databaseId, canRead, wanted ? readable : rows.map(({ id }) => id));
   const named = new Set(findByKey(db, userId, text, { databaseId }).map(({ id }) => id));
   const { rows: found, more } = searchRows(
@@ -633,6 +637,19 @@ function rowsNotToLink(db: DbLike, userId: string, { rowId, propertyId }: Linked
   if (!cell) return [];
   const linked = ((cell.props ?? {}) as Record<string, CellValue>)[propertyId];
   return [...(Array.isArray(linked) ? (linked as string[]) : []), ...(cell.config.role ? [rowId] : [])];
+}
+
+/** Which rows may be linked in a cell, where its writer may not link all of them. Undefined: all, or none is theirs to choose. */
+function linkableIn(db: DbLike, userId: string, { rowId, propertyId }: LinkedCell) {
+  if (!atLeast(getPageRole(db, userId, rowId), "editor")) return undefined;
+  const cell = db
+    .select({ column: databaseProperties })
+    .from(databaseProperties)
+    .innerJoin(pages, eq(pages.parentId, databaseProperties.databaseId))
+    .where(and(eq(pages.id, rowId), eq(databaseProperties.id, propertyId), eq(databaseProperties.type, "relation")))
+    .get();
+  const rule = cell && linkRules(db, userId, cell.column.databaseId, rowId)(toProperty(cell.column));
+  return rule?.all || rule?.closed ? undefined : rule;
 }
 
 /**
@@ -758,6 +775,17 @@ function rowTemplates(db: DbLike, databaseId: string, id?: string) {
 export function listRowTemplates(db: DbLike, databaseId: string, paging?: { offset: number; limit: number }): RowTemplate[] {
   const query = rowTemplates(db, databaseId).orderBy(pages.createdAt);
   return paging ? query.limit(paging.limit).offset(paging.offset).all() : query.all();
+}
+
+/** Each with the project whose rows it is for, for somebody who may make rows in some projects only. */
+export function withProjects(db: DbLike, templates: RowTemplate[], columnId: string): RowTemplate[] {
+  if (!templates.length) return templates;
+  const ids = templates.map(({ id }) => id);
+  const cells = new Map(db.select({ id: pages.id, props: pages.props }).from(pages).where(inArray(pages.id, ids)).all().map(({ id, props }) => [id, (props as Record<string, CellValue> | null)?.[columnId]]));
+  return templates.map((template) => {
+    const cell = cells.get(template.id);
+    return Array.isArray(cell) && cell.length === 1 ? { ...template, project: cell[0] as string } : template;
+  });
 }
 
 export function findRowTemplate(db: DbLike, databaseId: string, id: string): RowTemplate | undefined {

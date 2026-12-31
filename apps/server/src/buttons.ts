@@ -27,7 +27,8 @@ import { canReadAs, evaluateExpressions, listProperties, getRowPage, toRow } fro
 import type { Spend } from "./formula-turns.js";
 import { withPluginFormulaScope } from "./plugin-policy.js";
 import { getPageMeta } from "./pages.js";
-import { pageReader, requirePageRole } from "./permissions.js";
+import { narrowedToRow } from "./narrowing.js";
+import { databaseAccess, pageReader, requirePageRole } from "./permissions.js";
 import { HttpError, notFound } from "./http.js";
 import type { UserRow } from "./users.js";
 import { ACT_AS_HEADER, INTERNAL_HEADER, INTERNAL_SECRET } from "./internal.js";
@@ -273,11 +274,17 @@ export function* buttonExecution(
   // The row's values, read again after a step changed it.
   const loadRow = () => {
     if (!ctx.row) return;
-    const properties = listProperties(db, ctx.row.databaseId);
+    const all = listProperties(db, ctx.row.databaseId);
+    // Its columns and options as the runner is sent them: the rest of the database isn't theirs to send on.
+    const access = databaseAccess(db, user.id, ctx.row.databaseId);
+    const role = access?.kind === "part" ? access.roleOf(ctx.row.id) : undefined;
+    // A step can have taken it out of their reach: nothing of it is read again.
+    if (role === null) return;
+    const properties = role ? narrowedToRow(db, user.id, ctx.row.databaseId, ctx.row.id, role, { properties: all }).properties : all;
     const rowPage = getRowPage(db, ctx.row.databaseId, ctx.row.id);
     if (rowPage) {
-      const row: DatabaseRow = toRow(rowPage, properties);
-      addKeys(db, properties, [row], canReadAs(db, user.id));
+      const row: DatabaseRow = toRow(rowPage, all);
+      addKeys(db, all, [row], canReadAs(db, user.id));
       // Of related rows, only those the runner can read: a text or a web request would carry the ids of the others out.
       const relations = properties.filter((p) => p.type === "relation" && row.values[p.id]);
       const canRead = pageReader(db, user.id, relations.flatMap((p) => row.values[p.id] as string[]));

@@ -540,8 +540,32 @@ it("changes several cells of a row in one request, shown at once and taken back 
   expect(qc.getQueryData<DatabaseData>(dbKey("db"))!.rows[0]!.values).toEqual({ state: "done", sprint: ["s13"] });
 });
 
+it("lets somebody who edits some projects only go on with a row they have just made, before the database is read again", async () => {
+  const made = { id: "", title: "", values: {} };
+  let role = "viewer";
+  vi.mocked(fetch).mockImplementation((async (_url: string, init: RequestInit) =>
+    Response.json(
+      init.method === "POST"
+        ? { row: made, related: {}, people: {} }
+        : { database: { id: "db", role, people: {}, related: {}, rollupTargets: {}, rows: [row("todo")], properties, views: [] } },
+    )) as never);
+  const { addRow, insertRow } = useDatabaseActions("db");
+  for (const create of [() => addRow.mutateAsync({}), () => insertRow.mutateAsync({ after: null })]) {
+    for (role of ["viewer", "editor"]) {
+      made.id += "new";
+      await view.refetch();
+      const done = create();
+      await pass(10);
+      await done;
+      const kept = qc.getQueryData<DatabaseData>(dbKey("db"))!.rows;
+      // An editor of the whole database needs no word about a single row.
+      expect(kept.filter((r) => r.id === made.id)).toEqual([role === "viewer" ? { ...made, role: "editor" } : made]);
+    }
+  }
+});
+
 it("adds a new row, column or view once, and not over what was read before its answer", async () => {
-  const base = { id: "db", role: "owner", people: {}, related: {}, rollupTargets: {} };
+  const base = { id: "db", role: "full", people: {}, related: {}, rollupTargets: {} };
   let has: Pick<DatabaseData, "rows" | "properties" | "views">;
   let late: Promise<void> | undefined;
   let answer!: (body: object) => void;

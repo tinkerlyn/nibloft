@@ -185,8 +185,8 @@ export function BoardView({
   const takes = (column: string, lane: string | null) => {
     if (!dragging) return null;
     const [sameColumn, sameLane] = [dragging.from === column, dragging.lane === lane];
-    if (!sameColumn && !regroups) return null;
-    if (sameLane || laneMovable) return { moves: !sameColumn || !sameLane, places: canOrder };
+    if (!sameColumn && !(regroups && columns.takes(column))) return null;
+    if (sameLane || (laneMovable && laneRows.takes(lane ?? ""))) return { moves: !sameColumn || !sameLane, places: canOrder };
     return sameColumn ? null : { moves: true, places: false };
   };
   /** `cards`: those shown in the column, `index` the gap between them where it was dropped. */
@@ -206,9 +206,9 @@ export function BoardView({
   };
   const place = (rowId: string) => (to: RowPlace) => actions?.updateCell.mutate({ rowId, values: {}, place: to });
   const moveChoices = ({ row, from, lane }: NonNullable<typeof moving>): MoveChoice[] => [
-    ...(regroups ? [{ prop, groups, from, more: columns.more, onMove: (column: string) => moveCard(row.id, { column: from, lane }, { column, lane }) }] : []),
+    ...(regroups ? [{ prop, groups: groups.filter(({ key }) => key === from || columns.takes(key)), from, more: columns.more, onMove: (column: string) => moveCard(row.id, { column: from, lane }, { column, lane }) }] : []),
     ...(sub && laneMovable && lanes.groups && lane !== null
-      ? [{ prop: sub, groups: lanes.groups, from: lane, more: laneRows.more, onMove: (to: string) => moveCard(row.id, { column: from, lane }, { column: from, lane: to }) }]
+      ? [{ prop: sub, groups: lanes.groups.filter(({ key }) => key === lane || laneRows.takes(key)), from: lane, more: laneRows.more, onMove: (to: string) => moveCard(row.id, { column: from, lane }, { column: from, lane: to }) }]
       : []),
   ];
 
@@ -237,7 +237,7 @@ export function BoardView({
     const shownCards = cards.length > limit ? cards.slice(0, limit) : cards;
     const laneKey = lane?.key ?? null;
     const inOrder = canOrder && cards.length > 1;
-    const moves = (row: DatabaseRow) => (regroups && mayChange(data, row)) || inOrder;
+    const moves = (row: DatabaseRow) => (regroups || inOrder) && mayChange(data, row);
     return (
       <section
         key={g.key}
@@ -287,7 +287,7 @@ export function BoardView({
               if (!(e.target as HTMLElement).closest("a")) navigate(rowHref(row));
             }}
             onKeyDown={(e) => {
-              if (canOrder && stepByKey(e, () => orderSteps(cards, row, place(row.id)))) return;
+              if (canOrder && mayChange(data, row) && stepByKey(e, () => orderSteps(cards, row, place(row.id)))) return;
               if (e.key === "Enter" && e.target === e.currentTarget) navigate(rowHref(row));
             }}
             data-prefetch={rowHref(row)}
@@ -311,14 +311,14 @@ export function BoardView({
           </BoardCard>
         ))}
         <ShowMoreRows shown={Math.min(limit, cards.length)} total={cards.length} onMore={() => showMore(spot)} />
-        {movable && actions && (
+        {movable && actions && columns.takes(g.key) && (!lane || !laneMovable || laneRows.takes(lane.key)) && (
           <NewRowControl
-            databaseId={data.id}
+            data={data}
             prefill={() => forColumn(g, lane)}
+            add={(row) => actions.addRow.mutate(row)}
             primary={
               <button
                 data-print-hide
-                onClick={() => actions.addRow.mutate(forColumn(g, lane))}
                 className="flex items-center gap-1 rounded px-1.5 py-1 text-neutral-400 hover:bg-neutral-100 hover:text-neutral-700 dark:hover:bg-neutral-800 dark:hover:text-neutral-200"
               >
                 <Plus size={14} /> {t("board.new")}

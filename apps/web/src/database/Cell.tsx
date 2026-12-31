@@ -1,6 +1,6 @@
 import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, FileText, Paperclip, Upload, X } from "lucide-react";
 import {
   buttonConfigSchema,
@@ -31,6 +31,7 @@ import { UploadRecoveryActions, useUploadRecovery, useUploadState } from "../edi
 import { fileCellSources, useAppPluginsVersion } from "../plugins/registry";
 import { DatabasePluginWorkspace } from "../plugins/resourceScope";
 import { formatCalc, formatDate, formatDateString, formatNumber, numberFormatOf, parseNumberInput } from "./format";
+import { api } from "../lib/api";
 import { pageTitle } from "../lib/tree";
 import { OptionChip, OptionPicker } from "./OptionPicker";
 import { notOffered, type ChangeOptions, type OfferedRow } from "./offers";
@@ -44,6 +45,7 @@ import { rowKeyText, type RowKeys } from "@nibloft/shared/row-keys";
 import { RowGlyph } from "../lib/icons";
 import { isPdfFile, readerPath } from "../lib/reader";
 import { fileCellUploadTarget } from "./file-cell-upload";
+import { CellLimitsContext } from "./rowRights";
 
 export interface CellProps {
   prop: DatabaseProperty;
@@ -109,7 +111,9 @@ export function ReadOnlyCell({
 }
 
 /** Displays a cell and edits it in place, with an editor suited to the column type. */
-export function Cell(props: CellProps) {
+export function Cell(given: CellProps) {
+  const fixed = useContext(CellLimitsContext)?.fixed?.includes(given.prop.id);
+  const props = fixed ? { ...given, editable: false } : given;
   const { prop, value, editable } = props;
   const canEdit = editable && !COMPUTED_TYPES.includes(prop.type);
   const panel = props.variant === "panel";
@@ -513,7 +517,15 @@ function PopupEditor(props: CellProps) {
   }
   if (prop.type === "relation") return <RelationPicker {...props} />;
   if (prop.type === "person")
-    return <PersonPicker one={holdsOne(prop)} selected={(value as string[] | null) ?? []} onChange={(ids) => onChange(ids.length ? ids : null)} />;
+    return (
+      <PersonPicker
+        rowId={props.rowId}
+        databaseId={props.databaseId}
+        one={holdsOne(prop)}
+        selected={(value as string[] | null) ?? []}
+        onChange={(ids) => onChange(ids.length ? ids : null)}
+      />
+    );
   if (prop.type === "file") return <FileEditor {...props} />;
   if (prop.type === "date") return <DateEditor {...props} />;
   return null;
@@ -658,18 +670,29 @@ function PersonChips({ ids, people }: { ids: string[]; people: Record<string, st
 }
 
 function PersonPicker({
+  databaseId,
+  rowId,
   selected,
   one,
   onChange,
 }: {
+  databaseId?: string;
+  rowId: string;
   selected: string[];
   /** Picking someone replaces the person there. */ one: boolean;
   onChange: (ids: string[]) => void;
 }) {
-  const users = useUserDirectory();
+  // Where only somebody who can read the row can be put in, the others aren't offered.
+  const ofRow = !!useContext(CellLimitsContext)?.readers && !!databaseId;
+  const everybody = useUserDirectory(!ofRow);
+  const readers = useQuery({
+    queryKey: ["row-people", rowId],
+    queryFn: async () => (await api<{ people: { id: string; name: string }[] }>(`/databases/${databaseId}/rows/${rowId}/people`)).people,
+    enabled: ofRow,
+  });
   return (
     <div className="max-h-64 overflow-y-auto">
-      {users.data?.map((u) => (
+      {(ofRow ? readers.data : everybody.data)?.map((u) => (
         <button
           key={u.id}
           onClick={() => onChange(selected.includes(u.id) ? selected.filter((s) => s !== u.id) : one ? [u.id] : [...selected, u.id])}

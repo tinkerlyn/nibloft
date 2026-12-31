@@ -15,7 +15,9 @@ import {
   groupsByCategory,
   newRowValues,
   moveInputs,
+  atLeast,
   type DatabaseViewInfo,
+  type NewRowValues,
   type ViewContext,
   calcLabel,
   t,
@@ -61,7 +63,7 @@ import { RowMenu } from "./RowMenu";
 import type { MenuAnchor } from "../components/PageMenu";
 import { countGroupRows, limitGroups, ShowMoreRows, useShownRows } from "./progressive";
 import { useFoldedRows } from "./subItems";
-import { mayChange } from "./rowRights";
+import { cantRestore, CellLimitsContext, inProject, mayChange, mayMakeRows, placed, projectOf } from "./rowRights";
 import { BlockersContext, blockersOf } from "./blocked";
 import { GroupDropLine, GroupGrip, saveGroupOrder, useGroupDrag } from "./grouping";
 
@@ -100,9 +102,10 @@ interface ViewProps {
 export function DatabaseViews(props: ViewProps) {
   const { data, actions } = props;
   const [view, select] = useActiveView(data.id, data.views, data.linked?.blockId);
-  const editable = !!actions && (data.role === "editor" || data.role === "full");
+  // Rows can be added, and put in order by hand.
+  const editable = !!actions && mayMakeRows(data);
   // A locked database keeps its columns and views: its rows can still be filled in.
-  const structure = editable && !data.locked;
+  const structure = !!actions && atLeast(data.role, "editor") && !data.locked;
   // A linked view's views are its page's: the page's editors may change them, whatever the database's lock.
   const viewsEditable = data.linked ? !!actions && data.linked.canEditViews : structure;
   const me = useSession().user?.id ?? null;
@@ -117,6 +120,7 @@ export function DatabaseViews(props: ViewProps) {
   const isPublic = !actions;
   const blockers = useMemo(() => blockersOf({ properties, rows: all, blockers: sent }, isPublic), [properties, all, sent, isPublic]);
   return (
+    <CellLimitsContext.Provider value={data.limits}>
     <BlockersContext.Provider value={blockers}>
     <div>
       {view && <ViewBar
@@ -154,6 +158,7 @@ export function DatabaseViews(props: ViewProps) {
       )}
     </div>
     </BlockersContext.Provider>
+    </CellLimitsContext.Provider>
   );
 }
 
@@ -168,8 +173,8 @@ export function TableView({
   rows,
   viewEditable,
 }: ViewProps & { view: DatabaseViewInfo | undefined; ctx: ViewContext; rows: DatabaseRow[]; viewEditable?: boolean }) {
-  const editable = !!actions && (data.role === "editor" || data.role === "full");
-  const structure = editable && !data.locked;
+  const editable = !!actions && mayMakeRows(data);
+  const structure = !!actions && atLeast(data.role, "editor") && !data.locked;
   // Somebody with a part of the database arranges the view of a page they edit, and not the columns themselves.
   const arranges = structure || (!!data.partial && !!viewEditable);
   /** The rows they may change, whatever they may do with the database. */
@@ -202,7 +207,7 @@ export function TableView({
   const prefill = (group?: { prop: DatabaseProperty; key: string }) => newRowValues(ctx, view?.config ?? {}, group);
   /** Its title is typed next. */
   const named = { onSuccess: ({ row }: { row: DatabaseRow }) => setNaming(row.id) };
-  const addRow = (group?: { prop: DatabaseProperty; key: string }) => actions!.addRow.mutate(prefill(group), named);
+  const addRow = (row: NewRowValues) => actions!.addRow.mutate(row, named);
   const columns = useMemo(() => orderedColumns(data.properties, view?.config.columns), [data.properties, view?.config.columns]);
   const visible = useMemo(() => columns.filter((c) => !c.col.hidden), [columns]);
   const hidden = columns.filter((c) => c.col.hidden);
@@ -258,11 +263,18 @@ export function TableView({
     setRowMenu({ rowId, group, anchor: e.type === "contextmenu" ? { x: e.clientX, y: e.clientY } : (e.currentTarget as HTMLElement) });
   }
 
-  /** Adds a row right below another one, in the same group. */
-  function addRowBelow(row: DatabaseRow) {
+  /** What a row added right below another one starts with: in the same group, and in its project where nothing names one. */
+  function rowBelow(row: DatabaseRow): NewRowValues | null {
     const key = groupOf.get(row.id);
-    const prefill = newRowValues(ctx, view?.config ?? {}, groupProp && key !== undefined && canMoveBetweenGroups(groupProp.type) ? { prop: groupProp, key } : undefined);
-    actions!.insertRow.mutate({ ...prefill, after: row.id }, named);
+    const given = prefill(groupProp && key !== undefined && canMoveBetweenGroups(groupProp.type) ? { prop: groupProp, key } : undefined);
+    const next = placed(data, given);
+    if (next !== "ask") return next;
+    const project = projectOf(data, row);
+    return project === null ? null : inProject(data.accessPropertyId!, project, given);
+  }
+  function addRowBelow(row: DatabaseRow) {
+    const next = rowBelow(row);
+    if (next) actions!.insertRow.mutate({ ...next, after: row.id }, named);
   }
 
   /** The row whose place this one has in a tree: its own, unless it is only shown for its sub-items. */
@@ -297,7 +309,7 @@ export function TableView({
   /** Up and down for the row's menu: among the rows of its group or, in a tree, those under the same parent. */
   function stepsOf({ rowId, group }: { rowId: string; group?: string }): OrderSteps | undefined {
     const row = data.rows.find((r) => r.id === rowId);
-    if (!row || !editable || sorts.length) return;
+    if (!row || !editable || sorts.length || !changeable.has(rowId)) return;
     let among = groups?.find((g) => g.key === group)?.rows ?? rows;
     if (tree) {
       const at = tree.findIndex((node) => node.row.id === rowId);
@@ -421,6 +433,7 @@ export function TableView({
       {...shared}
       {...lead}
       group={group}
+      adds={editable && (!data.createIn || !!rowBelow(row))}
       editable={changeable.has(row.id)}
       movable={changeable.has(row.id) && ((editable && !sorts.length) || (regroups && !!groups && groups.length > 1))}
       selected={selected.has(row.id)}
@@ -486,7 +499,8 @@ export function TableView({
           <span>{t("table.selected", { count: selected.size })}</span>
           <button
             onClick={() => {
-              if (!confirm(t("table.confirmTrash", { count: selected.size }))) return;
+              const gone = cantRestore(data, data.rows.filter((r) => selected.has(r.id)));
+              if (!confirm(t(gone ? "table.confirmTrashForGood" : "table.confirmTrash", { count: selected.size }))) return;
               actions!.deleteRows.mutate([...selected]);
               setSelected(new Set());
             }}
@@ -585,13 +599,13 @@ export function TableView({
                   {open && cut && <ShowMoreRows shown={limit} total={countGroupRows(groups, (x) => !collapsed.has(x.key))} onMore={more} className="sticky left-0" />}
                   {open && !cut && editable && canMoveBetweenGroups(groupProp!.type) && (
                     <NewRowControl
-                      databaseId={data.id}
+                      data={data}
                       prefill={() => prefill({ prop: groupProp!, key: g.key })}
+                      add={addRow}
                       className="sticky left-0 inline-flex items-center"
                       primary={
                         <button
                           data-print-hide
-                          onClick={() => addRow({ prop: groupProp!, key: g.key })}
                           className="sticky left-0 flex items-center gap-1.5 px-2 py-1 text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200"
                         >
                           <Plus size={14} /> {t("table.newRow")}
@@ -618,13 +632,13 @@ export function TableView({
       </div>
       {editable && !(groups && canMoveBetweenGroups(groupProp!.type)) && (
         <NewRowControl
-          databaseId={data.id}
-          prefill={prefill}
+          data={data}
+          prefill={() => prefill()}
+          add={addRow}
           className="inline-flex items-center [&>button:first-child]:w-auto"
           primary={
             <button
               data-print-hide
-              onClick={() => addRow()}
               className="flex w-full items-center gap-1.5 px-2 py-1.5 text-neutral-500 hover:bg-neutral-100 dark:hover:bg-neutral-800"
             >
               <Plus size={14} /> {t("table.newRow")}

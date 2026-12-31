@@ -1,6 +1,6 @@
 import type { DatabaseData } from "@nibloft/shared";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, type ReactNode } from "react";
+import { act, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -21,7 +21,11 @@ vi.mock("../src/lib/mobile", () => ({ useIsMobile: () => false, useIsTouch: () =
 vi.mock("../src/lib/print", () => ({ usePrinting: () => false }));
 vi.mock("../src/lib/session", () => ({ useSession: () => ({ user: null }), getSessionUser: () => null }));
 vi.mock("../src/plugins/registry", () => ({ usePluginPropertyTypes: () => [] }));
-vi.mock("../src/database/NewRowControl", () => ({ NewRowControl: ({ primary }: { primary: ReactNode }) => primary }));
+vi.mock("../src/database/NewRowControl", async () => {
+  const { cloneElement } = await import("react");
+  type Given = { primary: ReactElement<{ onClick: () => void }>; prefill: () => object; add: (row: object) => void };
+  return { NewRowControl: ({ primary, prefill, add }: Given) => cloneElement(primary, { onClick: () => add(prefill()) }) };
+});
 vi.mock("../src/database/RowMenu", () => ({ RowMenu: ({ onSubItem }: { onSubItem: Added }) => ((menu.added = onSubItem), null) }));
 
 const link = (id: string, role: string, twinPropertyId: string) => ({

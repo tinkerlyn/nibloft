@@ -13,6 +13,7 @@ import { Cell } from "./Cell";
 import { cellMutation, changeOf, dbKey, rowFromDatabase, rowKey, rowQuery, useCellEdits, type RowData } from "./hooks";
 import { offeredIn, type ChangeOptions } from "./offers";
 import { usePresentation } from "./presentation";
+import { CellLimitsContext } from "./rowRights";
 import { useEditedProperty } from "./useEditedProperty";
 
 /** Sections that are there for every row, whatever is in it. */
@@ -162,24 +163,26 @@ export function useRowPage(databaseId: string | null, rowId: string, { locked = 
     opened: opened === rowId,
     toggleHidden: () => setOpened(opened === rowId ? null : rowId),
     cell: (property: DatabaseProperty) => {
-      const { row, role, people, related, rollupTargets, properties } = data!;
+      const { row, role, people, related, rollupTargets, properties, limits } = data!;
       return (
-        <Cell
-          prop={property}
-          value={row.values[property.id] ?? null}
-          shownKey={row.keys?.[property.id]}
-          rowId={row.id}
-          databaseId={id}
-          people={people}
-          related={related}
-          rollupTarget={rollupTargets[property.id]}
-          // A row locked on its own keeps its cells too.
-          editable={atLeast(role, "editor") && !locked}
-          variant="panel"
-          onChange={(value, pluginId) => write({ rowId, propId: property.id, value, pluginId })}
-          onOptions={changeOptions(property)}
-          {...offeredIn(property, properties, row)}
-        />
+        <CellLimitsContext.Provider value={limits}>
+          <Cell
+            prop={property}
+            value={row.values[property.id] ?? null}
+            shownKey={row.keys?.[property.id]}
+            rowId={row.id}
+            databaseId={id}
+            people={people}
+            related={related}
+            rollupTarget={rollupTargets[property.id]}
+            // A row locked on its own keeps its cells too.
+            editable={atLeast(role, "editor") && !locked}
+            variant="panel"
+            onChange={(value, pluginId) => write({ rowId, propId: property.id, value, pluginId })}
+            onOptions={limits ? undefined : changeOptions(property)}
+            {...offeredIn(property, properties, row)}
+          />
+        </CellLimitsContext.Provider>
       );
     },
   };

@@ -63,7 +63,7 @@ function checkTarget(db: DbLike, userId: string, target: Target) {
     return page.workspaceId;
   }
   assertPageTypeCreatable(db, "file");
-  return checkFileDestination(db, { ...target.destination, userId });
+  return checkFileDestination(db, { ...target.destination, userId, whole: true });
 }
 
 export function createAssetStages(app: FastifyInstance) {
@@ -323,7 +323,7 @@ export function createAssetStages(app: FastifyInstance) {
           const { destination } = target;
           const title = destination.title ?? (path.basename(fields.filename, path.extname(fields.filename)) || fields.filename);
           const attachment: StoredPdf = { ...fields, mimeType: "application/pdf", pageCount };
-          page = recordChanges(tx, newOperation("ipad", userId), () => insertFilePage(tx, { ...destination, id: randomUUID(), userId, title, attachment }));
+          page = recordChanges(tx, newOperation("ipad", userId), () => insertFilePage(tx, { ...destination, id: randomUUID(), userId, title, attachment, whole: true }));
           file = fields;
           audit(tx, req, { action: "page.file_created", target: { type: "page", id: page.id } }, { atomic: true });
           if (destination.databaseId) queueRowCreation(tx, destination.databaseId, page.id);

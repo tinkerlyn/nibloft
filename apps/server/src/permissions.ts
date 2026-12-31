@@ -395,6 +395,8 @@ export interface PartAccess {
   opens: boolean;
   /** The projects in which they may make a row. */
   createIn: ReadonlySet<string>;
+  /** Of `rows`, those shared on their own: they stay readable in any project. */
+  shared: ReadonlySet<string>;
   /** As above; null for a row they can't read. */
   roleOf(rowId: string): PageRole | null;
   /** Changes with the shares behind `projects` and `rows`, and not when a row comes or goes. */
@@ -461,6 +463,7 @@ export function databaseAccess(db: DbLike, userId: string, databaseId: string): 
     projects,
     opens: projects.size > 0,
     createIn: editable(projects),
+    shared: new Set(shares.flatMap(([id]) => (rows.has(id) ? [id] : []))),
     roleOf: (rowId) => rows.get(rowId) ?? null,
     get grants() {
       return createHash("sha1")
@@ -469,6 +472,12 @@ export function databaseAccess(db: DbLike, userId: string, databaseId: string): 
     },
   };
 }
+
+/** `createIn` alone of somebody who is no editor of the database, without looking at its rows. */
+export const projectsToMakeIn = (db: DbLike, userId: string, databaseId: string): ReadonlySet<string> => {
+  const given = sharedProjects(db, userId, databaseId);
+  return given.size ? editable(projectsNow(given, userId, pageRolesForReaders(db, [userId], [...given.keys()]))) : new Set();
+};
 
 const editable = (projects: ReadonlyMap<string, PageRole>) => new Set([...projects].flatMap(([id, role]) => (atLeast(role, "editor") ? [id] : [])));
 
@@ -479,24 +488,36 @@ interface Part {
   shares: [id: string, role: PageRole][];
 }
 
+type Share = { id: string; role: PageRole };
+
+/** The projects somebody has a share of, with the most it gives. */
+function sharedProjects(db: DbLike, userId: string, databaseId: string) {
+  const given = new Map<string, PageRole>();
+  for (const share of kept<[string, string], Share>(db, sharedProjectsQuery).all(userId, databaseId))
+    given.set(share.id, maxRole(given.get(share.id) ?? null, share.role)!);
+  return given;
+}
+
+/** The items of a project get at most `editor`, and no more than the project itself gives. */
+function projectsNow(given: ReadonlyMap<string, PageRole>, userId: string, roleOn: ReturnType<typeof pageRolesForReaders>) {
+  const projects = new Map<string, PageRole>();
+  for (const [id, share] of given) {
+    const now = roleOn(userId, id);
+    if (now) projects.set(id, lesserRole(lesserRole(share, "editor"), now));
+  }
+  return projects;
+}
+
 /** The projects and rows of a database that somebody has beyond a role on the whole of it. All go through the one check of a page's role. */
 function partOf(db: DbLike, userId: string, databaseId: string, role: PageRole | null): Part {
-  type Share = { id: string; role: PageRole };
   // Nothing is more than `full`, and a project gives at most `editor`.
   const direct = role === "full" ? [] : kept<[string, string], Share>(db, sharedRowsQuery).all(userId, databaseId);
-  const given = new Map<string, PageRole>();
-  const ofProjects = atLeast(role, "editor") ? [] : kept<[string, string], Share>(db, sharedProjectsQuery).all(userId, databaseId);
-  for (const share of ofProjects) given.set(share.id, maxRole(given.get(share.id) ?? null, share.role)!);
+  const given = atLeast(role, "editor") ? new Map<string, PageRole>() : sharedProjects(db, userId, databaseId);
   const pointing = kept<[string, string], string>(db, rowsOfProjectsQuery).pluck();
   const inProjects = given.size ? (pointing.all(JSON.stringify([...given.keys()]), databaseId) as string[]) : [];
   const ids = new Set([...direct.map(({ id }) => id), ...inProjects]);
   const roleOn = pageRolesForReaders(db, [userId], [...given.keys(), ...ids]);
-  const projects = new Map<string, PageRole>();
-  for (const [id, share] of given) {
-    const now = roleOn(userId, id);
-    // The items of a project get at most `editor`, and no more than the project itself gives.
-    if (now) projects.set(id, lesserRole(lesserRole(share, "editor"), now));
-  }
+  const projects = projectsNow(given, userId, roleOn);
   const rows = new Map<string, PageRole>();
   for (const id of ids) {
     const now = roleOn(userId, id);
