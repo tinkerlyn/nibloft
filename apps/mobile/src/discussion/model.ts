@@ -3,7 +3,16 @@ import { commentMentions, commentPlainText, commentTextParts, type CommentInfo }
 import type { SyncEngine } from "../sync/engine";
 import type { DiscussionAction } from "../sync/personal/journal";
 
-export { projectDiscussion, canChangeComment, type DiscussionThread, type HeldComment, type Reply } from "../sync/personal/projection";
+export {
+  projectDiscussion,
+  canChangeComment,
+  hasReacted,
+  isSign,
+  knownReactions,
+  type DiscussionThread,
+  type HeldComment,
+  type Reply,
+} from "../sync/personal/projection";
 
 export function queueDiscussion(
   engine: SyncEngine,
@@ -21,7 +30,11 @@ export function queueDiscussion(
  * A comment as it is shown. One with formatting, which comes from the web, is its text without the signs, as in notices, and
  * `page` says what a page it links to is called. What is edited and sent stays the text as it is stored.
  */
-export function shownParts({ body, format }: Pick<CommentInfo, "body"> & Partial<CommentInfo>, names: ReadonlyMap<string, string>, page: (id: string) => string) {
+export function shownParts(
+  { body, format }: Pick<CommentInfo, "body"> & Partial<CommentInfo>,
+  names: ReadonlyMap<string, string>,
+  page: (id: string) => string,
+) {
   return format === "markdown" ? commentTextParts(body, { person: (id) => names.get(id), page }) : commentParts(body, names);
 }
 

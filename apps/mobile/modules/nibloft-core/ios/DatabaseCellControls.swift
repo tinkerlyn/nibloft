@@ -1,4 +1,5 @@
 import ExpoModulesCore
+import LinkPresentation
 import QuickLook
 import UIKit
 
@@ -57,73 +58,120 @@ final class DatabaseDatePickerView: ExpoView {
   }
 }
 
+/// A file that is shown or shared under its own name. The copy goes when that is over, when access to the account ends, or at
+/// the next start.
 @MainActor
-final class DatabaseFilePreview: QLPreviewController, QLPreviewControllerDataSource, QLPreviewControllerDelegate {
-  private static let previews = NSHashTable<DatabaseFilePreview>.weakObjects()
-  private static let previewRoot: URL = {
+final class DatabaseFileCopy {
+  private static let copies = NSHashTable<DatabaseFileCopy>.weakObjects()
+  private static let root: URL = {
     let path = FileManager.default.temporaryDirectory.appendingPathComponent("NibloftDatabasePreviews", isDirectory: true)
     try? FileManager.default.removeItem(at: path)
     return path
   }()
+
+  let name: String
+  let url: URL
+  let opening: FileOpening
+  weak var shown: UIViewController?
   private let account: String
   private let directory: URL
-  private let item: NSURL
 
-  static func clearStale() { _ = previewRoot }
+  static func clearStale() { _ = root }
 
   static func dismiss(for account: String) {
-    for preview in previews.allObjects where preview.account == account {
-      preview.dismiss(animated: false)
-      preview.removeCopy()
+    for copy in copies.allObjects where copy.account == account {
+      // With what stands on top of it, such as the viewer's own share sheet.
+      (copy.shown?.presentingViewController ?? copy.shown)?.dismiss(animated: false)
+      copy.remove()
     }
   }
 
   init(path: String, filename: String, account: String) throws {
     let original = URL(fileURLWithPath: path).standardizedFileURL
-    let root = try ReplicaFiles.root() + "/"
-    guard original.path.hasPrefix(root), try ReplicaFiles.exists(original.path) else {
+    guard original.path.hasPrefix(try ReplicaFiles.root() + "/"), try ReplicaFiles.exists(original.path) else {
       throw CocoaError(.fileReadNoSuchFile)
     }
-
     let name = (filename as NSString).lastPathComponent
     guard !name.isEmpty, name != ".", name != "..", name != "/" else {
       throw CocoaError(.fileReadInvalidFileName)
     }
+    self.name = name
     self.account = account
-    directory = Self.previewRoot.appendingPathComponent(UUID().uuidString, isDirectory: true)
-    let copy = directory.appendingPathComponent(name)
+    opening = try FileOpening.of(name: name, at: original)
+    directory = Self.root.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    url = directory.appendingPathComponent(opening.viewed(name))
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     do {
       // Quick Look needs the name with its extension, and shows a symbolic link as just that. On APFS this copy takes no space
-      // of its own; it goes when the viewer closes, when access to the account ends, or at the next start.
-      try FileManager.default.copyItem(at: original, to: copy)
+      // of its own.
+      try FileManager.default.copyItem(at: original, to: url)
     } catch {
       try? FileManager.default.removeItem(at: directory)
       throw error
     }
-    item = copy as NSURL
-    super.init(nibName: nil, bundle: nil)
-    dataSource = self
-    delegate = self
-    Self.previews.add(self)
+    Self.copies.add(self)
   }
-
-  required init?(coder: NSCoder) { nil }
 
   deinit {
     try? FileManager.default.removeItem(at: directory)
   }
 
-  private func removeCopy() {
+  func remove() {
     try? FileManager.default.removeItem(at: directory)
-    Self.previews.remove(self)
+    Self.copies.remove(self)
   }
 
+  func present(over presenter: UIViewController) {
+    let controller = opening == .share ? shareSheet(over: presenter.view) : DatabaseFilePreview(self)
+    shown = controller
+    presenter.present(controller, animated: true)
+  }
+
+  private func shareSheet(over view: UIView) -> UIViewController {
+    let sheet = UIActivityViewController(activityItems: [SharedFile(self)], applicationActivities: nil)
+    sheet.popoverPresentationController?.sourceView = view
+    sheet.popoverPresentationController?.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 0, height: 0)
+    sheet.popoverPresentationController?.permittedArrowDirections = []
+    return sheet
+  }
+}
+
+/// Says itself what the sheet shows of the file: left to find out, the system would look into it. Keeps the copy for as long as
+/// the sheet, or what was chosen there, needs it.
+private final class SharedFile: NSObject, UIActivityItemSource {
+  private let file: DatabaseFileCopy
+
+  init(_ file: DatabaseFileCopy) { self.file = file }
+
+  func activityViewControllerPlaceholderItem(_ controller: UIActivityViewController) -> Any { file.url }
+
+  func activityViewController(_ controller: UIActivityViewController, itemForActivityType type: UIActivity.ActivityType?) -> Any? { file.url }
+
+  func activityViewControllerLinkMetadata(_ controller: UIActivityViewController) -> LPLinkMetadata? {
+    let metadata = LPLinkMetadata()
+    metadata.title = file.name
+    return metadata
+  }
+}
+
+@MainActor
+final class DatabaseFilePreview: QLPreviewController, QLPreviewControllerDataSource, QLPreviewControllerDelegate {
+  private let file: DatabaseFileCopy
+
+  init(_ file: DatabaseFileCopy) {
+    self.file = file
+    super.init(nibName: nil, bundle: nil)
+    dataSource = self
+    delegate = self
+  }
+
+  required init?(coder: NSCoder) { nil }
+
   nonisolated func previewControllerDidDismiss(_ controller: QLPreviewController) {
-    MainActor.assumeIsolated { removeCopy() }
+    MainActor.assumeIsolated { file.remove() }
   }
 
   func numberOfPreviewItems(in controller: QLPreviewController) -> Int { 1 }
 
-  func previewController(_ controller: QLPreviewController, previewItemAt index: Int) -> any QLPreviewItem { item }
+  func previewController(_ controller: QLPreviewController, previewItemAt index: Int) -> any QLPreviewItem { file.url as NSURL }
 }

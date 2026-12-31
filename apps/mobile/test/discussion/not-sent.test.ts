@@ -110,3 +110,23 @@ it.each(["delivery_unconfirmed_after_reset", "delivery_unconfirmed_after_expiry"
     canRetry: false,
   });
 });
+
+it("says that a reaction was not given, with its sign, and offers no second try", () => {
+  const reaction: NotSent = {
+    command: { type: "comment.react", id: "react", payload: { id: "comment", sign: "thumbs_up", given: true }, base: {}, dependsOn: [] },
+    personal: { pageId: "page", authorName: "Ada" },
+    reason: "reaction_refused",
+    values: {},
+    outcome: null,
+  };
+  expect(describeNotSent(reaction, catalog(page), t)).toMatchObject({
+    title: "Field notes",
+    label: "comments.react",
+    intent: "👍 comments.reaction.thumbs_up",
+    message: "mobileDiscussion.reactionRefused",
+    canRetry: false,
+    copyText: undefined,
+  });
+  const back: NotSent = { ...reaction, command: { ...reaction.command, payload: { id: "comment", sign: "thumbs_up", given: false } } as NotSent["command"] };
+  expect(describeNotSent(back, catalog(page), t).label).toBe("mobileDiscussion.takeBackReaction");
+});

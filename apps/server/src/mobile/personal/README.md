@@ -19,6 +19,10 @@ Use a browser session on these routes. The device routes have their own scopes.
 | POST /api/comments/threads/:threadId/resolve | Queued | Comment on the page. |
 | PATCH /api/comments/:id | Queued | Own the comment and still be able to comment on the page. |
 | DELETE /api/comments/:id | Queued | Own the comment and still be able to comment on the page. |
+| PUT and DELETE /api/comments/:id/reactions/:sign | Queued | Comment on the page. |
+| GET /api/comments/files/:id | Online, in parts. The app keeps what it has shown. | Read the comment, once one has the file. |
+| POST /api/pages/:pageId/comments/files | None | Comment on the page. |
+| DELETE /api/comments/files/:id | None | Own the file. No comment has it yet. |
 | GET /api/comments/notifications | Replicated | Own the notification and read its page. |
 | POST /api/comments/notifications/read | Queued | Own the notification. Mobile also checks current page access. |
 | GET /api/notices | Replicated with `includeNotices` | Own the notice and read its page. |
@@ -57,7 +61,7 @@ Fastify's generated HEAD routes follow the browser GET rights and are outside de
 
 ## Device routes
 
-All routes start with `/api/mobile/v1/personal`. Use a device access token. Discovery contract 2 advertises `personal.tasks`, `personal.reminders`, `personal.comments`, `personal.commentPages`, `personal.commentWrites`, `personal.notifications`, `personal.notices`, `personal.watchedViews`, `personal.timer` and `personal.timerSync`. The `commentWrites` flag advertises `comment.create`, `comment.edit` and `comment.delete` on `/commands`. Timer availability follows the built-in plugin. Admission is self-account. Page and database commands check the live grant in their write transaction.
+All routes start with `/api/mobile/v1/personal`. Use a device access token. Discovery contract 2 advertises `personal.tasks`, `personal.reminders`, `personal.comments`, `personal.commentPages`, `personal.commentWrites`, `personal.commentReactions`, `personal.commentFiles`, `personal.notifications`, `personal.notices`, `personal.watchedViews`, `personal.timer` and `personal.timerSync`. The `commentWrites` flag advertises `comment.create`, `comment.edit` and `comment.delete` on `/commands`, `commentReactions` advertises `comment.react` there, and `commentFiles` the route `/comments/file`. Timer availability follows the built-in plugin. Admission is self-account. Page and database commands check the live grant in their write transaction.
 
 | Method and suffix | Request | Result |
 | --- | --- | --- |
@@ -66,6 +70,7 @@ All routes start with `/api/mobile/v1/personal`. Use a device access token. Disc
 | GET /tasks/assignees | `pageId` query, optional `If-None-Match` header. | Page-authorized directory and revision, or 304. |
 | POST /comments/pages | `{ incarnation, pages: [{ id, sequence? }] }` | Changed heads and unavailable page IDs. |
 | GET /comments/page | `id`, `incarnation`, optional `cursor` and `limit` query | One page of thread fragments. |
+| GET /comments/file | `id` query. For a picture `w=640` for its smaller copy, else a `Range` header of at most 2 MiB. | The bytes. |
 | POST /commands | `{ incarnation, commands }` | S06 command outcomes. |
 | GET /timer/state | No body. | `{ state }` from the Timer plugin. |
 | POST /timer/start | `{ incarnation, command }`. Use `timer.start`. | S06 command outcomes with one entry. |
@@ -113,6 +118,10 @@ Use `GET /comments/page` for each changed page. Send its ID and the current inca
 
 An editable comment has `target.fields.body.revision` on both its replica frame and its comment-page item. The target is null when the reader cannot change that comment.
 
+A comment has `files` (`{ id, filename, mimeType, size, url, width, height }`) and `reactions` (`{ sign, people: [{ id, name }] }`) when it has any, on its replica frame, too. A reaction given or taken back, and a new name of somebody who gave one, change the page's head.
+
+`GET /comments/file` gives a file to whoever is given the comment that has it. `404 not_found` is the answer for a file of a comment that this account isn't given, for one that no comment has, even for the person who sent it, and for one that doesn't exist. The entity tag is the file's ID in quotes, for `If-Range`; the bytes of an ID never change.
+
 ### Commands
 
 Use the S06 envelope for every command, including a lowercase UUIDv7, `base` and `dependsOn`. Commands can read signed base revisions from the snapshot's `target.fields`. The usual field ordering and retention rules apply. Send the exact original envelope after a lost reply. Create, reply, edit and delete apply once per account, including across device sessions. Account command receipts use the S06 retention window. Timer run keys have the longer lifetime described below. The device that made a write gets its saved outcome on retry. Another device for the same account receives revisions signed for that session.
@@ -126,6 +135,7 @@ Use the S06 envelope for every command, including a lowercase UUIDv7, `base` and
 | `comment.reply` | `{ id: threadId, body }` | Empty. The outcome includes `commentId`. | Commenter. |
 | `comment.resolve` | `{ id: threadId, resolved }` | `resolved` | Commenter. |
 | `comment.edit` | `{ id: commentId, body }` | `body` | Own the comment and still be able to comment on the page. |
+| `comment.react` | `{ id: commentId, sign, given }` | Empty. | Commenter. |
 | `comment.delete` | `{ id: commentId }` | Empty. | Own the comment and still be able to comment on the page. |
 | `reminder.dismiss` | `{ id }` | `dismissed` | Own the reminder and read its page. |
 | `notification.read` | `{ id }` | `read` | Own the notification and read its page. |
@@ -138,6 +148,8 @@ Use the S06 envelope for every command, including a lowercase UUIDv7, `base` and
 The commands for notices and watching have no base, and the same one again changes nothing. The time in the command's ID says when the person did it: a notice that came, came back or came due after that is left alone, and so is a later decision about watching (of a view, stopping leaves nothing behind, so an older "watch" that arrives after it counts). So a device can send them again as they were, also after another sign-in.
 
 `comment.create` accepts page-level threads on pages, database rows, and synced-block pages, as the browser does. An `anchor` or `quote` field returns `400 invalid_input`. To reply before the first sync, use the new thread ID in the reply and include the create command ID in `dependsOn`. A reply reopens a resolved thread. To resolve a newly created or replied-to thread, use that command as the dependency for the `resolved` base.
+
+`comment.react` says how a reaction of this account is to be: given or not. One that is so already is applied without a change, so a replay is safe in any device session. It can name the comment of a `comment.create` by the ID that was chosen for it, with that command in `dependsOn`. A comment that is gone, or whose page this account may not comment on, answers `no_permission`.
 
 Trim comment bodies before queueing and require 1–10,000 characters after trimming. Write mentions as `<@userId>`. Validate the envelope and payload before queueing because a malformed command rejects the entire batch with `400 invalid_input`. Split serialized request bodies by UTF-8 bytes as well as by count. Fifty maximum-size bodies exceed the 256 KiB batch limit.
 

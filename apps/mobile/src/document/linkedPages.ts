@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
+import { createContext, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { Alert } from "react-native";
 import { useAccountPreferences, useAccountPresentation } from "../account/preferences/AccountProvider";
 import type { AccountIdentity } from "../connection/types";
@@ -8,7 +8,7 @@ import type { PageKind } from "../reuse/sidebar";
 import type { Shell } from "../shell/context";
 import { askLinkedPages, openAccountDatabaseModel } from "../sync/native";
 import { pageAt } from "./places";
-import { pageLinkLabel, type PageItems, type PageTitles } from "./read/model";
+import type { PageItems, PageTitles } from "./read/model";
 import type { ServedPages } from "./servedLinks";
 
 /**
@@ -264,13 +264,6 @@ export function useLinkedPages(pageId: string, pages: CatalogPages | undefined):
     // `state` makes the object a new one.
     [store, pages, state],
   );
-}
-
-/** What a link to a page in a comment on `pageId` is shown as: the key and title of an item, the title of a page, or that there is none. */
-export function useLinkLabels(pageId: string): (id: string) => string {
-  const { t } = useAccountPresentation();
-  const { title, item } = useLinkedPages(pageId, useContext(CatalogPagesContext));
-  return useMemo(() => (id) => pageLinkLabel({ pageId: id, title: "" }, title, t, item), [title, item, t]);
 }
 
 /**

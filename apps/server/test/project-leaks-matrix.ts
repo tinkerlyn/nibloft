@@ -258,6 +258,7 @@ export const matrix: Line[] = [
       "GET /api/mobile/v1/content/history/version",
       "POST /api/mobile/v1/content/history/restore",
       "GET /api/mobile/v1/personal/comments/page",
+      "GET /api/mobile/v1/personal/comments/file",
       "POST /api/mobile/v1/personal/comments/pages",
     ],
   },

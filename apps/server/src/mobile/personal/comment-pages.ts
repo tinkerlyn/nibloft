@@ -3,6 +3,7 @@ import { z } from "zod";
 import { and, eq, sql } from "drizzle-orm";
 import { atLeast, deviceComment, mobilePersonalCommentHeads, mobilePersonalCommentPage, t, type MobilePersonalCommentThread } from "@nibloft/shared";
 import type { DbLike } from "../../db/index.js";
+import { reactionsOfComments } from "../../comment-reactions.js";
 import { commentNames, filesOfComments, listComments } from "../../comments.js";
 import { commentThreads } from "../../db/schema.js";
 import { HttpError } from "../../http.js";
@@ -81,15 +82,9 @@ export function personalCommentPage(db: DbLike, principal: MobilePrincipal, quer
     threadAt = pos;
     const items = listComments(db, { userId: principal.user.id, threads: [row.id], order: "place", after: commentAt, limit: remaining + 1 });
     const names = commentNames(db, [...items.map(({ row: comment }) => comment.authorId), ...(row.resolvedBy ? [row.resolvedBy] : [])]);
-    const projected = projectCommentThread(
-      row,
-      items.map(({ row: comment }) => comment),
-      names,
-      filesOfComments(
-        db,
-        items.map(({ row: comment }) => comment.id),
-      ),
-    );
+    const list = items.map(({ row: comment }) => comment);
+    const ids = list.map(({ id }) => id);
+    const projected = projectCommentThread(row, list, names, filesOfComments(db, ids), reactionsOfComments(db, ids));
     const target = editable ? threadState(db, revisions, row).snapshot() : null;
     const fragment: MobilePersonalCommentThread = { ...projected, comments: [], target };
     const headerBytes = Buffer.byteLength(JSON.stringify(fragment)) + 1;

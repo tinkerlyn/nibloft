@@ -284,3 +284,5 @@ Newest last. Keep this list up to date with each significant change.
   later", and pages and items have a bell to watch them and see who else does. All of it works without a connection.
 - 2026-12-31: in the iPad app, one can watch a view of a database, add other people to those who watch a page, and choose what one
   watches by oneself and every kind of e-mail.
+- 2026-12-31: in the iPad app, comments show their formatting, links to items, code, pictures, files and reactions as on the web, also
+  without a connection once they were seen. Reactions can be given there, too, also offline.

@@ -14,7 +14,7 @@ import { markDone, markRead, putOff } from "../../inbox.js";
 import { requireWatchableView, setWatchingViewFrom } from "../../view-watching.js";
 import { requireWatchable, setWatchingFrom } from "../../watching.js";
 import { applySavedSearch } from "../library/saved-searches.js";
-import { applyCommentWrite, recheckCommentWrite } from "./comment-commands.js";
+import { applyCommentWrite, applyReaction, reactionAccess, recheckCommentWrite } from "./comment-commands.js";
 import { comparePersonal } from "./revisions.js";
 import { applyTask, recheckTask, type LiveTaskUpdate } from "./task-commands.js";
 import { deletedPersonalTarget, notificationAccess, notificationState, reminderAccess, reminderState, threadAccess, threadState } from "./targets.js";
@@ -41,6 +41,8 @@ export function personalHandlers(app: FastifyInstance, liveUpdates: LiveTaskUpda
       case "comment.edit":
       case "comment.delete":
         return { target: applyCommentWrite(ctx, command, app.config.appUrl) };
+      case "comment.react":
+        return { target: applyReaction(ctx, command) };
       case "comment.reply": {
         if (Object.keys(command.base).length) throw invalidCommand();
         const thread = threadAccess(tx, userId, id, true);
@@ -147,6 +149,9 @@ export function personalReplay(app: FastifyInstance) {
       case "comment.edit":
       case "comment.delete":
         return recheckCommentWrite(tx, actor.userId, command, payloadHash, outcome, createRevisions(actor, app.config.appSecret));
+      case "comment.react":
+        reactionAccess(tx, actor.userId, id);
+        return;
       case "comment.reply":
       case "comment.resolve":
         threadAccess(tx, actor.userId, id, true);

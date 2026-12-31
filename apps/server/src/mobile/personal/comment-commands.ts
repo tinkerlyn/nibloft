@@ -1,9 +1,10 @@
 import { eq, sql } from "drizzle-orm";
 import { t, type MobileCommandOutcome, type MobileCommandTarget, type MobilePersonalCommand } from "@nibloft/shared";
-import { commentToStore, filesOfComments } from "../../comments.js";
+import { react } from "../../comment-reactions.js";
+import { commentToStore, filesOfComments, listComments } from "../../comments.js";
 import type { DbLike } from "../../db/index.js";
 import { commentThreads } from "../../db/schema.js";
-import { HttpError } from "../../http.js";
+import { HttpError, notFound } from "../../http.js";
 import { getChain, isTrashed } from "../../permissions.js";
 import { commentPageAccess, commentThread, deleteComment, editComment, findComment, ownComment, startCommentThread } from "../../routes/comments.js";
 import { enqueueEffect } from "../commands/effects.js";
@@ -14,6 +15,7 @@ import { comparePersonal } from "./revisions.js";
 import { commentState, deletedPersonalTarget, threadState } from "./targets.js";
 
 type Write = Extract<MobilePersonalCommand, { type: "comment.create" | "comment.edit" | "comment.delete" }>;
+type Reaction = Extract<MobilePersonalCommand, { type: "comment.react" }>;
 type Location = { threadId: string; commentId: string; pageId: string };
 type Applied = Location & { target: MobileCommandTarget };
 
@@ -143,4 +145,39 @@ function writeComment(ctx: CommandContext, command: Write, appUrl: string): Appl
   const updated = findComment(tx, id)!;
   stamp(thread.pageId, commentState(tx, revisions, updated));
   return { ...location, target: commentState(tx, revisions, updated).snapshot() };
+}
+
+/**
+ * The comment, for somebody who may react to it. As for the browser (`/comments/:id/reactions/:sign`), and one refusal for a
+ * comment that is gone, one that they aren't given and a page they may not comment on.
+ */
+export function reactionAccess(db: DbLike, userId: string, id: string) {
+  const comment = findComment(db, id);
+  if (!comment) throw notFound();
+  const { pageId } = commentThread(db, comment.threadId);
+  if (!listComments(db, { userId, ids: [id] }).length) throw notFound();
+  commentPageAccess(db, userId, pageId, true);
+  return { comment, pageId };
+}
+
+/**
+ * Gives a sign or takes it back. What is asked for is how it should be, so there is nothing to compare with. Its key outlives
+ * the session: one that is sent again after another sign-in must not bring back a sign that was taken back meanwhile.
+ */
+export function applyReaction({ tx, actor, revisions, payloadHash }: CommandContext, command: Reaction) {
+  if (Object.keys(command.base).length) throw invalidCommand();
+  const { id, sign, given } = command.payload;
+  const { comment, pageId } = reactionAccess(tx, actor.userId, id);
+  const previous = receipt(tx, actor.userId, command.id);
+  if (previous) {
+    if (previous.hash !== payloadHash) throw new HttpError(409, "id_reused", t("error.commandIdReused"));
+  } else {
+    react(tx, comment, pageId, actor.userId, sign, given);
+    tx.run(sql`
+      INSERT INTO mobile_personal_replies (user_id, command_id, thread_id, comment_id, input_hash, issued_at)
+      VALUES (${actor.userId}, ${command.id}, ${comment.threadId}, ${id}, ${payloadHash}, ${commandTime(command.id)})
+    `);
+  }
+  // The comment without its fields: nothing of it depends on a reaction.
+  return revisions.project(id, comment.createdAt.getTime(), 0, new Map()).snapshot();
 }

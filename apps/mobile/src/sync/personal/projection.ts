@@ -1,3 +1,4 @@
+import { COMMENT_REACTIONS, REACTION_SIGNS, type ReactionSign } from "../../reuse/personal";
 import { isDiscussionCommand, type DiscussionCommand } from "./commands";
 import type { DiscussionCache } from "./discussion";
 import type { Entry } from "../outbox";
@@ -38,6 +39,14 @@ export function projectDiscussion(cache: DiscussionCache, accountId: string) {
     }
     const thread = threads.get(threadId);
     if (!thread) continue;
+    if (command.type === "comment.react") {
+      const { id, sign, given } = command.payload;
+      const person = { id: accountId, name: entry.effect.personal?.authorName ?? "" };
+      thread.comments = thread.comments.map((comment) =>
+        comment.id === id && hasReacted(comment, sign, accountId) !== given ? { ...comment, reactions: withReaction(comment, sign, person, given) } : comment,
+      );
+      continue;
+    }
     if (command.type === "comment.edit" || command.type === "comment.delete") {
       if (command.type === "comment.delete") {
         thread.comments = thread.comments.filter(({ id }) => id !== command.payload.id);
@@ -78,4 +87,25 @@ export function projectDiscussion(cache: DiscussionCache, accountId: string) {
   return { threads: sorted, held };
 }
 
-export const canChangeComment = (comment: Reply, authorId: string) => comment.authorId === authorId && !!(comment.target?.fields.body || comment.source);
+/** An iPad with an older app is given signs that it doesn't have. */
+export const isSign = (id: string): id is ReactionSign => Object.hasOwn(COMMENT_REACTIONS, id);
+export const knownReactions = ({ reactions = [] }: Pick<Reply, "reactions">) => reactions.filter(({ sign }) => isSign(sign));
+
+export const hasReacted = (comment: Pick<Reply, "reactions">, sign: ReactionSign, person: string) =>
+  !!comment.reactions?.find((reaction) => reaction.sign === sign)?.people.some(({ id }) => id === person);
+
+/** The signs in their fixed order, as the server sends them. One that nobody gives any more is gone. */
+function withReaction(comment: Reply, sign: ReactionSign, person: { id: string; name: string }, given: boolean) {
+  const reactions = REACTION_SIGNS.flatMap((item) => {
+    const people = comment.reactions?.find((reaction) => reaction.sign === item)?.people ?? [];
+    const now = item !== sign ? people : given ? [...people, person] : people.filter(({ id }) => id !== person.id);
+    return now.length ? [{ sign: item, people: now }] : [];
+  });
+  // Those this app doesn't know stay with it.
+  reactions.push(...(comment.reactions ?? []).filter((reaction) => !isSign(reaction.sign)));
+  return reactions.length ? reactions : undefined;
+}
+
+/** Not one whose format this app doesn't know: it would be written back as something else. */
+export const canChangeComment = (comment: Reply, authorId: string) =>
+  comment.authorId === authorId && !!(comment.target?.fields.body || comment.source) && [undefined, "plain", "markdown"].includes(comment.format);

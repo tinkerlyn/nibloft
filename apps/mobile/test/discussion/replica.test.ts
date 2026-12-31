@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { AccountRecovery, type RecoveryIntent } from "../../src/account/recovery/flow";
-import { projectDiscussion, queueDiscussion } from "../../src/discussion/model";
+import { canChangeComment, knownReactions, projectDiscussion, queueDiscussion } from "../../src/discussion/model";
 import { apiError, ConnectionError } from "../../src/connection/errors";
 import {
   MOBILE_PERSONAL_FRAME_MAX,
@@ -21,6 +21,7 @@ import { documentEdit } from "../storage/yjs-fixture";
 import { ReplicaManager } from "../../src/storage/manager";
 import { SyncEngine, type CommandDraft, type SyncTransport } from "../../src/sync";
 import { applyChanges, base64url, markReset, readCatalogState, readFrames, replaceCatalog } from "../../src/sync/catalog";
+import { mobilePersonalCommentPageResult } from "../../src/reuse/personal";
 import { acknowledge, pendingSyncWork, planBatch, restoreRejectedDispatch, type Entry } from "../../src/sync/outbox";
 import type { PageFrame, SpaceFrame } from "../../src/sync/types";
 import { DiscussionCancelled, discussionCheck } from "../../src/sync/personal/foreground";
@@ -92,7 +93,7 @@ async function fixture(writes = false) {
   let gen = generation;
   let now = Date.now();
   let currentSession = session;
-  const support = { stream: true, pages: true, comments: true, commentWrites: writes };
+  const support = { stream: true, pages: true, comments: true, commentWrites: writes, commentReactions: writes };
   const personal = {
     support: (): ReturnType<PersonalTransport["support"]> => support,
     snapshot: vi.fn<PersonalTransport["snapshot"]>().mockResolvedValue(page("initial", [up(event("old", 1))])),
@@ -2245,4 +2246,149 @@ it("requires a sign-out decision and blocks replica deletion for a held conflict
   await recovery.begin("sign_out", f.replica);
   expect(await recovery.finish()).toBe(false);
   expect(await recovery.getIntent()).toMatchObject({ phase: "choice" });
+});
+
+const thumb = { type: "comment.react", commentId: "one", sign: "thumbs_up" } as const;
+const signs = async (engine: SyncEngine, commentId = "one") =>
+  projectDiscussion(await engine.readDiscussion(pageId), "author")
+    .threads.flatMap(({ comments }) => comments)
+    .find(({ id }) => id === commentId)?.reactions;
+const withReactions = (reactions?: PersonalThread["comments"][number]["reactions"]) =>
+  async ({ incarnation, id }: { incarnation: string; id: string }) => ({
+    id,
+    incarnation,
+    sequence,
+    cursor: null,
+    threads: [{ ...thread("one"), target: threadTarget, comments: [{ ...comment("one"), target: commentTarget, ...(reactions && { reactions }) }] }],
+  });
+
+it("shows a reaction given offline at once, and takes it back without sending anything", async () => {
+  const f = await writeFixture();
+  await discussionWrite(f.engine, { ...thumb, given: true });
+  await discussionWrite(f.engine, { ...thumb, sign: "heart", given: true });
+  // Asked for twice, it is one all the same.
+  await discussionWrite(f.engine, { ...thumb, given: true });
+  expect(await signs(f.engine)).toEqual([
+    { sign: "thumbs_up", people: [{ id: "author", name: "Ada" }] },
+    { sign: "heart", people: [{ id: "author", name: "Ada" }] },
+  ]);
+  await f.replica.close();
+  const { engine } = await f.open();
+  expect(await signs(engine)).toHaveLength(2);
+  await discussionWrite(engine, { ...thumb, given: false });
+  await discussionWrite(engine, { ...thumb, sign: "heart", given: false });
+  expect(await signs(engine)).toBeUndefined();
+  expect((await engine.readDiscussion(pageId)).entries).toEqual([]);
+});
+
+it("takes back one's own sign only, and leaves the others'", async () => {
+  const f = await writeFixture();
+  const people = [{ id: "grace", name: "Grace" }, { id: "author", name: "Ada" }];
+  await f.replica.write((tx) => replaceCommentPage(tx, pageId, sequence, observation, [
+    { ...thread("one"), target: threadTarget, comments: [{ ...comment("one"), reactions: [{ sign: "thumbs_up", people }] }] },
+  ]));
+  await discussionWrite(f.engine, { ...thumb, given: false });
+  expect(await signs(f.engine)).toEqual([{ sign: "thumbs_up", people: [people[0]] }]);
+  // Given again before it went out: as it was, so there is nothing to send.
+  await discussionWrite(f.engine, { ...thumb, given: true });
+  expect(await signs(f.engine)).toEqual([{ sign: "thumbs_up", people }]);
+  expect((await f.engine.readDiscussion(pageId)).entries).toEqual([]);
+});
+
+it("keeps a sign and a format that only a later version knows, with the comment, and changes neither", async () => {
+  const later = [{ sign: "sparkles", people: [{ id: "grace", name: "Grace" }] }];
+  const parsed = mobilePersonalCommentPageResult.parse({
+    id: pageId,
+    incarnation: generation,
+    sequence,
+    cursor: null,
+    threads: [{ ...thread("one"), target: threadTarget, comments: [{ ...comment("one"), target: commentTarget, format: "rich", reactions: later }] }],
+  }) as { threads: PersonalThread[] };
+  const f = await writeFixture();
+  await f.replica.write((tx) => replaceCommentPage(tx, pageId, sequence, observation, parsed.threads));
+  expect(await signs(f.engine)).toEqual(later);
+  const [shown] = projectDiscussion(await f.engine.readDiscussion(pageId), "author").threads[0]!.comments;
+  expect(shown).toMatchObject({ format: "rich" });
+  expect(knownReactions(shown!)).toEqual([]);
+  expect(canChangeComment({ ...shown!, authorId: "author" }, "author")).toBe(false);
+  await discussionWrite(f.engine, { ...thumb, given: true });
+  expect(await signs(f.engine)).toEqual([{ sign: "thumbs_up", people: [{ id: "author", name: "Ada" }] }, ...later]);
+});
+
+it("sends the same reaction again after a lost answer, also after another sign-in", async () => {
+  const f = await writeFixture();
+  const id = await discussionWrite(f.engine, { ...thumb, given: true });
+  f.personal.commands.mockRejectedValueOnce(new ConnectionError("timeout"));
+  await f.engine.sync();
+  expect(await f.replica.read("SELECT id, state FROM sync_outbox")).toEqual([{ id, state: "sent" }]);
+  // Taken back meanwhile: that comes after the first, which may have arrived.
+  const back = await discussionWrite(f.engine, { ...thumb, given: false });
+  expect(await signs(f.engine)).toBeUndefined();
+  f.session("another-session");
+  f.personal.page.mockImplementation(withReactions());
+  f.personal.commands.mockImplementation(async ({ commands }) => ({
+    incarnation: generation,
+    outcomes: commands.map(({ id }) => ({ id, outcome: "applied" as const, target: { id: "one", revision, fields: {} } })),
+  }));
+  f.advance();
+  await f.engine.sync();
+  await f.engine.sync();
+  expect(f.personal.commands.mock.calls.slice(1).flatMap(([{ commands }]) => commands.map(({ id, payload }) => [id, payload]))).toEqual([
+    [id, { id: "one", sign: "thumbs_up", given: true }],
+    [back, { id: "one", sign: "thumbs_up", given: false }],
+  ]);
+  expect(await f.engine.readNotSent()).toEqual([]);
+  expect(await f.replica.read("SELECT id FROM sync_outbox")).toEqual([]);
+});
+
+it("reacts to a reply of one's own that isn't sent yet, and drops the reaction with it", async () => {
+  const f = await writeFixture();
+  const reply = await discussionWrite(f.engine, { type: "comment.reply", body: "Offline" });
+  await discussionWrite(f.engine, { ...thumb, commentId: reply, given: true });
+  expect(await signs(f.engine, reply)).toEqual([{ sign: "thumbs_up", people: [{ id: "author", name: "Ada" }] }]);
+  await discussionWrite(f.engine, { type: "comment.delete", commentId: reply });
+  expect((await f.engine.readDiscussion(pageId)).entries).toEqual([]);
+
+  const kept = await discussionWrite(f.engine, { type: "comment.reply", body: "Offline" });
+  const reaction = await discussionWrite(f.engine, { ...thumb, commentId: kept, given: true });
+  f.personal.commands.mockImplementation(async ({ commands }) => ({
+    incarnation: generation,
+    outcomes: commands.map(({ id, type }) => ({
+      id,
+      outcome: "applied" as const,
+      target: {
+        id: type === "comment.reply" ? "thread" : "from-server",
+        revision,
+        fields: (type === "comment.reply" ? { commentId: { revision, value: "from-server" } } : {}) as Record<string, { revision: string; value: string }>,
+      },
+    })),
+  }));
+  await f.engine.sync();
+  await f.engine.sync();
+  expect(f.personal.commands.mock.calls.flatMap(([{ commands }]) => commands.map(({ id, payload }) => [id, payload]))).toEqual([
+    [kept, { id: "thread", body: "Offline" }],
+    [reaction, { id: "from-server", sign: "thumbs_up", given: true }],
+  ]);
+});
+
+it("keeps a refused reaction for Changes not sent, and lets the next one take its place", async () => {
+  const f = await writeFixture();
+  const id = await discussionWrite(f.engine, { ...thumb, given: true });
+  f.personal.commands.mockResolvedValueOnce({ incarnation: generation, outcomes: [{ id, outcome: "refused", reason: "no_permission", message: "No" }] });
+  await f.engine.sync();
+  expect(await signs(f.engine)).toBeUndefined();
+  expect(await f.engine.readNotSent()).toMatchObject([{ reason: "reaction_refused", command: { type: "comment.react" } }]);
+  const next = await discussionWrite(f.engine, { ...thumb, given: true });
+  expect(await f.engine.readNotSent()).toEqual([]);
+  expect((await f.engine.readDiscussion(pageId)).entries).toMatchObject([{ id: next, state: "queued" }]);
+});
+
+it("doesn't offer a reaction where the server or the page's role doesn't allow it", async () => {
+  const f = await writeFixture();
+  f.support.commentReactions = false;
+  await expect(discussionWrite(f.engine, { ...thumb, given: true })).rejects.toThrow("unavailable");
+  f.support.commentReactions = true;
+  await expect(discussionWrite(f.engine, { ...thumb, commentId: "missing", given: true })).rejects.toThrow("unavailable");
+  await includePage(f.replica, { ...writablePage, role: "viewer" });
+  await expect(discussionWrite(f.engine, { ...thumb, given: true })).rejects.toThrow("unavailable");
 });

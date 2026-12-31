@@ -1,6 +1,7 @@
 export {
   MOBILE_PERSONAL_FRAME_MAX,
   commentBodyInput,
+  isCommentPicture,
   commentPlainText,
   commentMentions,
   mobileCommandResultsSchema,
@@ -12,6 +13,9 @@ export {
   mobilePersonalPageSchema,
   mobileTaskAssigneeDirectorySchema,
   mobileTimerPreferences,
+  COMMENT_REACTIONS,
+  REACTION_SIGNS,
+  type CommentFile,
   type CommentInfo,
   type MobilePersonalCommand,
   type MobilePersonalFrame,
@@ -20,5 +24,6 @@ export {
   type MobilePersonalOperation,
   type MobilePersonalPage,
   type MobileTaskAssigneeDirectory,
+  type ReactionSign,
 } from "@nibloft/shared";
-export { commentTextParts } from "@nibloft/shared/comment-format";
+export { commentTextParts, filesPlacedIn, leadsTo, parseComment, type CommentBlock, type CommentInline } from "@nibloft/shared/comment-format";

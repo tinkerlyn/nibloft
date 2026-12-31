@@ -8,6 +8,7 @@ struct PopoverConfiguration: Decodable {
   let date: DateConfiguration?
   let list: ListConfiguration?
   let icons: IconsConfiguration?
+  let signs: SignsConfiguration?
   /// `title` anchors the popover to the navigation bar title of the anchor's screen, where the page icon is drawn.
   let anchor: String?
   /// Points at the bottom of the window something else covers (the Pencil palette): the popover then opens above or
@@ -132,6 +133,22 @@ struct IconsConfiguration: Decodable, Equatable {
   /// The emoji data is not loaded yet: nothing to draw at random.
   let loading: Bool?
   let sections: [IconSection]
+}
+
+struct SignItem: Decodable, Equatable {
+  let id: String
+  /// The emoji drawn.
+  let sign: String
+  /// Its name, read by VoiceOver and shown as a tooltip.
+  let label: String
+  let selected: Bool
+}
+
+struct SignsConfiguration: Decodable, Equatable {
+  let items: [SignItem]
+  /// A text under them, and how VoiceOver reads it.
+  let note: String?
+  let spokenNote: String?
 }
 
 struct MenuItemConfiguration: Decodable {

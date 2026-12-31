@@ -37,10 +37,10 @@ interface BlobRow extends Row {
 }
 
 /**
- * Owners whose bytes the server still has and the app can fetch again: downloads and custom icons. An original that
+ * Owners whose bytes the server still has and the app can fetch again: downloads, custom icons and files of comments. An original that
  * only they own needs no device backup. Every other owner (a cover, file cell or File page draft) is authored work.
  */
-const onlyRegenerable = `NOT EXISTS (SELECT 1 FROM replica_blob_owners WHERE hash = ? AND NOT (owner GLOB 'download:*' OR owner GLOB 'custom-icon:*'))
+const onlyRegenerable = `NOT EXISTS (SELECT 1 FROM replica_blob_owners WHERE hash = ? AND NOT (owner GLOB 'download:*' OR owner GLOB 'custom-icon:*' OR owner GLOB 'comment-file:*'))
   AND NOT EXISTS (SELECT 1 FROM replica_blob_holds WHERE hash = ? AND reason = 'pending_upload')`;
 
 /** The native cover upload body. `prepareCoverMultipart` writes it to the account's caches folder. */
@@ -607,6 +607,12 @@ export class Replica {
   async stagingSize(id: string): Promise<number> {
     const path = this.#stage(id);
     return this.#blob(() => this.#file(() => this.#files.size(path)));
+  }
+
+  /** What was staged, for bytes that the server lists no digest of. */
+  async digestStaging(id: string): Promise<{ hash: string; size: number }> {
+    const path = this.#stage(id);
+    return this.#blob(() => this.#file(() => this.#files.digest(path)));
   }
 
   async discardStaging(id: string): Promise<void> {

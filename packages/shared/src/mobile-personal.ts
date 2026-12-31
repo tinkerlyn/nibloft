@@ -1,5 +1,14 @@
 import { z } from "zod";
-import { COMMENT_FORMATS, REACTION_SIGNS, type CommentFile, type CommentFormat, type CommentInfo, type CommentNotification, type CommentThread } from "./comments.js";
+import {
+  REACTION_SIGNS,
+  type CommentFile,
+  type CommentFormat,
+  type CommentInfo,
+  type CommentNotification,
+  type CommentReaction,
+  type CommentThread,
+  type ReactionSign,
+} from "./comments.js";
 import { OPTION_COLORS } from "./databases.js";
 import { mobileCommandFieldRevisionSchema } from "./mobile-catalog.js";
 import { savedSearchInput, type SavedSearch } from "./pages.js";
@@ -68,21 +77,27 @@ export const mobilePersonalCommentPage = z.strictObject({
   limit: z.coerce.number().int().min(1).max(100).default(50),
 });
 
+/**
+ * A picture or file of a comment, for a device: `w` is a picture at most that wide, as for the browser. Without it the file
+ * comes as it was added, in parts if the device asks for a range.
+ */
+export const mobileCommentFileQuery = z.strictObject({ id: pageId, w: z.string().regex(/^\d{1,5}$/).optional() });
+
 export const MOBILE_PERSONAL_CATEGORIES = ["tasks", "reminders", "comments", "notifications"] as const;
 export type MobilePersonalCategory = (typeof MOBILE_PERSONAL_CATEGORIES)[number];
 export type MobilePersonalLimit = { category: MobilePersonalCategory; reason: "projection_limit" };
 
 type Editable = { target: MobileCommandTarget | null };
 /**
- * `format` comes only with a comment that isn't plain, and `files` only with one that has some. An app that doesn't know them
- * shows the text with its marks. Reactions aren't sent: no app shows them yet, and a new one doesn't tell a device that
- * the comments of a page changed (`mobile_personal_comment_heads`).
+ * `format` comes only with a comment that isn't plain, `files` only with one that has some, and `reactions` only with one that
+ * somebody has reacted to. An app that doesn't know them shows the text with its marks.
  */
-type DeviceComment = Omit<CommentInfo, "format" | "files" | "reactions"> & { format?: CommentFormat; files?: CommentFile[] };
-export const deviceComment = ({ format, files, reactions: _, ...comment }: CommentInfo): DeviceComment => ({
+type DeviceComment = Omit<CommentInfo, "format" | "files" | "reactions"> & { format?: CommentFormat; files?: CommentFile[]; reactions?: CommentReaction[] };
+export const deviceComment = ({ format, files, reactions, ...comment }: CommentInfo): DeviceComment => ({
   ...comment,
   ...(format !== "plain" && { format }),
   ...(files.length && { files }),
+  ...(reactions.length && { reactions }),
 });
 export type MobilePersonalComment = DeviceComment & Editable;
 export type MobilePersonalCommentThread = Omit<CommentThread, "comments"> & Editable & { comments: MobilePersonalComment[] };
@@ -128,13 +143,15 @@ export type MobilePersonalPage = {
   tasksTruncated?: boolean;
 };
 
+/** One of names that a later server may have more of. A device keeps one it doesn't know and doesn't show it: refusing it would refuse all it came with. */
+const named = <T extends string>() => z.custom<T>((value) => typeof value === "string");
 const comment = z.object({
   id: pageId,
   authorId: pageId,
   authorName: z.string(),
   authorAvatarUrl: z.string().nullable(),
   body: z.string(),
-  format: z.enum(COMMENT_FORMATS).optional(),
+  format: named<CommentFormat>().optional(),
   files: z
     .array(
       z.object({
@@ -148,6 +165,7 @@ const comment = z.object({
       }),
     )
     .optional(),
+  reactions: z.array(z.object({ sign: named<ReactionSign>(), people: z.array(z.object({ id: pageId, name: z.string() })) })).optional(),
   createdAt: z.string(),
   editedAt: z.string().nullable(),
 });

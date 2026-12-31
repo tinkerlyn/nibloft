@@ -1,12 +1,15 @@
 import { removeTestTempDir } from "../../../../scripts/test-temp.mjs";
 import { createHash, randomBytes } from "node:crypto";
-import { mkdtemp } from "node:fs/promises";
+import { mkdtemp, readFile } from "node:fs/promises";
+import { createRequire } from "node:module";
+import { request as httpsRequest } from "node:https";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { Client, inviteUser } from "../../../server/test/helpers.ts";
 import { ConnectionClient, mobileApiPrefix } from "../../src/connection/client";
 import { ConnectionError } from "../../src/connection/errors";
+import { CommentFiles, LIST_WIDTH } from "../../src/discussion/files";
 import { commentParts, editDraftBody, projectDiscussion, queueDiscussion, seedEditDraft } from "../../src/discussion/model";
 import { deviceComment } from "../../src/reuse/personal";
 import { ReplicaManager } from "../../src/storage/manager";
@@ -16,6 +19,7 @@ import { startConnectionServers } from "../connection/real-server.mjs";
 import { advanceCatalogWindow } from "../fixtures/catalog-clock.mjs";
 import { nodeFiles, nodeSql } from "../storage/node-driver";
 
+const sharp = createRequire(new URL("../../../server/package.json", import.meta.url))("sharp");
 const cleanup = [];
 afterEach(async () => {
   for (const stop of cleanup.splice(0).reverse()) await stop();
@@ -26,7 +30,29 @@ function json(response, status = 200) {
   return response.body ? response.json() : undefined;
 }
 
-function deviceClient(transport) {
+/** The native asset session, which hands over the bytes of an answer as base64. */
+const assets =
+  (ca, asked = []) =>
+  ({ url, method, headers, signal }) =>
+    new Promise((resolve, reject) => {
+      const { pathname, search } = new URL(url);
+      asked.push(pathname.split("/").at(-1) + search + (headers.range ? " " + headers.range : ""));
+      const req = httpsRequest(url, { method, headers, ca, signal, agent: false }, (res) => {
+        const chunks = [];
+        res.on("data", (chunk) => chunks.push(chunk));
+        res.on("error", reject);
+        res.on("end", () => {
+          const bytes = Buffer.concat(chunks);
+          const ok = res.statusCode >= 200 && res.statusCode < 300;
+          const asset = { base64: bytes.toString("base64"), contentType: res.headers["content-type"], contentRange: res.headers["content-range"] };
+          resolve({ status: res.statusCode, headers: res.headers, body: ok ? "" : bytes.toString("utf8"), asset: ok ? asset : undefined });
+        });
+      });
+      req.on("error", reject);
+      req.end();
+    });
+
+function deviceClient(transport, assetTransport) {
   let catalog = { profiles: [], accounts: [] };
   const tokens = new Map();
   return new ConnectionClient({
@@ -42,6 +68,7 @@ function deviceClient(transport) {
       remove: async (key) => tokens.delete(key),
     },
     transport,
+    assetTransport,
     crypto: {
       randomToken: () => randomBytes(32).toString("base64url"),
       pkceChallenge: async (value) => createHash("sha256").update(value).digest("base64url"),
@@ -69,6 +96,7 @@ async function fixture(role = "commenter", { legacyDiscovery = false } = {}) {
   let dropRequest = false;
   let dropReply = false;
   const requests = [];
+  const fetched = [];
   let overlap;
   const client = deviceClient(async (request) => {
     const url = new URL(request.url);
@@ -99,7 +127,7 @@ async function fixture(role = "commenter", { legacyDiscovery = false } = {}) {
       }
     }
     return response;
-  });
+  }, assets(await readFile(local.caPath), fetched));
   async function signIn(device, profile) {
     const { handle, authorizeUrl } = await device.beginAuthorization(profile, { redirectUri: "https://nibloft.com/ipad/callback" });
     return device.completeAuthorization(handle, await instance.approve(authorizeUrl, member.cookie));
@@ -158,6 +186,17 @@ async function fixture(role = "commenter", { legacyDiscovery = false } = {}) {
     browserReply,
     share,
     converged,
+    /** What was asked for of the comments' files, and a store of them as the app has it. */
+    fetched,
+    files: () =>
+      new CommentFiles(replica, { read: async (id, part, signal) => (await client.pinAccount(identity)).readCommentFile(id, part, signal) }),
+    async upload(name, bytes, type) {
+      const mark = "----comment-file";
+      const head = `--${mark}\r\nContent-Disposition: form-data; name="file"; filename="${name}"\r\nContent-Type: ${type}\r\n\r\n`;
+      const payload = Buffer.concat([Buffer.from(head), bytes, Buffer.from(`\r\n--${mark}--\r\n`)]);
+      const headers = { "content-type": `multipart/form-data; boundary=${mark}` };
+      return json(await browser.request("POST", "/api/pages/" + page + "/comments/files", payload, headers)).file;
+    },
     userId,
     body,
     requests,
@@ -279,6 +318,117 @@ it("keeps viewer caches read-only and refuses a reply at the live server gate", 
   );
   expect(response.outcomes[0]).toMatchObject({ outcome: "refused", reason: "no_permission" });
   expect((await f.converged()).comments).toHaveLength(1);
+}, 30_000);
+
+const photo = () =>
+  sharp({ create: { width: 1600, height: 900, channels: 3, background: "#4080c0", noise: { type: "gaussian", mean: 120, sigma: 40 } } })
+    .png()
+    .toBuffer();
+const opened = async (copy) => readFile((await copy).path);
+
+it("shows a picture and a file of a browser's comment, keeps them for offline, and removes them with the access", async () => {
+  const f = await fixture("viewer");
+  const [bytes, plan] = [await photo(), randomBytes(5 * 1024 * 1024)];
+  expect(bytes.length).toBeGreaterThan(2 * 1024 * 1024);
+  const sent = [await f.upload("photo.png", bytes, "image/png"), await f.upload("plan.pdf", plan, "application/pdf")];
+  const body = `**Look:**\n\n![photo](nibloft:file/${sent[0].id})`;
+  json(await f.browser.post("/api/pages/" + f.page + "/comments", { body, format: "markdown", files: sent.map(({ id }) => id) }));
+  await f.engine.refreshDiscussion(f.page);
+  await f.converged();
+  const comment = (await f.project()).threads.flatMap(({ comments }) => comments).find(({ files }) => files?.length);
+  expect(comment.files.map(({ filename, size }) => [filename, size])).toEqual([["photo.png", bytes.length], ["plan.pdf", plan.length]]);
+  // Nothing is fetched because a comment arrived, only once it is looked at.
+  expect(f.fetched).toEqual([]);
+
+  const [picture, file] = comment.files;
+  const small = await opened(f.files().picture(f.page, picture));
+  expect(await sharp(small).metadata()).toMatchObject({ format: "webp", width: LIST_WIDTH });
+  expect(await opened(f.files().original(f.page, picture))).toEqual(bytes);
+  expect(await opened(f.files().original(f.page, file))).toEqual(plan);
+  const asked = f.fetched.length;
+  await f.reopen();
+  expect(await opened(f.files().original(f.page, file))).toEqual(plan);
+  const paths = [await f.files().picture(f.page, picture), await f.files().original(f.page, file)].map(({ path }) => path);
+  expect(f.fetched).toHaveLength(asked);
+
+  expect((await f.revoke()).statusCode).toBeLessThan(300);
+  // The server says the same of a file that is not there.
+  const read = f.files().remote.read;
+  const answer = (id) => read(id, { width: LIST_WIDTH }).then(() => undefined, ({ code, details }) => ({ code, details }));
+  expect(await answer(picture.id)).toMatchObject({ details: { status: 404 } });
+  expect(await answer(picture.id)).toEqual(await answer("no-such-file"));
+  advanceCatalogWindow();
+  expect(await f.engine.sync()).toEqual({ phase: "idle" });
+  expect(await f.files().kept(picture.id, LIST_WIDTH)).toBeUndefined();
+  expect(await f.replica.read("SELECT id FROM comment_files")).toEqual([]);
+  for (const path of paths) await expect(readFile(path)).rejects.toMatchObject({ code: "ENOENT" });
+}, 60_000);
+
+it("gives and takes back reactions offline, exactly once, and shows those of others", async () => {
+  const f = await fixture();
+  const commentId = f.thread.comments[0].id;
+  const signs = (comment) => (comment.reactions ?? []).map(({ sign, people }) => [sign, ...people.map(({ name }) => name)]);
+  const here = async () => signs((await f.project()).threads.find(({ id }) => id === f.thread.id).comments[0]);
+  const web = async () => signs((await f.webThreads()).find(({ id }) => id === f.thread.id).comments[0]);
+  const owner = json(await f.browser.get("/api/auth/me")).user.name;
+  json(await f.browser.put(`/api/comments/${commentId}/reactions/heart`, {}));
+  await f.engine.refreshDiscussion(f.page);
+  expect(await here()).toEqual([["heart", owner]]);
+
+  const react = (sign, given) => f.queue({ type: "comment.react", commentId, sign, given });
+  await react("thumbs_up", true);
+  await react("heart", true);
+  await f.reopen();
+  expect(await here()).toEqual([["thumbs_up", "Luca Rossi"], ["heart", owner, "Luca Rossi"]]);
+  expect(await web()).toEqual([["heart", owner]]);
+  f.loseReply();
+  expect(await f.engine.sync()).toMatchObject({ phase: "retry", reason: "timeout" });
+  // The answer was lost, and meanwhile the owner takes theirs back.
+  json(await f.browser.delete(`/api/comments/${commentId}/reactions/heart`));
+  f.advance();
+  await f.reopen();
+  expect(await f.engine.sync()).toEqual({ phase: "idle" });
+  expect(f.requests.map(({ request }) => request)).toEqual([f.requests[0].request, f.requests[0].request]);
+  await f.converged();
+  expect(await web()).toEqual([["thumbs_up", "Luca Rossi"], ["heart", "Luca Rossi"]]);
+  expect(await here()).toEqual(await web());
+
+  // Given and taken back again before anything was sent asks for nothing.
+  await react("rocket", true);
+  await react("rocket", false);
+  await react("thumbs_up", false);
+  expect((await f.engine.readDiscussion(f.page)).entries).toHaveLength(1);
+  expect(await f.engine.sync()).toEqual({ phase: "idle" });
+  await f.converged();
+  expect(await web()).toEqual([["heart", "Luca Rossi"]]);
+  expect((await f.engine.readDiscussion(f.page)).entries).toEqual([]);
+}, 30_000);
+
+it("sends a reaction to a reply written offline after that reply, and says when a reaction was refused", async () => {
+  const f = await fixture();
+  await f.queue({ type: "comment.reply", body: "Written offline" });
+  const reply = (await f.project()).threads.find(({ id }) => id === f.thread.id).comments.at(-1);
+  await f.queue({ type: "comment.react", commentId: reply.id, sign: "party", given: true });
+  expect(await f.engine.sync()).toEqual({ phase: "idle" });
+  const result = await f.converged();
+  expect(result.comments.at(-1)).toMatchObject({ body: "Written offline", reactions: [{ sign: "party", people: [{ name: "Luca Rossi" }] }] });
+
+  // Without the right to comment it waits here, as an answer would, and goes out when the right is back.
+  const signs = async () => (await f.webThreads()).flatMap(({ comments }) => comments).flatMap(({ reactions }) => reactions ?? []).map(({ sign }) => sign);
+  await f.queue({ type: "comment.react", commentId: f.thread.comments[0].id, sign: "eyes", given: true });
+  json(await f.share("viewer"));
+  expect(await f.engine.sync()).toEqual({ phase: "idle" });
+  expect(await signs()).toEqual(["party"]);
+  json(await f.share("commenter"));
+  advanceCatalogWindow();
+  expect(await f.engine.sync()).toEqual({ phase: "idle" });
+  expect((await signs()).toSorted()).toEqual(["eyes", "party"]);
+
+  const [other] = f.otherThread.comments;
+  await f.queue({ type: "comment.react", commentId: other.id, sign: "eyes", given: true }, f.otherThread.id);
+  json(await f.browser.delete("/api/comments/" + other.id));
+  expect(await f.engine.sync()).toEqual({ phase: "idle" });
+  expect(await f.engine.readNotSent()).toMatchObject([{ command: { type: "comment.react" }, reason: "reaction_refused" }]);
 }, 30_000);
 
 it("removes cached conversations and locks queued replies until comment access returns", async () => {
