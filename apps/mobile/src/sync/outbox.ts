@@ -555,10 +555,11 @@ export function* cancelPermanentDelete(tx: WriteTransaction, pageId: string): Ta
   return dispatched ? "sent" : "unavailable";
 }
 
-export function* discardCommentEdits(tx: WriteTransaction, pageId: string, id: string): Task<void> {
+/** Drops what hasn't gone out yet for a comment that is deleted: edits of it and reactions to it. */
+export function* discardCommentChanges(tx: WriteTransaction, pageId: string, id: string): Task<void> {
   yield* tx.run(
     change,
-    `DELETE FROM sync_outbox WHERE json_extract(command, '$.type') = 'comment.edit'
+    `DELETE FROM sync_outbox WHERE json_extract(command, '$.type') IN ('comment.edit', 'comment.react')
       AND json_extract(effect, '$.personal.pageId') = ? AND json_extract(command, '$.payload.id') = ?
       AND (state = 'not_sent' OR (state = 'queued' AND wire_command IS NULL)) AND ${visibleCommand}`,
     [pageId, id],
@@ -1098,6 +1099,8 @@ export async function planBatch(
                 : personalSupport?.notices
               : savedSearch
                 ? personalSupport?.savedSearches
+                : command.type === "comment.react"
+                  ? personalSupport?.commentReactions
                 : personalSupport?.comments;
     const retryUnavailable = inbox && supported && entry.state === "not_sent" && entry.reason === "inbox_unavailable";
     const timerLog = command.type === "timer.log";
@@ -1438,6 +1441,8 @@ export async function planBatch(
           // An ID can be created once: the server refuses a second delivery without saying what became of the first.
           (command.type === "property.create" && knownUnapplied) ||
           (command.type === "comment.reply" && entry.generation === context.generation) ||
+          // Says how the sign should be, whatever became of an earlier delivery.
+          command.type === "comment.react" ||
           (knownUnapplied &&
             dependencies.length > 0 &&
             (command.type === "page.rename" || command.type === "page.move" || command.type === "row.setCells" || view || presentation || property))));
@@ -2101,7 +2106,10 @@ export async function acknowledge(
         outcome.outcome === "applied" && mobileTimerLogReuseFieldsSchema.safeParse(outcome.target.fields).success;
       const storageLimited = dispatch.command.type === "row.setCells" && dispatch.command.payload.fileUploadId &&
         outcome.outcome === "refused" && outcome.reason === "validation" && response.storageLimitedCommandIds?.has(outcome.id);
-      const reason = storageLimited ? "storage_limit" : alreadySaved ? "timer_log_already_saved" : applied
+      // Mostly a comment that was deleted meanwhile, and nothing of what was written on the page: said, but not locked away like
+      // an edit of a page that access was lost to, which would also stand in the way of signing out.
+      const reactionRefused = dispatch.command.type === "comment.react" && outcome.outcome === "refused" && outcome.reason === "no_permission";
+      const reason = storageLimited ? "storage_limit" : reactionRefused ? "reaction_refused" : alreadySaved ? "timer_log_already_saved" : applied
         ? null
         : expired && dispatch.command.type === "timer.log" && hasTimerLogRun(dispatch.command)
           ? "timer_log_expired"
@@ -2111,7 +2119,7 @@ export async function acknowledge(
               ? outcome.reason
               : null;
       if (dispatch.command.type === "comment.delete" && (applied || reason === "target_deleted")) {
-        yield* discardCommentEdits(tx, dispatch.entry.effect.personal!.pageId, dispatch.command.payload.id);
+        yield* discardCommentChanges(tx, dispatch.entry.effect.personal!.pageId, dispatch.command.payload.id);
         if (!applied) {
           yield* tx.run(change, "DELETE FROM sync_outbox WHERE id = ?", [id]);
           continue;
@@ -2129,7 +2137,7 @@ export async function acknowledge(
       if (dispatch.command.type === "page.setCover" && applied && dispatch.entry.effect.coverDraft) {
         yield* tx.run({ table: "page_cover_drafts", key: id }, "DELETE FROM page_cover_drafts WHERE command_id = ?", [id]);
       }
-      if (outcome.outcome === "refused" && outcome.reason === "no_permission" &&
+      if (outcome.outcome === "refused" && outcome.reason === "no_permission" && !reactionRefused &&
           (!isTimerCommand(dispatch.command) || dispatch.command.type === "timer.log")) {
         const [inTrash] = yield* tx.all(
           `SELECT 1 FROM sync_frames, json_each(frame, '$.trash.pages') AS entry

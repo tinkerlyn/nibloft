@@ -14,6 +14,7 @@ import {
   type MobilePersonalItem,
 } from "@nibloft/shared";
 import type { Db } from "../../db/index.js";
+import { reactionsOfComments } from "../../comment-reactions.js";
 import { commentNames, filesOfComments, listComments } from "../../comments.js";
 import { commentThreads } from "../../db/schema.js";
 import { getPageMeta } from "../../pages.js";
@@ -76,15 +77,8 @@ function threadFrames(db: Db, userId: string, row: typeof commentThreads.$inferS
 
   const list = listComments(db, { userId, threads: [threadId] }).map(({ row }) => row);
   const names = commentNames(db, [...list.map(({ authorId }) => authorId), ...(row.resolvedBy ? [row.resolvedBy] : [])]);
-  const { comments: projected, ...thread } = projectCommentThread(
-    row,
-    list,
-    names,
-    filesOfComments(
-      db,
-      list.map(({ id }) => id),
-    ),
-  );
+  const ids = list.map(({ id }) => id);
+  const { comments: projected, ...thread } = projectCommentThread(row, list, names, filesOfComments(db, ids), reactionsOfComments(db, ids));
   const target = editable ? threadState(db, revisions, row).snapshot() : null;
   const items = [frame({ kind: "thread", id: threadId, pageId, value: thread, target })];
   let total = items[0]!.size;

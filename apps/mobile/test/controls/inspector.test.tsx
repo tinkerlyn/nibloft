@@ -108,6 +108,8 @@ vi.mock("../../modules/shell", () => ({
   shellTextScales: () => ({}),
 }));
 vi.mock("../../modules/popover", () => ({}));
+vi.mock("../../src/discussion/native", () => ({}));
+vi.mock("../../modules/nibloft-core", () => ({}));
 vi.mock("../../src/sync/native", () => ({ openAccountSync: ui.openAccount }));
 vi.mock("../../modules/connection-keychain", () => ({
   connectionKeychain: {
@@ -336,6 +338,8 @@ function discussion(canComment = true, writes = true) {
       threads: [thread("one", "Ada"), thread("two", "Jo"), thread("three", "Max", true)],
     }),
     supportsCommentWrites: () => writes,
+    supportsCommentReactions: () => false,
+    supportsCommentFiles: () => false,
     queueDiscussion: vi.fn(async () => "created"),
     sync: vi.fn(),
   };

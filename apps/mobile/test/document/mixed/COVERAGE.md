@@ -218,6 +218,9 @@ Each scenario checks that the thread's anchor covers the expected words on the s
 | Its line joined to the one above, given another type, moved past the one below, indented or outdented, an inline atom in front of it deleted: on the iPad alone, in the browser alone | F                     | `together.comments`, 2 tests                                              |
 | The same on either side, the other typing inside the passage                                                                                                | F                     | `together.comments`, 2 tests                                              |
 
+`comments` "a comment written with formatting in the browser …": what the browser's editor stores of a formatted comment is what
+the iPad reads, and a reaction given on either side is seen on both. (S)
+
 ## Offline, killed, lost replies
 
 "Edits of every kind" are typing, Enter in a list, a join, a new block type, an indent and a checked to-do, made

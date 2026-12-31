@@ -4,7 +4,7 @@ import { applyTimerFrame, changeTimerCapability, readTimer } from "../../plugins
 import { MOBILE_PERSONAL_FRAME_MAX, type MobilePersonalFrame } from "../../reuse/personal";
 import type { ReadTransaction, Replica, Task, WriteTransaction } from "../../storage";
 import { guardCommit } from "../../storage/transaction";
-import { base64url, decodeBase64url, removedPositions } from "../catalog";
+import { base64url, decodeBase64url, finishFilePurges, removedPositions } from "../catalog";
 import { recoveryLocked } from "../outbox";
 import type { CommandContext, SyncServices } from "../types";
 import {
@@ -480,6 +480,7 @@ export class PersonalReplica {
         // A successful post-replay probe is authoritative even when the head is unchanged.
         for (const id of requested) yield* clearPersonalReceipts(tx, id);
       });
+      if (unavailable.length) await this.collectFiles();
     }
     return changed.map(({ id }) => id);
   }
@@ -505,6 +506,7 @@ export class PersonalReplica {
           yield* guardPageWrite(tx, context, active, check);
           yield* replaceCommentPage(tx, id, sequence, context, threads);
         });
+        await this.collectFiles();
         return;
       } catch (error) {
         if (changedHead(error) && attempt < 3) {
@@ -516,9 +518,15 @@ export class PersonalReplica {
           yield* guardPageWrite(tx, context, active, check);
           yield* removePersonalPage(tx, id);
         });
+        await this.collectFiles();
         return;
       }
     }
+  }
+
+  /** The bytes of files that went with their comments. What fails now is done with the next clean-up. */
+  private async collectFiles() {
+    if ((await this.replica.read("SELECT 1 FROM sync_file_purges LIMIT 1")).length) await finishFilePurges(this.replica).catch(() => undefined);
   }
 
   private async readPage(id: string, context: CommandContext) {

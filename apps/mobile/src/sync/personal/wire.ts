@@ -27,6 +27,8 @@ export interface PersonalTransport {
     pages: boolean;
     comments: boolean;
     commentWrites?: boolean;
+    commentReactions?: boolean;
+    commentFiles?: boolean;
     tasks?: boolean;
     taskSetDueDate?: boolean;
     taskSetAssignees?: boolean;

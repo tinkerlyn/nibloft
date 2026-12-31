@@ -140,3 +140,16 @@ it("projects one comment when a server reply ID already exists and keeps clock-s
   expect(projection.threads[0]!.comments.map(({ id }) => id)).toEqual(["received"]);
   expect(projection.held).toMatchObject([{ id, reason: "clock_skew" }]);
 });
+
+it("counts a person once when the server's answer has the reaction already that is still on its way here", () => {
+  const mine = [{ sign: "heart", people: [{ id: "me", name: "Ada" }] }];
+  const shown = (reactions: unknown, given: boolean) => {
+    const comments = [{ id: "c", authorId: "other", body: "Shall we?", reactions }];
+    const command = { type: "comment.react", payload: { id: "c", sign: "heart", given } };
+    const entry = { id: "0197a000-0000-7000-8000-000000000000", state: "sent", reason: null, review_values: {}, effect: { personal: { threadId: "t", authorName: "Ada" } }, command };
+    const cache = { status: "ready", canComment: true, threads: [{ id: "t", comments }], entries: [entry] } as unknown as DiscussionCache;
+    return projectDiscussion(cache, "me").threads[0]!.comments[0]!.reactions;
+  };
+  expect([shown(undefined, true), shown(mine, true)]).toEqual([mine, mine]);
+  expect([shown(undefined, false), shown(mine, false)]).toEqual([undefined, undefined]);
+});

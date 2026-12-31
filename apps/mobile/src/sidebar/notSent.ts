@@ -12,6 +12,7 @@ import { describeDatabaseFailure, type DatabaseFailure, type FailureFormat } fro
 import { lifecycleLabels, type PageAction } from "../page-actions/model";
 import { isStorageLimit, storedStorageLimitKey } from "../policy/storage-limit";
 import type { NotSent } from "../sync";
+import { COMMENT_REACTIONS, type ReactionSign } from "../reuse/personal";
 import { isDiscussionCommand, type DiscussionCommand } from "../sync/personal/commands";
 import { isInboxCommand } from "../reminders/model";
 import { isNoticeCommand, isWatchCommand } from "../notices/commands";
@@ -168,7 +169,8 @@ export function describeNotSent(record: NotSent | DatabaseFailure, catalog: Cata
   }
   if (isDiscussionCommand(command)) {
     const page = personal && catalog.pages.get(personal.pageId);
-    const body = "body" in command.payload ? command.payload.body : undefined;
+    const reaction = command.type === "comment.react" ? command.payload : undefined;
+    const body = "body" in command.payload ? command.payload.body : reaction && reactionText(reaction.sign, t);
     const label = commentLabel(command);
     const current = values.body?.current;
     return {
@@ -178,7 +180,7 @@ export function describeNotSent(record: NotSent | DatabaseFailure, catalog: Cata
       current: typeof current === "string" ? current : undefined,
       message: t(commentRefusal(reason, command.type)),
       canRetry: !!page && page.role !== "viewer" && commentCanRetry(reason, command.type),
-      copyText: body,
+      copyText: reaction ? undefined : body,
     };
   }
   if (isPropertyCommand(command)) return describePropertyFailure(record, command, catalog.pages.get(propertyDatabase(command)), t);
@@ -405,10 +407,16 @@ export function commentLabel(command: DiscussionCommand): Parameters<Translate>[
       return "mobileDiscussion.reply";
     case "comment.resolve":
       return command.payload.resolved ? "comments.resolve" : "comments.reopen";
+    case "comment.react":
+      return command.payload.given ? "comments.react" : "mobileDiscussion.takeBackReaction";
   }
 }
 
+export const reactionText = (sign: ReactionSign, t: Translate) => `${COMMENT_REACTIONS[sign]} ${t(`comments.reaction.${sign}`)}`;
+
 export function commentCanRetry(reason: string | null, type: DiscussionCommand["type"]) {
+  // A sign is given again under the comment itself.
+  if (type === "comment.react") return reason === "clock_skew";
   return (
     reason !== "comment_delivery_unconfirmed" &&
     reason !== "comment_page_gone" &&
@@ -421,7 +429,9 @@ export function commentRefusal(reason: string | null, type: DiscussionCommand["t
   switch (reason) {
     case "access_changed":
     case "no_permission":
-      return "mobileDiscussion.noPermission";
+      return type === "comment.react" ? "mobileDiscussion.reactionRefused" : "mobileDiscussion.noPermission";
+    case "reaction_refused":
+      return "mobileDiscussion.reactionRefused";
     case "target_deleted":
       return type === "comment.create"
         ? "mobileDiscussion.pageGone"
@@ -448,7 +458,7 @@ export function commentRefusal(reason: string | null, type: DiscussionCommand["t
     case "comment_session_changed":
       return "mobileDiscussion.sessionChanged";
     case "dependency_failed":
-      if (type === "comment.edit" || type === "comment.delete") return "mobileDiscussion.prerequisiteFailed";
+      if (type === "comment.edit" || type === "comment.delete" || type === "comment.react") return "mobileDiscussion.prerequisiteFailed";
       return "mobileDiscussion.held";
     default:
       return type === "comment.reply" ? "mobileDiscussion.replyHeld" : "mobileDiscussion.held";

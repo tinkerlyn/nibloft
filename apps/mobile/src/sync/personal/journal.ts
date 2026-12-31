@@ -1,17 +1,18 @@
-import { commentBodyInput } from "../../reuse/personal";
+import { commentBodyInput, type ReactionSign } from "../../reuse/personal";
 import type { Task, WriteTransaction } from "../../storage";
-import { discardCommentEdits, enqueueIn, newCommandId, type Entry } from "../outbox";
+import { discardCommentChanges, enqueueIn, newCommandId, type Entry } from "../outbox";
 import type { SyncServices } from "../types";
 import { isDiscussionCommand, type DiscussionCommand } from "./commands";
 import { readDiscussionSnapshot } from "./discussion";
-import { canChangeComment, discussionPending, projectDiscussion } from "./projection";
+import { canChangeComment, discussionPending, hasReacted, projectDiscussion } from "./projection";
 
 export type DiscussionAction =
   | { type: "comment.create"; body: string }
   | { type: "comment.reply"; body: string }
   | { type: "comment.resolve"; resolved: boolean }
   | { type: "comment.edit"; commentId: string; body: string; expectedBody?: string }
-  | { type: "comment.delete"; commentId: string };
+  | { type: "comment.delete"; commentId: string }
+  | { type: "comment.react"; commentId: string; sign: ReactionSign; given: boolean };
 
 export type DiscussionAuthor = { id: string; name: string; avatarUrl?: string | null };
 
@@ -23,6 +24,9 @@ const active = (entry: Entry) => discussionPending(entry) || entry.state === "ap
 function threadWrite({ command }: Entry, threadId: string) {
   return (command.type === "comment.create" || command.type === "comment.reply" || command.type === "comment.resolve") && command.payload.id === threadId;
 }
+
+const reactsWith = ({ command }: Entry, id: string, sign: ReactionSign) =>
+  command.type === "comment.react" && command.payload.id === id && command.payload.sign === sign;
 
 function* discardNewThread(tx: WriteTransaction, entries: Entry[], threadId: string): Task<void> {
   for (const entry of entries) {
@@ -41,7 +45,9 @@ export function* queueDiscussionIn(
   action: DiscussionAction,
 ): Task<string> {
   const support = services.transport.personal?.support();
-  if (action.type !== "comment.reply" && action.type !== "comment.resolve" && !support?.commentWrites) throw closed();
+  if (action.type === "comment.react") {
+    if (!support?.commentReactions) throw closed();
+  } else if (action.type !== "comment.reply" && action.type !== "comment.resolve" && !support?.commentWrites) throw closed();
   const cache = yield* readDiscussionSnapshot(tx, pageId);
   const { context, entries } = cache;
   if (!cache.canComment || !context) throw closed();
@@ -101,6 +107,25 @@ export function* queueDiscussionIn(
   );
   const id = proof?.target_id ?? provisional;
   const comment = thread.comments.find((item) => item.id === id);
+  if (action.type === "comment.react") {
+    if (!comment) throw closed();
+    const { sign, given } = action;
+    // Only the last word on a sign goes out: what is still waiting, or was held back, says no more.
+    const outdated = new Set(entries.filter((entry) => (canFold(entry) || entry.state === "not_sent") && reactsWith(entry, id, sign)).map((entry) => entry.id));
+    for (const entry of outdated) yield* tx.run(outbox, "DELETE FROM sync_outbox WHERE id = ?", [entry]);
+    const left = projectDiscussion({ ...cache, entries: entries.filter((entry) => !outdated.has(entry.id)) }, author.id);
+    const now = left.threads.find((item) => item.id === threadId)?.comments.find((item) => item.id === id);
+    if (now && hasReacted(now, sign, author.id) === given) return id;
+    const { source } = comment;
+    const waits = source && source.state !== "applied";
+    return yield* enqueueIn(
+      tx,
+      services,
+      { type: action.type, payload: { id, sign, given }, base: {}, dependsOn: waits ? [source.id] : [] },
+      { personal: { ...personal, replyId: waits && source.command.type === "comment.reply" ? source.id : undefined } },
+      context,
+    );
+  }
   if (!comment || !canChangeComment(comment, author.id)) throw closed();
   if (action.type === "comment.edit" && action.expectedBody !== undefined && action.expectedBody !== comment.body) {
     const held = yield* enqueueIn(tx, services, { type: action.type, payload: { id, body }, base: {}, dependsOn: [] }, { personal }, context);
@@ -113,7 +138,7 @@ export function* queueDiscussionIn(
   }
   const source = comment.source;
   const edit = entries.findLast((entry) => active(entry) && entry.command.type === "comment.edit" && entry.command.payload.id === id);
-  if (action.type === "comment.delete") yield* discardCommentEdits(tx, pageId, id);
+  if (action.type === "comment.delete") yield* discardCommentChanges(tx, pageId, id);
   if (
     (action.type === "comment.delete" || !edit) &&
     source &&

@@ -140,6 +140,7 @@ async function prepareFixture() {
     openSocket: offline,
     isCurrent: () => true,
     readAssetChunk: offline,
+    readCommentFile: offline,
     sendUploadChunk: offline,
     postFilePage: offline,
     postCoverImage: offline,

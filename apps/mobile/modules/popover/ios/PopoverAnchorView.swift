@@ -109,6 +109,7 @@ final class PopoverAnchorView: ExpoView, UIPopoverPresentationControllerDelegate
     switch configuration.kind {
     case "date": content = DatePopoverController(configuration)
     case "icons": content = IconPopoverController(configuration)
+    case "signs": content = SignsPopoverController(configuration)
     default: content = ListPopoverController(configuration)
     }
     content.overrideUserInterfaceStyle = configuration.interfaceStyle

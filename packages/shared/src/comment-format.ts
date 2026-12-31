@@ -668,6 +668,39 @@ function* inlinesOf(blocks: CommentBlock[]): Generator<CommentInline> {
   }
 }
 
+const LIKE_AN_ADDRESS = /^(?:https?:\/\/|www\.|(?:[\w-]+\.)+[a-z]{2,}(?:[/:]|$))/i;
+const hostOf = (address: string) => {
+  try {
+    return new URL(address, "https://this.invalid").host.replace(/^www\./, "");
+  } catch {
+    return "";
+  }
+};
+
+/**
+ * Said at the end of a link whose words look like the address of another place: where it really leads. A touch screen shows no
+ * title. `at`: one of the pieces of a paragraph; only the last one of a link has something to say.
+ */
+export function leadsTo(content: CommentInline[], at: number): string | undefined {
+  const hrefAt = (at: number) => {
+    const item = content[at];
+    return item && "href" in item ? item.href : undefined;
+  };
+  const href = hrefAt(at);
+  if (!href || hrefAt(at + 1) === href) return;
+  let from = at;
+  while (hrefAt(from - 1) === href) from--;
+  const words = content
+    .slice(from, at + 1)
+    .map((item) => ("text" in item ? item.text : ""))
+    .join("")
+    .trim();
+  if (!LIKE_AN_ADDRESS.test(words)) return;
+  // One of this server or a mail address is said whole.
+  const host = /^https?:/i.test(href) ? hostOf(href) : "";
+  return host && host === hostOf(/^https?:/i.test(words) ? words : `https://${words}`) ? undefined : host || href;
+}
+
 export interface CommentText {
   body: string;
   format: CommentFormat;

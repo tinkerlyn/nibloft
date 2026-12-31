@@ -24,7 +24,7 @@ public final class NibloftCoreModule: Module {
   public func definition() -> ModuleDefinition {
     Name("NibloftCore")
 
-    OnCreate { DispatchQueue.main.async { DatabaseFilePreview.clearStale() } }
+    OnCreate { DispatchQueue.main.async { DatabaseFileCopy.clearStale() } }
 
     Events("timerClockChanged", "timerActivity")
     OnStartObserving("timerClockChanged") {
@@ -105,12 +105,12 @@ public final class NibloftCoreModule: Module {
         guard let presenter = self.appContext?.utilities?.currentViewController() else {
           throw CocoaError(.fileReadUnknown)
         }
-        presenter.present(try DatabaseFilePreview(path: path, filename: filename, account: account), animated: true)
+        try DatabaseFileCopy(path: path, filename: filename, account: account).present(over: presenter)
       }
     }.runOnQueue(.main)
 
     AsyncFunction("dismissDatabaseFile") { (account: String) in
-      MainActor.assumeIsolated { DatabaseFilePreview.dismiss(for: account) }
+      MainActor.assumeIsolated { DatabaseFileCopy.dismiss(for: account) }
     }.runOnQueue(.main)
 
     Function("smokeRequested") {

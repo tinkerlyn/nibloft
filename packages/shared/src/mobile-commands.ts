@@ -26,7 +26,7 @@ import { accountEmailInput } from "./mail.js";
 import { readerPreferencesInput } from "./annotations.js";
 import { sidebarInput } from "./sidebar.js";
 import { mobileActionPayloads, mobileActionResultSchema, type MobileActionType } from "./mobile-actions.js";
-import { commentBodyInput, resolveThreadInput } from "./comments.js";
+import { commentBodyInput, reactionSign, resolveThreadInput } from "./comments.js";
 import { setTaskColumnsInput, taskColumnIds } from "./task-columns.js";
 import { checkTaskInput } from "./tasks.js";
 import { NOTICES_READ, watchInput, watchPrefsInput } from "./notices.js";
@@ -258,6 +258,7 @@ const personalCommands = [
   command("comment.resolve", resolveThreadInput.strict().extend({ id })),
   command("comment.edit", commentBodyInput.strict().extend({ id })),
   command("comment.delete", z.strictObject({ id })),
+  command("comment.react", z.strictObject({ id, sign: reactionSign, given: z.boolean() })),
   command("reminder.dismiss", z.strictObject({ id })),
   command("notification.read", z.strictObject({ id })),
   command("notification.dismiss", z.strictObject({ id })),

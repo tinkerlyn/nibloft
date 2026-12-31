@@ -717,9 +717,23 @@ gives the same blocks. Nothing makes HTML of a comment: the web draws the blocks
   asks (what is made for somebody else goes through `withoutTokenScope`): notices, push, e-mail, the activity list and
   backlinks. The signs of bold, italic, code and links go; those of lists and quotes stay. A page is its key and title, or 🔒.
 - *Devices.* A comment comes with `format: "markdown"` when it has that and with no `format` otherwise, so a plain one is the frame it
-  was. The iPad app shows such a comment as `commentTextParts` has it, without signs and with pages by title; an older one shows
-  the text as it is stored. `comment.edit` keeps the format, and what a
+  was. The iPad app draws the blocks of `parseComment` with its own elements, as the web does (C23.4); an older one shows
+  the text without its signs, or as it is stored. `comment.edit` keeps the format, and what a
   device writes is plain. Contract version 4 stays.
+- *Both must look the same*: `packages/shared/test/fixtures/comment-looks.json` has comments, hostile ones among them, with what is
+  shown of each. The web's test and the iPad's (`commentFormat.test.tsx`, `looks.test.tsx`) draw all of them.
+
+**Pictures, files and reactions of comments on devices** (C23.4). A comment comes with `files` and `reactions` when it has any,
+in both of the iPad's copies, by `listComments` like the comment itself.
+
+- *Files:* discovery has `operations.personal.commentFiles`. `GET /api/mobile/v1/personal/comments/file?id=` answers with a picture's
+  smaller copy (`&w=640`) or a part of the file (`Range`, 2 MiB at most), to whom `listComments` gives the comment; for everybody
+  else, and for a file that no comment has, it says the same as for one that doesn't exist. The app fetches a file when a
+  discussion shows it, or when it is opened, and keeps it (`comment_files` in the replica, 200 MB at most) until the comment goes, the
+  access ends or the person signs out.
+- *Reactions:* discovery has `operations.personal.commentReactions`. The command `comment.react` (`{ id, sign, given }`) says how it is
+  to be, not that it changes, so that it can come twice; whoever may comment may send it. A reaction makes the comments of the page
+  new for the devices that have them. So does a new name of somebody who gave one.
 
 **iPad.** `keys` is a field of the row frame. A related row (`relatedRow`) comes with the number of its first ID column in
 `raw.values`, and that column in `relatedSchema`, as far as the reader gets the column (C8.5): the app finds and shows such

@@ -102,6 +102,16 @@ export type PopoverConfiguration = {
         sections: { title?: string; items: PopoverIconItem[] }[];
       };
     }
+  | {
+      /** A few emojis to choose from, in rows and without a search: the reactions to a comment. */
+      kind: "signs";
+      signs: {
+        items: { id: string; sign: string; label: string; selected: boolean }[];
+        /** A text under them, and how VoiceOver reads it. */
+        note?: string;
+        spokenNote?: string;
+      };
+    }
 );
 
 export type PopoverEvent =

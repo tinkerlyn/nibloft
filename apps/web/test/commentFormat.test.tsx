@@ -23,6 +23,7 @@ import {
 } from "../src/comments/extensions";
 import { FilesUnder, FormattedComment } from "../src/comments/FormattedComment";
 import { filesIn } from "../src/comments/pastedFiles";
+import looks from "../../../packages/shared/test/fixtures/comment-looks.json";
 
 const PAGE = "0b4f1c1e-8a55-4d1c-9a0c-0f6b7f4f9a11";
 const SECRET = "1c4f1c1e-8a55-4d1c-9a0c-0f6b7f4f9a22";
@@ -32,7 +33,7 @@ vi.hoisted(() => {
 });
 vi.mock("../src/lib/queries", async (original) => ({
   ...(await original<object>()),
-  useUserDirectory: () => ({ data: [{ id: "alice", name: "<b>Alice</b>" }] }),
+  useUserDirectory: () => ({ data: [{ id: "alice", name: "<b>Alice</b>" }, { id: "ada", name: "Ada" }] }),
   useLinkedPage: (id: string, source: string) =>
     id === PAGE && source === "current/comments"
       ? { title: "Fix login", icon: null, kind: "row", item: { key: "WEB-12", status: { id: "o", name: "Doing", color: "blue", group: "in_progress" } } }
@@ -122,6 +123,69 @@ describe("what is drawn of a comment", () => {
     // Nothing of it goes missing, either.
     expect(draw(hostile[0]!)).toBe("<p>&lt;script&gt;alert(1)&lt;/script&gt;</p>");
     expect(draw("![a](https://evil.example/x.png)")).toContain("![a](");
+  });
+});
+
+describe("the comments of the list that the iPad app draws, too", () => {
+  /**
+   * The lines of a comment, each with the signs of the lists, quotes and code it stands in: `[b i code|text]`, `[link address|text]`,
+   * and `{file}` on a line of its own, as the iPad app shows it. The icon of a page is left out.
+   */
+  function linesOf(html: string) {
+    const lines: string[] = [];
+    const inside: { tag: string; sign?: string; number?: number }[] = [];
+    let line: { signs: string; runs: [string, string][] } | undefined;
+    const end = () => {
+      if (line) lines.push(line.signs + line.runs.map(([marks, text]) => (marks ? `[${marks}|${text}]` : text)).join(""));
+      line = undefined;
+    };
+    const say = (text: string) => {
+      line ??= { signs: inside.map(({ sign }) => sign ?? "").join(""), runs: [] };
+      const has = (tag: string) => inside.some((open) => open.tag === tag);
+      const link = inside.findLast(({ tag }) => tag.startsWith("link "))?.tag;
+      const marks = [has("strong") && "b", has("em") && "i", has("code") && !has("pre") && "code", link].filter(Boolean).join(" ");
+      const last = line.runs.at(-1);
+      if (last?.[0] === marks) last[1] += text;
+      else line.runs.push([marks, text]);
+    };
+    const plain = (text: string) => text.replace(/&(lt|gt|quot|#x27|amp);/g, (_, name: string) => ({ lt: "<", gt: ">", quot: '"', "#x27": "'", amp: "&" })[name]!);
+    for (const [, close, tag, attributes, , text] of html.matchAll(/<(\/?)([a-z]+)((?: [\w-]+="[^"]*")*)(\/?)>|([^<]+)/g)) {
+      if (text !== undefined) {
+        const [first, ...rest] = plain(text).split("\n");
+        if (!inside.some(({ tag }) => tag === "silent")) say(first!);
+        for (const next of rest) (end(), say(next));
+      } else if (tag === "br") (say(""), end(), say(""));
+      else if (tag === "img") say(`{${plain(/ alt="([^"]*)"/.exec(attributes!)![1]!)}}`);
+      else if (close) {
+        if (["p", "pre"].includes(tag!)) (say(""), end());
+        inside.pop();
+      } else {
+        const href = / href="([^"]*)"/.exec(attributes!)?.[1];
+        const file = / download="([^"]*)"/.exec(attributes!)?.[1];
+        const list = inside.at(-1);
+        if (file) say(`{${plain(file)}}`);
+        if (tag === "li") list!.number = (list!.number ?? 0) + 1;
+        const start = Number(/ start="(\d+)"/.exec(attributes!)?.[1] ?? 1) - 1;
+        const sign = tag === "blockquote" ? "> " : tag === "pre" ? "| " : tag === "li" ? (list!.tag === "ol" ? `${list!.number}. ` : "- ") : undefined;
+        inside.push({ tag: file || tag === "svg" ? "silent" : href !== undefined ? `link ${plain(href)}` : tag!, sign, number: start });
+      }
+    }
+    end();
+    return lines.flatMap((line) => {
+      const [, signs, words] = /^((?:> |- |\d+\. |\| )*)(.*)$/.exec(line.replace("📄 ", ""))!;
+      const parts = words!.split(/(\{[\w.]+\})/);
+      return parts.length > 1 ? parts.filter((part) => part.trim()).map((part) => signs + part.trim()) : [signs! + words!];
+    });
+  }
+
+  it.each(looks)("$body", ({ body, shown }) => {
+    const files = [fileOf("1c4f1c1e-8a55-4d1c-9a0c-0f6b7f4f9a22", "roof.png", "image/png", 800, 400), fileOf("2d4f1c1e-8a55-4d1c-9a0c-0f6b7f4f9a33", "plan.pdf", "application/pdf")];
+    const html = renderToStaticMarkup(
+      <MemoryRouter>
+        <FormattedComment body={body} files={files} pageId="current" />
+      </MemoryRouter>,
+    );
+    expect(linesOf(html.replace(/<div class="nt-comment-files">.*/, ""))).toEqual(shown);
   });
 });
 

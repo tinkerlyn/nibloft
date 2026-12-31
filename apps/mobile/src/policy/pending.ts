@@ -164,6 +164,7 @@ function requirements({ command, effect }: Edit, pages: ReadonlyMap<string, Page
     case "comment.edit":
     case "comment.delete":
     case "comment.resolve":
+    case "comment.react":
       return effect.personal ? [page(effect.personal.pageId, "commenter")] : [];
     case "favorite.add":
     case "favorite.remove":

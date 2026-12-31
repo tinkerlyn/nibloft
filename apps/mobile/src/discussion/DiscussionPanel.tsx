@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode } from "react";
+import { Fragment, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentRef } from "react";
 import {
   AccessibilityInfo,
   ActionSheetIOS,
@@ -13,14 +13,14 @@ import {
   View,
   useWindowDimensions,
 } from "react-native";
-import { NativeDiscussionViewport, NativeReplyKeys, NativeShellSymbol, copyShellText, shellTextScales } from "../../modules/shell";
+import { NativeDiscussionViewport, NativeReplyKeys, NativeShellSymbol, copyShellText } from "../../modules/shell";
 import { useAccountPresentation } from "../account/preferences/AccountProvider";
 import { useConnectionSnapshot } from "../connection";
 import { accountKey, type AccountIdentity } from "../connection/types";
 import { InspectorHeader, InspectorMessage } from "../design/InspectorSection";
 import { PageAction } from "../design/PageAction";
-import { colors, hitTarget, layout, motion, radius, space, syncStatus, typeScale, typography, type TypeToken } from "../design/tokens";
-import { commentCanRetry, commentLabel, commentRefusal } from "../sidebar/notSent";
+import { colors, hitTarget, layout, motion, radius, space, syncStatus, typeScale, typography } from "../design/tokens";
+import { commentCanRetry, commentLabel, commentRefusal, reactionText } from "../sidebar/notSent";
 import type { SyncEngine } from "../sync/engine";
 import { openAccountSync } from "../sync/native";
 import type { DiscussionCache } from "../sync/personal/discussion";
@@ -30,6 +30,7 @@ import {
   canChangeComment,
   shownParts,
   commentTime,
+  knownReactions,
   editDraftBody,
   projectDiscussion,
   queueDiscussion,
@@ -39,9 +40,15 @@ import {
   type HeldComment,
   type Reply,
 } from "./model";
-import { useLinkLabels } from "../document/linkedPages";
+import { CatalogPagesContext, useLinkedPages, useOpenLinked } from "../document/linkedPages";
+import { pageLinkLabel } from "../document/read/model";
+import { ShellContext } from "../shell/context";
 import { showPassage } from "../document/passages";
 import { threadShown, useAskedThread, type AskedThread } from "./asked";
+import { CommentFilesContext, useCommentFiles } from "./CommentFiles";
+import { FilesUnder, FormattedComment, type CommentLinks } from "./FormattedComment";
+import { AddReaction, Reactions, type GiveSign } from "./Reactions";
+import { Caption, useDiscussionType } from "./text";
 import { useDiscussionRefresh } from "./useDiscussionRefresh";
 
 export type DiscussionPanelProps = {
@@ -79,7 +86,7 @@ function ConnectedDiscussion({ account, pageId, inline = false, onWriting }: Dis
   const identity = useRef(account);
 
   const asked = useAskedThread(pageId);
-  const linkLabel = useLinkLabels(pageId);
+  const links = useCommentLinks(pageId);
   const [openAttempt, retryOpen] = useState(0);
   useLayoutEffect(() => {
     if (unavailable) {
@@ -150,65 +157,61 @@ function ConnectedDiscussion({ account, pageId, inline = false, onWriting }: Dis
     if (unavailable) byPage.clear();
   }
 
+  const withFiles = !!cache?.threads.some(({ comments }) => comments.some(({ files }) => files?.length)) && engine?.supportsCommentFiles() === true;
+  const store = useCommentFiles(identity.current, withFiles && !unavailable);
+  const files = useMemo(() => ({ identity: identity.current, pageId, online: !localOnly, store }), [pageId, localOnly, store]);
+
   return (
-    <DiscussionContent
-      inline={inline}
-      onWriting={onWriting}
-      onPassage={(passage) => showPassage(pageId, { passage })}
-      // The list on the page itself leaves it to the one beside the page, which is opened for it.
-      asked={inline ? undefined : asked}
-      onAsked={(thread) => threadShown(pageId, thread)}
-      linkLabel={linkLabel}
-      cache={unavailable ? undefined : cache}
-      authorId={account.userId}
-      authorName={person?.displayName}
-      localOnly={localOnly}
-      failed={!localOnly && (loadError || unavailable || refresh.failed || network === "failed")}
-      loading={refresh.loading}
-      drafts={drafts}
-      onRefresh={loadError && !unavailable ? () => retryOpen((attempt) => attempt + 1) : refresh.onRefresh}
-      commentWrites={!unavailable && engine?.supportsCommentWrites() === true}
-      onWrite={async (id, action) => {
-        if (!engine) throw new Error();
-        const result = await queueDiscussion(engine, pageId, id, person?.displayName ?? t("mobileDiscussion.you"), action, account.userId);
-        if (!localOnly) void engine.sync();
-        return result;
-      }}
-      onRetry={async ({ id, reason }, expected) => {
-        if (!engine) throw new Error();
-        if (reason !== "clock_skew") await engine.resubmitNotSent(id, { overwrite: expected !== undefined, ...expected });
-        await engine.sync();
-      }}
-      onDiscard={async (id) => {
-        if (!(await engine?.discardNotSent(id))) throw new Error();
-      }}
-    />
+    <CommentFilesContext.Provider value={files}>
+      <DiscussionContent
+        inline={inline}
+        onWriting={onWriting}
+        onPassage={(passage) => showPassage(pageId, { passage })}
+        // The list on the page itself leaves it to the one beside the page, which is opened for it.
+        asked={inline ? undefined : asked}
+        onAsked={(thread) => threadShown(pageId, thread)}
+        links={links}
+        cache={unavailable ? undefined : cache}
+        authorId={account.userId}
+        authorName={person?.displayName}
+        localOnly={localOnly}
+        failed={!localOnly && (loadError || unavailable || refresh.failed || network === "failed")}
+        loading={refresh.loading}
+        drafts={drafts}
+        onRefresh={loadError && !unavailable ? () => retryOpen((attempt) => attempt + 1) : refresh.onRefresh}
+        commentWrites={!unavailable && engine?.supportsCommentWrites() === true}
+        reactions={!unavailable && engine?.supportsCommentReactions() === true}
+        onWrite={async (id, action) => {
+          if (!engine) throw new Error();
+          const result = await queueDiscussion(engine, pageId, id, person?.displayName ?? t("mobileDiscussion.you"), action, account.userId);
+          if (!localOnly) void engine.sync();
+          return result;
+        }}
+        onRetry={async ({ id, reason }, expected) => {
+          if (!engine) throw new Error();
+          if (reason !== "clock_skew") await engine.resubmitNotSent(id, { overwrite: expected !== undefined, ...expected });
+          await engine.sync();
+        }}
+        onDiscard={async (id) => {
+          if (!(await engine?.discardNotSent(id))) throw new Error();
+        }}
+      />
+    </CommentFilesContext.Provider>
   );
 }
 
-function useDiscussionType(token: TypeToken) {
-  const { fontScale } = useWindowDimensions();
-  const scales: Partial<Record<string, number>> = useMemo(() => shellTextScales(), [fontScale]);
-  const scale = Math.min(scales[token.textStyle] ?? fontScale, token.maxScale ?? Infinity);
-  return { fontSize: token.size * scale, lineHeight: token.lineHeight * scale, fontWeight: token.weight };
+/** What the links of comments on this page show, and where they lead in this pane. */
+function useCommentLinks(pageId: string): CommentLinks {
+  const { title, item, find } = useLinkedPages(pageId, useContext(CatalogPagesContext));
+  const shell = useContext(ShellContext);
+  const openPage = useOpenLinked(find, shell?.open);
+  const openItem = shell?.openItem;
+  return useMemo(() => ({ title, item, openPage, openItem }), [title, item, openPage, openItem]);
 }
 
 function Action({ label, onPress, disabled }: { label: string; onPress(): void; disabled?: boolean }) {
   const { scheme } = useAccountPresentation();
   return <PageAction scheme={scheme} label={label} title={label} disabled={disabled} onPress={onPress} />;
-}
-
-function Caption({ children, strong }: { children: ReactNode; strong?: boolean }) {
-  const { scheme } = useAccountPresentation();
-  const style = useDiscussionType(typography.cardMeta);
-  return (
-    <Text
-      allowFontScaling={false}
-      style={[style, { color: colors.labelSecondary[scheme] }, strong && { color: colors.labelPrimary[scheme], fontWeight: "600" }]}
-    >
-      {children}
-    </Text>
-  );
 }
 
 function Banner({ message, kind = "failed" }: { message: string; kind?: "offline" | "failed" }) {
@@ -281,7 +284,8 @@ function Body({ parts }: { parts: Parts }) {
   );
 }
 
-function Comment({ comment, names, linkLabel, reply, onOptions }: { comment: Reply; names: Names; linkLabel: LinkLabel; reply: boolean; onOptions?: () => void }) {
+type CommentProps = { comment: Reply; names: Names; links: CommentLinks; linkLabel: LinkLabel; reply: boolean; me: string; onReact?: GiveSign; onOptions?: () => void };
+function Comment({ comment, names, links, linkLabel, reply, me, onReact, onOptions }: CommentProps) {
   const { scheme, locale, t } = useAccountPresentation();
   const { fontScale } = useWindowDimensions();
   const author = comment.authorName || t("mobileDiscussion.someone");
@@ -292,39 +296,79 @@ function Comment({ comment, names, linkLabel, reply, onOptions }: { comment: Rep
     .map((part) => Array.from(part)[0])
     .join("")
     .toUpperCase();
-  const { body, format } = comment;
+  const { body, format, files = [] } = comment;
+  const formatted = format === "markdown";
+  const [signs, showSigns] = useState(false);
   const parts = useMemo(() => shownParts({ body, format }, names, linkLabel), [body, format, names, linkLabel]);
   const time = commentTime(comment.createdAt, locale);
   const queued = comment.pending && t("mobileDiscussion.queued");
   const edited = comment.editedAt && t("comments.edited");
   const spokenBody = parts.map(({ text, mention }) => (mention && text === "@?" ? t("mobileDiscussion.someone") : text)).join("");
-  const label = [author, time.accessibility, edited, spokenBody, queued].filter(Boolean).join(", ");
+  // What has links and pictures in it is read piece by piece, so that each of them can be reached.
+  const label = [author, time.accessibility, edited, !formatted && spokenBody, queued].filter(Boolean).join(", ");
   const optionsLabel = t("mobileDiscussion.commentOptions", {
     comment: [author, time.accessibility, Array.from(spokenBody).slice(0, 80).join("")].join(", "),
   });
+  const avatar = fontScale < typeScale.accessibility;
+  const reactions = { comment, me, onReact, open: signs, onOpen: showSigns };
+  const given = knownReactions(comment).length > 0;
+  // Without reactions there is nothing to press for.
+  const Row = onReact || given ? Pressable : View;
+  const heading = (
+    <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "baseline", columnGap: space[2] }}>
+      <Caption strong>{author}</Caption>
+      <Caption>
+        {time.display}
+        {edited ? " · " + edited : ""}
+      </Caption>
+    </View>
+  );
   return (
-    <View style={{ flexDirection: "row", gap: space[1], marginStart: reply ? (fontScale >= typeScale.accessibility ? space[2] : 36) : 0 }}>
-      <View accessible accessibilityLabel={label} style={{ flex: 1, flexDirection: "row", gap: space[2] }}>
-        {fontScale < typeScale.accessibility && (
-          <View style={[styles.avatar, { backgroundColor: colors.fillSecondary[scheme] }]}>
-            <Text allowFontScaling={false} style={{ color: colors.labelSecondary[scheme], fontSize: typography.cardMeta.size, fontWeight: "600" }}>
-              {initials}
-            </Text>
+    <View style={{ flexDirection: "row", gap: space[1], marginStart: reply ? (avatar ? 36 : space[2]) : 0 }}>
+      <View style={{ flex: 1, gap: space[1] }}>
+        <Row
+          accessible={!formatted}
+          accessibilityLabel={formatted ? undefined : label}
+          {...((onReact || given) && { onLongPress: () => showSigns(true) })}
+          style={{ flexDirection: "row", gap: space[2] }}
+        >
+          {avatar && (
+            <View accessible={false} style={[styles.avatar, { backgroundColor: colors.fillSecondary[scheme] }]}>
+              <Text allowFontScaling={false} style={{ color: colors.labelSecondary[scheme], fontSize: typography.cardMeta.size, fontWeight: "600" }}>
+                {initials}
+              </Text>
+            </View>
+          )}
+          <View style={{ flex: 1, gap: space[1] }}>
+            {formatted ? (
+              <>
+                <View accessible accessibilityLabel={label}>
+                  {heading}
+                </View>
+                <FormattedComment body={body} files={files} names={names} links={links} />
+              </>
+            ) : (
+              <>
+                {heading}
+                <Body parts={parts} />
+              </>
+            )}
+            {queued && <Caption>{queued}</Caption>}
+          </View>
+        </Row>
+        {(files.length > 0 || given) && (
+          <View style={{ gap: space[1], marginStart: avatar ? 28 + space[2] : 0 }}>
+            <FilesUnder body={body} format={format ?? "plain"} files={files} />
+            <Reactions {...reactions} />
           </View>
         )}
-        <View style={{ flex: 1, gap: space[1] }}>
-          <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "baseline", columnGap: space[2] }}>
-            <Caption strong>{author}</Caption>
-            <Caption>
-              {time.display}
-              {edited ? " · " + edited : ""}
-            </Caption>
-          </View>
-          <Body parts={parts} />
-          {queued && <Caption>{queued}</Caption>}
-        </View>
       </View>
-      {onOptions && <PageAction scheme={scheme} label={optionsLabel} symbol="ellipsis" onPress={onOptions} />}
+      {(onOptions || (onReact && !given)) && (
+        <View>
+          {onReact && !given && <AddReaction {...reactions} />}
+          {onOptions && <PageAction scheme={scheme} label={optionsLabel} symbol="ellipsis" onPress={onOptions} />}
+        </View>
+      )}
     </View>
   );
 }
@@ -332,9 +376,11 @@ function Comment({ comment, names, linkLabel, reply, onOptions }: { comment: Rep
 function Thread({
   thread,
   names,
+  links,
   linkLabel,
   selected,
   canComment,
+  onReact,
   onReply,
   onResolve,
   authorId,
@@ -343,9 +389,11 @@ function Thread({
 }: {
   thread: DiscussionThread;
   names: Names;
+  links: CommentLinks;
   linkLabel: LinkLabel;
   selected: boolean;
   canComment: boolean;
+  onReact?: (comment: Reply, ...given: Parameters<GiveSign>) => void;
   onReply: () => void;
   onResolve: () => void;
   authorId: string;
@@ -391,8 +439,11 @@ function Thread({
           key={comment.id}
           comment={comment}
           names={names}
+          links={links}
           linkLabel={linkLabel}
           reply={index > 0}
+          me={authorId}
+          onReact={onReact && ((sign, given) => onReact(comment, sign, given))}
           onOptions={onOptions && canChangeComment(comment, authorId) ? () => onOptions(comment) : undefined}
         />
       ))}
@@ -426,7 +477,7 @@ type ContentProps = Pick<DiscussionPanelProps, "inline" | "onWriting"> & {
   /** A thread to go to once it is there. */
   asked?: AskedThread;
   onAsked: (thread: AskedThread) => void;
-  linkLabel: LinkLabel;
+  links: CommentLinks;
   cache?: DiscussionCache;
   authorId: string;
   authorName?: string;
@@ -436,6 +487,8 @@ type ContentProps = Pick<DiscussionPanelProps, "inline" | "onWriting"> & {
   loading: boolean;
   onRefresh?: () => void;
   commentWrites: boolean;
+  /** Whether the server takes reactions from this iPad. */
+  reactions: boolean;
   onWrite: (id: string, action: DiscussionAction) => Promise<string>;
   onRetry: (held: HeldComment, expected?: { expectedResolved?: boolean; expectedBody?: string }) => Promise<void>;
   onDiscard: (id: string) => Promise<void>;
@@ -447,7 +500,7 @@ function DiscussionContent({
   onPassage,
   asked,
   onAsked,
-  linkLabel,
+  links,
   cache,
   authorId,
   authorName,
@@ -456,12 +509,14 @@ function DiscussionContent({
   loading,
   drafts,
   commentWrites,
+  reactions,
   onRefresh,
   onWrite,
   onRetry,
   onDiscard,
 }: ContentProps) {
   const { scheme, t } = useAccountPresentation();
+  const linkLabel = useMemo<LinkLabel>(() => (id) => pageLinkLabel({ pageId: id, title: "" }, links.title, t, links.item), [links, t]);
   const refreshTitle = t(
     loading ? "mobileDiscussion.loading" : failed ? "mobileDiscussion.retry" : "mobileTracker.refresh",
   );
@@ -694,7 +749,13 @@ function DiscussionContent({
         <Thread
           thread={thread}
           names={names}
+          links={links}
           linkLabel={linkLabel}
+          onReact={
+            reactions && cache?.canComment && (thread.target || thread.localCreate)
+              ? ({ id: commentId }, sign, given) => void act(async () => void (await onWrite(thread.id, { type: "comment.react", commentId, sign, given })))
+              : undefined
+          }
           selected={!!cache?.canComment && !compose && selected?.id === thread.id}
           canComment={!!cache?.canComment}
           authorId={authorId}
@@ -719,6 +780,7 @@ function DiscussionContent({
     const { command, reason } = item;
     const body = "body" in command.payload ? command.payload.body : undefined;
     const write = isCommentWrite(command);
+    const reaction = command.type === "comment.react" ? command.payload : undefined;
     const current = cache?.threads.find(({ id }) => id === item.threadId);
     const own = current?.comments.find((comment) => comment.id === command.payload.id && canChangeComment(comment, authorId));
     const currentBody = item.currentBody ?? own?.body;
@@ -729,7 +791,8 @@ function DiscussionContent({
     return (
       <View style={{ padding: space[3], gap: space[2], borderWidth: 1, borderRadius: radius.card, ...divider }}>
         <Caption>{t(command.type === "comment.reply" ? "mobileDiscussion.replyHeld" : "mobileDiscussion.held")}</Caption>
-        {write && <Caption>{t(commentLabel(command))}</Caption>}
+        {(write || reaction) && <Caption>{t(commentLabel(command))}</Caption>}
+        {reaction && <Caption strong>{reactionText(reaction.sign, t)}</Caption>}
         {reason && <Caption>{t(commentRefusal(reason, command.type))}</Caption>}
         {body && <Body parts={shown(body)} />}
         {command.type === "comment.edit" && currentBody !== undefined && currentBody !== body && (
@@ -755,7 +818,7 @@ function DiscussionContent({
                   }
                   return;
                 }
-                if (command.type === "comment.reply" && !unconfirmed) {
+                if (reaction || (command.type === "comment.reply" && !unconfirmed)) {
                   void act(() => onRetry(item));
                   return;
                 }

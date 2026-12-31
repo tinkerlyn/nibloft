@@ -1,7 +1,7 @@
 import { createContext, useContext, useMemo, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import type { CommentFile } from "@nibloft/shared";
-import { filesPlacedIn, parseComment, type CommentBlock, type CommentInline } from "@nibloft/shared/comment-format";
+import { filesPlacedIn, leadsTo, parseComment, type CommentBlock, type CommentInline } from "@nibloft/shared/comment-format";
 import { LinkedPage } from "../editor/LinkedPage";
 import { linksInComments } from "../lib/queries";
 import { FilesUnder, ShownFile } from "./CommentFiles";
@@ -71,36 +71,6 @@ function Blocks({ blocks, source }: { blocks: CommentBlock[]; source: string }) 
       </ol>
     );
   });
-}
-
-const LIKE_AN_ADDRESS = /^(?:https?:\/\/|www\.|(?:[\w-]+\.)+[a-z]{2,}(?:[/:]|$))/i;
-const hostOf = (address: string) => {
-  try {
-    return new URL(address, "https://this.invalid").host.replace(/^www\./, "");
-  } catch {
-    return "";
-  }
-};
-
-/** At the end of a link whose words look like the address of another place: where it really leads. A touch screen shows no title. */
-function leadsTo(content: CommentInline[], at: number): string | undefined {
-  const hrefAt = (at: number) => {
-    const item = content[at];
-    return item && "href" in item ? item.href : undefined;
-  };
-  const href = hrefAt(at);
-  if (!href || hrefAt(at + 1) === href) return;
-  let from = at;
-  while (hrefAt(from - 1) === href) from--;
-  const words = content
-    .slice(from, at + 1)
-    .map((item) => ("text" in item ? item.text : ""))
-    .join("")
-    .trim();
-  if (!LIKE_AN_ADDRESS.test(words)) return;
-  // One of this server or a mail address is said whole.
-  const host = /^https?:/i.test(href) ? hostOf(href) : "";
-  return host && host === hostOf(/^https?:/i.test(words) ? words : `https://${words}`) ? undefined : host || href;
 }
 
 function Inline({ item, source, leads }: { item: CommentInline; source: string; leads?: string }) {

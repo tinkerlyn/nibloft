@@ -214,6 +214,14 @@ export function* replaceCommentPage(tx: WriteTransaction, id: string, sequence: 
   );
   yield* tx.run(threads, "DELETE FROM personal_comment_threads WHERE page_id = ?", [id]);
   for (const thread of replacement) yield* tx.run(threads, "INSERT INTO personal_comment_threads VALUES (?, ?, ?)", [id, thread.id, JSON.stringify(thread)]);
+  // Copies of files that no comment here has any more. Migration tests write replicas of before that table.
+  if ((yield* tx.all("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'comment_files'")).length) {
+    const files = replacement.flatMap(({ comments }) => comments.flatMap((comment) => comment.files?.map((file) => file.id) ?? []));
+    yield* tx.run({ table: "comment_files" }, "DELETE FROM comment_files WHERE page_id = ? AND id NOT IN (SELECT value FROM json_each(?))", [
+      id,
+      JSON.stringify(files),
+    ]);
+  }
   yield* clearPersonalReceipts(tx, id);
 }
 

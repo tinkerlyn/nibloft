@@ -8,6 +8,7 @@ const mobile = fileURLToPath(new URL("../migrations/mobile", import.meta.url));
 const NEEDS: Record<string, string> = {
   "0037_s21_presentation_document": "_database_presentations",
   "0039_s23_notices": "_comment_reactions",
+  "0040_s24_comment_reactions": "_comment_reactions",
 };
 
 /**

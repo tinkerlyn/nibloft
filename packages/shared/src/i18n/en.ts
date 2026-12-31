@@ -1361,6 +1361,8 @@ export const en = {
   "mobileDiscussion.sessionChanged": "Your sign-in session changed. Review this change before sending it again.",
   "mobileDiscussion.prerequisiteFailed": "The earlier comment change could not be sent.",
   "mobileDiscussion.invalidWrite": "Check this comment change and try again.",
+  "mobileDiscussion.reactionRefused": "You can’t react to this comment any more, or it is gone.",
+  "mobileDiscussion.takeBackReaction": "Take back a reaction",
   "mobileDiscussion.you": "You",
   "common.add": "Add",
   "common.back": "Back",

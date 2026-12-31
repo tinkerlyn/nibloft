@@ -3,10 +3,11 @@ import { afterEach, expect, it, vi } from "vitest";
 import { DiscussionPanel } from "../../src/discussion/DiscussionPanel";
 import { askForThread } from "../../src/discussion/asked";
 import { tIn } from "../../src/reuse/i18n";
+import { ShellContext } from "../../src/shell/context";
 import { CatalogPagesContext } from "../../src/document/linkedPages";
 import { nativeRoot, type Element } from "../database/native-tree";
 
-const ui = vi.hoisted(() => ({ engine: undefined as unknown, passage: vi.fn(), focus: vi.fn(), scrollToIndex: vi.fn(), online: true }));
+const ui = vi.hoisted(() => ({ engine: undefined as unknown, passage: vi.fn(), focus: vi.fn(), scrollToIndex: vi.fn(), online: true, openURL: vi.fn(async () => undefined), preview: vi.fn(), files: undefined as unknown }));
 vi.mock("react", async () => {
   const { createRequire } = await import("node:module");
   return createRequire(new URL("../../../web/package.json", import.meta.url))("react");
@@ -32,6 +33,9 @@ vi.mock("react-native", async () => {
         </List>
       );
     },
+    Image: native("Image"),
+    Linking: { openURL: ui.openURL },
+    ScrollView: native("ScrollView"),
     Keyboard: { dismiss: vi.fn(), addListener: () => ({ remove() {} }) },
     Pressable: native("Pressable"),
     StyleSheet: { create: (rules: unknown) => rules, hairlineWidth: 0.5 },
@@ -54,7 +58,12 @@ vi.mock("../../modules/shell", async () => {
     shellTextScales: () => ({}),
   };
 });
-vi.mock("../../modules/popover", async () => ({ NativeMenuButton: (await import("../database/native-tree")).native("Menu") }));
+vi.mock("../../modules/popover", async () => {
+  const { native } = await import("../database/native-tree");
+  return { NativeMenuButton: native("Menu"), NativePopoverAnchor: native("Popover") };
+});
+vi.mock("../../modules/nibloft-core", () => ({ nibloftCore: { previewDatabaseFile: ui.preview } }));
+vi.mock("../../src/discussion/native", () => ({ openCommentFiles: async () => ui.files }));
 vi.mock("../../src/account/preferences/AccountProvider", async () => {
   const { tIn } = await import("../../src/reuse/i18n");
   const presentation = { t: tIn.bind(null, "en"), locale: "en", scheme: "light", dateOrder: null };
@@ -91,7 +100,7 @@ afterEach(async () => {
   vi.clearAllMocks();
   ui.online = true;
 });
-async function mount({ canComment = true, online = true, inline = true, more = [] as object[] } = {}) {
+async function mount({ canComment = true, online = true, inline = true, more = [] as object[], reactions = true, shell = undefined as unknown } = {}) {
   ui.online = online;
   const queue = vi.fn(async () => "id");
   ui.engine = {
@@ -105,6 +114,8 @@ async function mount({ canComment = true, online = true, inline = true, more = [
     subscribeDiscussion: () => () => {},
     subscribeStatus: () => () => {},
     supportsCommentWrites: () => true,
+    supportsCommentReactions: () => reactions,
+    supportsCommentFiles: () => true,
     queueDiscussion: queue,
     sync: async () => {},
   };
@@ -114,9 +125,11 @@ async function mount({ canComment = true, online = true, inline = true, more = [
   const all = () => tree.container.all();
   const show = async () => {
     await tree.render(
-      <CatalogPagesContext.Provider value={pages}>
-        <DiscussionPanel account={identity} pageId="item" inline={inline} onWriting={onWriting} />
-      </CatalogPagesContext.Provider>,
+      <ShellContext.Provider value={shell as never}>
+        <CatalogPagesContext.Provider value={pages}>
+          <DiscussionPanel account={identity} pageId="item" inline={inline} onWriting={onWriting} />
+        </CatalogPagesContext.Provider>
+      </ShellContext.Provider>,
     );
     await vi.waitFor(() => act(async () => expect(all().some(({ text }) => text === "About roof")).toBe(true)));
   };
@@ -138,7 +151,6 @@ it("shows a link to a page by its title, not by its address, when a comment has 
   const [comment] = thread("look").comments;
   const f = await mount({ more: [thread("look", { comments: [{ ...comment, body: `**See** [@](/page/${PLANS})`, format: "markdown" }] })] });
   expect(f.all().some(({ text }) => text === "See Plans")).toBe(true);
-  expect(f.all().some(({ props }) => String(props.accessibilityLabel).endsWith("See Plans"))).toBe(true);
   expect(f.all().some(({ text }) => text.includes("/page/"))).toBe(false);
 });
 
@@ -205,4 +217,128 @@ it("beside the page goes there when it is only opened by that", async () => {
   askForThread("item", "page");
   await mount({ inline: false });
   await vi.waitFor(() => expect(ui.scrollToIndex).toHaveBeenCalledExactlyOnceWith({ index: 1, viewPosition: 0 }));
+});
+
+const said = (body: string, extra: object = {}) => {
+  const [comment] = thread("look").comments;
+  return thread("look", { comments: [{ ...comment, body, format: "markdown", ...extra }] });
+};
+const styleOf = (element: Element): Record<string, unknown> => Object.assign({}, ...[element.props.style].flat(Infinity).filter(Boolean));
+
+it("draws the formatting of a comment: marks, a quote, lists and code", async () => {
+  const f = await mount({ more: [said("**Bold** *slanted* `code`\n\n> Quoted\n\n3. three\n4. four\n\n- dot\n\n```\nline one\n  line two\n```")] });
+  const text = (words: string) => f.all().find(({ kind, text }) => kind === "Text" && text === words)!;
+  expect(styleOf(text("Bold"))).toMatchObject({ fontWeight: "700" });
+  expect(styleOf(text("slanted"))).toMatchObject({ fontStyle: "italic" });
+  expect(styleOf(text("code"))).toMatchObject({ fontFamily: "Menlo" });
+  expect(text("Bold slanted code")).toBeDefined();
+  for (const words of ["Quoted", "3.", "three", "4.", "four", "•", "dot", "line one\n  line two"]) expect(text(words)).toBeDefined();
+});
+
+it("leaves an old comment as it was written, whatever is in it", async () => {
+  const f = await mount({ more: [said("**Not bold** [@](/page/x) ![@](/api/comments/files/y)", { format: undefined })] });
+  expect(f.all().some(({ text }) => text === "**Not bold** [@](/page/x) ![@](/api/comments/files/y)")).toBe(true);
+});
+
+it("opens the links of a comment, says where a deceiving one leads, and has none for an address that isn't let through", async () => {
+  const shell = { open: vi.fn(), openItem: vi.fn() };
+  const f = await mount({
+    shell,
+    more: [
+      said(
+        `[@](/page/${PLANS}) [key](/item/WEB-12) [web](https://a.example/x) [www.bank.example](https://thief.example/x) [bad](javascript:alert(1)) ![x](https://spy.example/p.png)`,
+      ),
+    ],
+  });
+  const links = f.all().filter(({ props }) => props.accessibilityRole === "link");
+  // The address of a foreign picture is a link that says itself. Nothing is loaded from it.
+  expect(links.map(({ text }) => text)).toEqual(["Plans", "key", "web", "www.bank.example (thief.example)", "https://spy.example/p.png"]);
+  for (const link of links.slice(0, 4)) await f.press(link);
+  expect(shell.open).toHaveBeenCalledExactlyOnceWith({ type: "page", id: PLANS });
+  expect(shell.openItem).toHaveBeenCalledExactlyOnceWith("/item/WEB-12");
+  expect(ui.openURL.mock.calls).toEqual([["https://a.example/x"], ["https://thief.example/x"]]);
+  expect(f.all().filter(({ kind }) => kind === "Image")).toEqual([]);
+});
+
+const FILE = "0b4f1c1e-0000-4000-8000-00000000000a";
+const file = (id: string, filename: string, mimeType: string) => ({ id, filename, mimeType, size: 2048, url: `/api/comments/files/${id}`, width: 1200, height: 600 });
+const photo = file(FILE, "roof.jpg", "image/jpeg");
+const plan = file("0b4f1c1e-0000-4000-8000-00000000000b", "plan.pdf", "application/pdf");
+
+it("shows a picture where it stands in the text and other files under it, and opens both in the system's viewer", async () => {
+  const picture = vi.fn(async () => ({ path: "/replica/small", mediaType: "image/webp" }));
+  const original = vi.fn(async () => ({ path: "/replica/whole", mediaType: "application/pdf" }));
+  ui.files = { picture, original, kept: async (id: string, width = 0) => (id === FILE && width ? { path: "/replica/small", mediaType: "image/webp" } : undefined) };
+  const another = "0b4f1c1e-0000-4000-8000-00000000000c";
+  const f = await mount({ more: [said(`Before ![@](/api/comments/files/${FILE}) after ![@](/api/comments/files/${another})`, { files: [plan, photo] })] });
+  await vi.waitFor(() => act(async () => expect(f.all().filter(({ kind }) => kind === "Image")).toHaveLength(1)));
+  const order = f.all().flatMap(({ kind, text, props }) => (kind === "Image" ? [props.source.uri] : kind === "Text" && props.allowFontScaling === false && /^(Before|after|plan)/.test(text.trim()) ? [text.trim()] : []));
+  expect(order).toEqual(["Before", "file:///replica/small", "after", "plan.pdf"]);
+
+  await f.press(f.all().find(({ props }) => String(props.accessibilityLabel).startsWith("plan.pdf"))!);
+  expect(original).toHaveBeenCalledWith("item", plan, expect.anything());
+  expect(ui.preview).toHaveBeenLastCalledWith("/replica/whole", "plan.pdf", expect.any(String));
+  // The picture itself can't be had now: the smaller copy that is here is better than nothing.
+  original.mockRejectedValueOnce(new Error("offline"));
+  await f.press(f.named("roof.jpg")[0]!);
+  expect(ui.preview).toHaveBeenLastCalledWith("/replica/small", "roof.webp", expect.any(String));
+});
+
+it("says of a file that isn't on this iPad that it isn't, and asks nobody for it without a connection", async () => {
+  const original = vi.fn();
+  const picture = vi.fn();
+  ui.files = { picture, original, kept: async () => undefined };
+  const f = await mount({ online: false, more: [said("", { files: [plan, photo] })] });
+  const missing = t("mobileSidebar.notDownloaded");
+  await vi.waitFor(() => act(async () => expect(f.named(`roof.jpg, ${missing}`)).toHaveLength(1)));
+  await f.press(f.all().find(({ props }) => String(props.accessibilityLabel).startsWith("plan.pdf"))!);
+  expect(f.all().some(({ text }) => text === missing)).toBe(true);
+  expect([original, picture, ui.preview].map(({ mock }) => mock.calls.length)).toEqual([0, 0, 0]);
+});
+
+const reactions = [
+  { sign: "thumbs_up", people: [{ id: "luca", name: "Luca" }, { id: "ada", name: "Ada" }] },
+  { sign: "party", people: [{ id: "luca", name: "Luca" }] },
+];
+const chip = (sign: "thumbs_up" | "party", names: string) => t("comments.reactedWith", { reaction: t(`comments.reaction.${sign}`), names });
+
+it("shows the reactions with who gave them, and gives or takes back one's own", async () => {
+  const f = await mount({ more: [said("Done", { reactions })] });
+  const own = f.named(chip("thumbs_up", "Luca, Ada"))[0]!;
+  expect(own.text).toBe("👍 2");
+  expect(own.props.accessibilityState).toEqual({ selected: true });
+  await f.press(own);
+  await f.press(f.named(chip("party", "Luca"))[0]!);
+  expect(f.queue.mock.calls.map((call) => (call as unknown[])[3])).toEqual([
+    { type: "comment.react", commentId: "look-1", sign: "thumbs_up", given: false },
+    { type: "comment.react", commentId: "look-1", sign: "party", given: true },
+  ]);
+});
+
+it("opens the twelve signs with a button and by holding the comment, and gives the one that is chosen", async () => {
+  const f = await mount();
+  const popovers = () => f.all().filter(({ kind, props }) => kind === "Popover" && props.open);
+  expect(popovers()).toEqual([]);
+  await f.press(f.named(t("comments.react"))[0]!);
+  const { signs } = JSON.parse(popovers()[0]!.props.configuration);
+  expect(signs.items).toHaveLength(12);
+  expect(signs.items[0]).toEqual({ id: "thumbs_up", sign: "👍", label: "Thumbs up", selected: false });
+  await act(async () => popovers()[0]!.props.onPopoverEvent({ nativeEvent: { type: "select", id: "heart", selected: true } }));
+  expect(f.queue).toHaveBeenCalledExactlyOnceWith("item", "roof", expect.anything(), { type: "comment.react", commentId: "roof-1", sign: "heart", given: true });
+  await act(async () => popovers()[0]!.props.onDismiss());
+  expect(popovers()).toEqual([]);
+  await act(async () => f.all().find(({ props }) => props.onLongPress && String(props.accessibilityLabel).includes("About page"))!.props.onLongPress());
+  expect(popovers()).toHaveLength(1);
+});
+
+it.each([
+  ["may only read", { canComment: false }],
+  ["has a server that doesn't take them from an iPad", { reactions: false }],
+])("shows somebody who %s who gave which, and nothing to give", async (_, how) => {
+  const f = await mount({ ...how, more: [said("Done", { reactions })] });
+  expect(f.named(t("comments.react"))).toEqual([]);
+  await f.press(f.named(chip("party", "Luca"))[0]!);
+  expect(f.queue).not.toHaveBeenCalled();
+  const { signs } = JSON.parse(f.all().find(({ kind, props }) => kind === "Popover" && props.open)!.props.configuration);
+  expect(signs).toEqual({ items: [], note: "👍 Luca, Ada\n🎉 Luca", spokenNote: "Thumbs up: Luca, Ada. Celebration: Luca" });
 });

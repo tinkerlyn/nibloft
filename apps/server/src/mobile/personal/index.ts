@@ -1,6 +1,8 @@
 import { createHmac } from "node:crypto";
 import {
   hasDocumentBody,
+  MOBILE_ASSET_DOWNLOADS_PER_MINUTE,
+  mobileCommentFileQuery,
   mobilePersonalChanges,
   mobilePersonalCommentHeads,
   mobilePersonalCommentPage,
@@ -23,6 +25,7 @@ import { assertCommandGeneration } from "../commands/generation.js";
 import { commandEffects } from "../commands/effects.js";
 import { createScopedCommandStore } from "../commands/store.js";
 import type { MobileArea } from "../index.js";
+import { sendDeviceCommentFile } from "./comment-file.js";
 import { personalCommentHeads, personalCommentPage } from "./comment-pages.js";
 import { encodeCommentReceipt } from "./comment-commands.js";
 import { personalHandlers, personalReplay, publishLiveTasks } from "./commands.js";
@@ -81,6 +84,8 @@ export const mobileArea: MobileArea = {
           comments: true,
           commentPages: true,
           commentWrites: true,
+          commentReactions: true,
+          commentFiles: true,
           notifications: true,
           notices: true,
           watchedViews: true,
@@ -184,6 +189,24 @@ export const mobileArea: MobileArea = {
         const result = db.transaction((tx) => personalCommentPage(tx, authorize(tx, req), query, secret));
         return publishCheckpoint(reply, result);
       },
+    );
+
+    app.get(
+      prefix + "/comments/file",
+      {
+        exposeHeadRoute: false,
+        config: {
+          ...accountScope("GET", "/api/comments/files/:id"),
+          rateLimit: {
+            max: MOBILE_ASSET_DOWNLOADS_PER_MINUTE,
+            timeWindow: "1 minute",
+            hook: "preHandler",
+            keyGenerator: (req) => req.mobilePrincipal!.sessionId,
+            errorResponseBuilder: () => new HttpError(429, "too_many_requests", t("error.tooManyRequests")),
+          },
+        },
+      },
+      (req, reply) => sendDeviceCommentFile(reply, app, parseBody(mobileCommentFileQuery, req.query), (tx) => authorize(tx, req).user.id),
     );
 
     function publishCheckpoint(reply: FastifyReply, result: unknown) {

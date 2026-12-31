@@ -1,0 +1,227 @@
+[
+  {
+    "body": "a **b** *c* ***d*** `e` f",
+    "shown": [
+      "a [b|b] [i|c] [b i|d] [code|e] f"
+    ]
+  },
+  {
+    "body": "**a *b** c*",
+    "shown": [
+      "[b|a ][b i|b][i| c]"
+    ]
+  },
+  {
+    "body": "one\ntwo\n\nthree\n\n\nfour",
+    "shown": [
+      "one",
+      "two",
+      "three",
+      "four"
+    ]
+  },
+  {
+    "body": "- a\n- **b**\n  c\n- d\n  - e\n    1. f",
+    "shown": [
+      "- a",
+      "- [b|b]",
+      "- c",
+      "- d",
+      "- - e",
+      "- - 1. f"
+    ]
+  },
+  {
+    "body": "3. a\n4. b",
+    "shown": [
+      "3. a",
+      "4. b"
+    ]
+  },
+  {
+    "body": "> a\n> - b\n>\n> > c",
+    "shown": [
+      "> a",
+      "> - b",
+      "> > c"
+    ]
+  },
+  {
+    "body": "```ts\nif (a < b) {\n  **c**\n}\n```\nafter",
+    "shown": [
+      "| if (a < b) {",
+      "|   **c**",
+      "| }",
+      "after"
+    ]
+  },
+  {
+    "body": "```\n\n```",
+    "shown": []
+  },
+  {
+    "body": "Hello <@ada>, <@nobody>",
+    "shown": [
+      "Hello @Ada, @?"
+    ]
+  },
+  {
+    "body": "**<@ada>** *[@](/page/0b4f1c1e-8a55-4d1c-9a0c-0f6b7f4f9a11)*",
+    "shown": [
+      "[b|@Ada] [i link /page/0b4f1c1e-8a55-4d1c-9a0c-0f6b7f4f9a11|WEB-12 Fix login Doing]"
+    ]
+  },
+  {
+    "body": "[the plan](https://x.example/plan?a=b_c) and https://x.example/a_(b), too",
+    "shown": [
+      "[link https://x.example/plan?a=b_c|the plan] and [link https://x.example/a_(b)|https://x.example/a_(b)], too"
+    ]
+  },
+  {
+    "body": "[**bold** `code`](https://x.example)",
+    "shown": [
+      "[b link https://x.example|bold][link https://x.example| ][code link https://x.example|code]"
+    ]
+  },
+  {
+    "body": "[write](mailto:a@x.example) [call](tel:+361)",
+    "shown": [
+      "[link mailto:a@x.example|write] [link tel:+361|call]"
+    ]
+  },
+  {
+    "body": "[item](/item/WEB-12) [there](/page/0b4f1c1e-8a55-4d1c-9a0c-0f6b7f4f9a11?comment=y)",
+    "shown": [
+      "[link /item/WEB-12|item] [link /page/0b4f1c1e-8a55-4d1c-9a0c-0f6b7f4f9a11?comment=y|there]"
+    ],
+    "ipad": [
+      "[link /item/WEB-12|item] [link /page/0b4f1c1e-8a55-4d1c-9a0c-0f6b7f4f9a11|there]"
+    ]
+  },
+  {
+    "body": "[here](/tasks)",
+    "shown": [
+      "[link /tasks|here]"
+    ],
+    "ipad": [
+      "here"
+    ]
+  },
+  {
+    "body": "[https://bank.example/in](https://evil.example/x)",
+    "shown": [
+      "[link https://evil.example/x|https://bank.example/in (evil.example)]"
+    ]
+  },
+  {
+    "body": "[www.**bank**.example](https://evil.example) [bank.example/a](https://bank.example/b)",
+    "shown": [
+      "[link https://evil.example|www.][b link https://evil.example|bank][link https://evil.example|.example (evil.example)] [link https://bank.example/b|bank.example/a]"
+    ]
+  },
+  {
+    "body": "[Takeover](/page/3e4f1c1e-8a55-4d1c-9a0c-0f6b7f4f9a44)",
+    "shown": [
+      "🔒 Page not found"
+    ],
+    "ipad": [
+      "[link /page/3e4f1c1e-8a55-4d1c-9a0c-0f6b7f4f9a44|🔒 Page not found]"
+    ]
+  },
+  {
+    "body": "Before ![@](/api/comments/files/1c4f1c1e-8a55-4d1c-9a0c-0f6b7f4f9a22) after\n![@](/api/comments/files/2d4f1c1e-8a55-4d1c-9a0c-0f6b7f4f9a33)",
+    "shown": [
+      "Before",
+      "{roof.png}",
+      "after",
+      "{plan.pdf}"
+    ]
+  },
+  {
+    "body": "- ![@](/api/comments/files/1c4f1c1e-8a55-4d1c-9a0c-0f6b7f4f9a22)\n\n> ![@](/api/comments/files/1c4f1c1e-8a55-4d1c-9a0c-0f6b7f4f9a22)",
+    "shown": [
+      "- {roof.png}",
+      "> {roof.png}"
+    ]
+  },
+  {
+    "body": "nothing ![@](/api/comments/files/3e4f1c1e-8a55-4d1c-9a0c-0f6b7f4f9a44) here",
+    "shown": [
+      "nothing  here"
+    ]
+  },
+  {
+    "body": "![a](https://evil.example/x.png)",
+    "shown": [
+      "![a]([link https://evil.example/x.png|https://evil.example/x.png])"
+    ]
+  },
+  {
+    "body": "![a](//evil.example/x.png) ![a](data:image/png;base64,AAAA)",
+    "shown": [
+      "![a](//evil.example/x.png) ![a](data:image/png;base64,AAAA)"
+    ]
+  },
+  {
+    "body": "![a](https://evil.example/api/comments/files/1c4f1c1e-8a55-4d1c-9a0c-0f6b7f4f9a22) ![a](/api/attachments/1c4f1c1e-8a55-4d1c-9a0c-0f6b7f4f9a22)",
+    "shown": [
+      "![a]([link https://evil.example/api/comments/files/1c4f1c1e-8a55-4d1c-9a0c-0f6b7f4f9a22|https://evil.example/api/comments/files/1c4f1c1e-8a55-4d1c-9a0c-0f6b7f4f9a22]) ![a](/api/attachments/1c4f1c1e-8a55-4d1c-9a0c-0f6b7f4f9a22)"
+    ]
+  },
+  {
+    "body": "[![a](https://evil.example/x.png)](https://evil.example)",
+    "shown": [
+      "[![a]([link https://evil.example/x.png|https://evil.example/x.png])]([link https://evil.example|https://evil.example])"
+    ]
+  },
+  {
+    "body": "<script>alert(1)</script> <img src=x onerror=alert(1)> &lt;b&gt;",
+    "shown": [
+      "<script>alert(1)</script> <img src=x onerror=alert(1)> &lt;b&gt;"
+    ]
+  },
+  {
+    "body": "[a](javascript:alert(1)) [a](JaVaScRiPt:alert(1)) [a](data:text/html,<b>) [a](vbscript:x)",
+    "shown": [
+      "[a](javascript:alert(1)) [a](JaVaScRiPt:alert(1)) [a](data:text/html,<b>) [a](vbscript:x)"
+    ]
+  },
+  {
+    "body": "[a](//evil.example) [a](file:///etc/passwd) [a](intent://x) [a](nibloft://x)",
+    "shown": [
+      "[a](//evil.example) [a](file:///etc/passwd) [a](intent://x) [a](nibloft://x)"
+    ]
+  },
+  {
+    "body": "<javascript:alert(1)> <https://x.example>",
+    "shown": [
+      "<javascript:alert(1)> <[link https://x.example|https://x.example]>"
+    ]
+  },
+  {
+    "body": "# Title\n| a | b |\n~~gone~~ snake_case __that__ $x$ :smile:",
+    "shown": [
+      "# Title",
+      "| a | b |",
+      "~~gone~~ snake_case __that__ $x$ :smile:"
+    ]
+  },
+  {
+    "body": "\\*a\\* \\- \\[b\\](c) 1\\.",
+    "shown": [
+      "*a* - [b](c) 1."
+    ]
+  },
+  {
+    "body": "**open *never closed `here",
+    "shown": [
+      "**open *never closed `here"
+    ]
+  },
+  {
+    "body": "<@<b>x</b>> <@ada",
+    "shown": [
+      "<@<b>x</b>> <@ada"
+    ]
+  }
+]

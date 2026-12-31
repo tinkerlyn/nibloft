@@ -501,6 +501,9 @@ export class SyncEngine {
 
   supportsCommentWrites = () => this.services.transport.personal?.support().commentWrites === true;
 
+  supportsCommentReactions = () => this.services.transport.personal?.support().commentReactions === true;
+  supportsCommentFiles = () => this.services.transport.personal?.support().commentFiles === true;
+
   queueDiscussion(pageId: string, threadId: string, author: DiscussionAuthor, action: DiscussionAction) {
     if (this.frozen || this.replica.restoredFromBackup) return Promise.reject(new Error("Finish account recovery before editing."));
     return this.replica.write((tx) => queueDiscussionIn(tx, this.services, pageId, threadId, author, action));

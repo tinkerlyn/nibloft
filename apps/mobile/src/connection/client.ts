@@ -785,6 +785,24 @@ export class ConnectionClient {
           { kind: "chunk", upload },
           revision,
         ),
+      /** A picture's smaller copy, or a part of a file, of a comment. */
+      readCommentFile: (id: string, part: { width: number } | { start: number; end: number }, signal?: AbortSignal) => {
+        const range = "start" in part ? part : undefined;
+        if (
+          !/^[A-Za-z0-9-]{1,64}$/.test(id) ||
+          !Object.values(part).every((value) => Number.isSafeInteger(value) && value >= 0) ||
+          (range && (range.end < range.start || range.end - range.start >= accountAssetLimit))
+        )
+          throw new ConnectionError("invalid_request");
+        const path = `${mobileApiPrefix}/personal/comments/file?id=${encodeURIComponent(id)}` + ("width" in part ? `&w=${part.width}` : "");
+        return this.request<AssetChunk>(
+          account,
+          path,
+          { signal, timeoutMs: 60_000 },
+          { kind: "binary", ...(range && { range: { ...range, etag: `"${id}"` } }) },
+          revision,
+        );
+      },
       readAssetChunk: (
         assetId: string,
         incarnation: string,

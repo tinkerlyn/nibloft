@@ -119,6 +119,15 @@ server that advertises `operations.assets.pageFiles`.
 - **Known faults.** If the answer to the last upload request is lost and the file is removed on the iPad before it is asked for
   again, the file stays on the server. The mark "in the text" changes when the list is read the next time.
 
+## Opening a file
+
+A file of a cell, of a page or of a comment is opened in the system's viewer only when the ending of its name is on the list in
+`FileOpening.swift` (`modules/nibloft-core`): pictures, PDF, films, sound, office documents, plain text and tables. The viewer goes by
+that ending, and it does more than show some of the others: it loads the web page that a `.webloc` names and runs its scripts.
+Whatever else can be read as text is shown as text, so a link file says its address, and a web page or an SVG its source. The rest
+gets the system's sheet to save or share it. Nothing is opened in another app without a choice there. A new kind belongs on the list
+only after it was tried with an address inside it: `test/database/file-opening.test.ts` has the kinds that were.
+
 ## Private data
 
 Kept bytes live only in the account's replica file store. They are removed when the refusal or the unsent cell edit is

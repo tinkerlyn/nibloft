@@ -2163,13 +2163,12 @@ it("sends the files of a comment, keeps them when a device changes the text, and
   const [body, without] = [`<@${ownerId}> ${sign}`, `<@${ownerId}>`];
   json(await admin.post(`/api/pages/${pageId}/comments`, { body, format: "markdown", files: [file.id] }));
   json(await admin.post(`/api/pages/${pageId}/comments`, { body: without }));
-  // No app shows reactions, so none is sent.
   const [{ comments: [first] }] = json(await admin.get(`/api/pages/${pageId}/comments`)).threads as [CommentThread];
   expect(json(await admin.put(`/api/comments/${first!.id}/reactions/heart`, {})).thread.comments[0].reactions).toHaveLength(1);
   const device = await signIn(admin);
   const { frames, generation } = await snapshot(device);
-  expect(JSON.stringify(frames)).not.toMatch(/reactions|"heart"/);
   const said = frames.filter((found) => found.kind === "comment").map(({ value }) => value);
+  expect(said.map(({ id, reactions }) => [id, reactions?.map(({ sign }) => sign)])).toEqual(expect.arrayContaining([[first!.id, ["heart"]]]));
   const value = said.find((comment) => comment.body === body)!;
   expect(value).toMatchObject({ files: [file] });
   expect(said.find((comment) => comment.body === without)).not.toHaveProperty("files");

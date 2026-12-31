@@ -60,7 +60,7 @@ const chipTarget = (href: string): LinkTarget => {
   return target && (href.startsWith("/") || target.kind === "item") ? target : { kind: "web", href };
 };
 
-export function openLink(target: LinkTarget, reader: Reader) {
+export function openLink(target: LinkTarget, reader: Pick<Reader, "openPage" | "openItem" | "t">) {
   if (target.kind === "page") {
     if (target.block) reader.openPage?.(target.pageId, target.block);
     else reader.openPage?.(target.pageId);

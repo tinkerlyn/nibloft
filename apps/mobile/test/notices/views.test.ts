@@ -263,6 +263,6 @@ it("has no bell for a view that the server hasn't got yet", async () => {
 });
 
 it("comes after the other migrations of its range, once", () => {
-  expect(replicaMigrations.at(-1)).toBe(watchedViewsMigration);
+  expect(replicaMigrations.filter(({ owner }) => owner === watchedViewsMigration.owner).at(-1)).toBe(watchedViewsMigration);
   expect(replicaMigrations.filter(({ owner, id }) => owner === watchedViewsMigration.owner && id === watchedViewsMigration.id)).toHaveLength(1);
 });
