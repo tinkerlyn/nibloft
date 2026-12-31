@@ -49,6 +49,8 @@ const target = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("attachment"), pageId }),
   z.strictObject({ kind: z.literal("filePage"), destination: filePageInput }),
   z.strictObject({ kind: z.literal("fileCell"), workspaceId: pageId, databaseId: pageId, rowId: pageId, propertyId: pageId }),
+  // For a comment on the page. `key` is a random UUID of the device, which gives the file its id (`commentFileIdOf`).
+  z.strictObject({ kind: z.literal("commentFile"), pageId, key: stageId }),
 ]);
 export const mobileAssetStageInput = mobileAssetGenerationQuery.extend({
   requestId,
@@ -79,6 +81,25 @@ export const mobileFileCellStartResponse = z.union([
   z.strictObject({ status: z.literal("complete"), result: mobileFileCellFinalizeResponse }),
 ]);
 
+/** The file waits for its comment. */
+export const mobileCommentFileFinalizeResponse = z.strictObject({ pageId, commentFile: z.strictObject({ id: stageId }) });
+export const mobileCommentFileStartResponse = z.union([
+  mobileAssetStageResponse,
+  z.strictObject({ status: z.literal("complete"), result: mobileCommentFileFinalizeResponse }),
+]);
+
+/**
+ * The id that a file of a comment gets which a device sends: both sides take it from the SHA-256 (in hex) of this text. So
+ * the comment can be written, with the places of its files, before any of them is on the server, and a file that is sent
+ * again is the same one. The hash keeps a device from choosing the id of a file that is already there.
+ */
+export const commentFileSeed = (userId: string, key: string) => `comment-file\n${userId}\n${key.toLowerCase()}`;
+export function commentFileIdOf(sha256: string): string {
+  const hex = sha256.toLowerCase();
+  // A UUID of version 8, "custom".
+  return [hex.slice(0, 8), hex.slice(8, 12), "8" + hex.slice(13, 16), "8" + hex.slice(17, 20), hex.slice(20, 32)].join("-");
+}
+
 /** The server's custom page icons, as a device lists them: the same library the browser's icon picker shows. */
 export const mobileCustomIconMediaTypes = ["image/png", "image/jpeg", "image/webp", "image/gif"] as const;
 /** The most icons one list carries: the newest ones, with `truncated` set when the library holds more. */
@@ -100,6 +121,8 @@ export type MobileAssetFinalizeInput = z.infer<typeof mobileAssetFinalizeInput>;
 export type MobileAssetFinalized = z.infer<typeof mobileAssetFinalizeResponse>;
 export type MobileFileCellFinalized = z.infer<typeof mobileFileCellFinalizeResponse>;
 export type MobileFileCellStart = z.infer<typeof mobileFileCellStartResponse>;
+export type MobileCommentFileFinalized = z.infer<typeof mobileCommentFileFinalizeResponse>;
+export type MobileCommentFileStart = z.infer<typeof mobileCommentFileStartResponse>;
 export type MobileCustomIcon = z.infer<typeof mobileCustomIconSchema>;
 export type MobileCustomIconEntry = z.infer<typeof mobileCustomIconEntrySchema>;
 export type MobileCustomIconList = z.infer<typeof mobileCustomIconList>;

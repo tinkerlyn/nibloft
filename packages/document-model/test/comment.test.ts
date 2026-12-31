@@ -268,11 +268,28 @@ describe("what is put in", () => {
 
   test("a file is found, and taken out wherever it is", () => {
     const { editing, at } = open(line("ab"));
-    editing.insert(at(0, 1), "commentFile", { key: "k" });
+    editing.select(at(0, 1));
+    editing.insertFiles(["k"]);
     expect(editing.files).toEqual(["k"]);
     expect(look(editing, true)).toEqual(["a<k>|b"]);
     editing.removeFile("k");
     expect(look(editing)).toEqual(["ab"]);
+  });
+
+  test("files go where the caret is, in place of what is selected, and after a block of code", () => {
+    const { editing, at } = open(line("abc"));
+    editing.select(at(0, 1, 2));
+    editing.insertFiles(["k", "l"]);
+    expect(look(editing, true)).toEqual(["a<k><l>|c"]);
+    editing.undo();
+    expect(look(editing)).toEqual(["abc"]);
+
+    const inCode = open(code("a"));
+    inCode.editing.select(inCode.at(0, 1));
+    inCode.editing.insertFiles(["k"]);
+    expect(inCode.editing.toJSON().content).toEqual([code("a"), line({ type: "commentFile", attrs: { key: "k" } })]);
+    inCode.editing.type(inCode.editing.selection, "b");
+    expect(inCode.editing.toJSON().content!.at(-1)).toEqual(line({ type: "commentFile", attrs: { key: "k" } }, "b"));
   });
 
   test("nothing is in an empty one, whatever its lines are, and a space is something", () => {

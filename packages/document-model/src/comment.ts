@@ -502,15 +502,31 @@ export class CommentEditing {
     return content.size ? { content: content.toJSON() as CommentNode[], openStart, openEnd } : undefined;
   }
 
-  /** Somebody, a page or a file, with `after` behind it. */
-  insert(range: CommentRange, name: "userMention" | "pageLink" | "commentFile", attrs: Record<string, unknown>, after = "") {
+  /** Somebody or a page, with `after` behind it. */
+  insert(range: CommentRange, name: "userMention" | "pageLink", attrs: Record<string, unknown>, after = "") {
     this.select(range);
     const { selection } = this.state;
     if (selection.$from.parent.type.spec.code) return;
-    const marks = name === "commentFile" ? [] : (selection.empty ? selection.$from.marks() : (selection.$from.marksAcross(selection.$to) ?? [])).filter(({ type }) => type !== m.link);
+    const marks = (selection.empty ? selection.$from.marks() : (selection.$from.marksAcross(selection.$to) ?? [])).filter(({ type }) => type !== m.link);
     const tr = closeHistory(this.state.tr).replaceSelectionWith(n[name].create(attrs, null, marks), false);
     if (after) tr.insertText(after);
     this.dispatch(tr);
+  }
+
+  /** Puts files where the caret is; behind the block of code if that is in one. */
+  insertFiles(keys: readonly string[]) {
+    const { $from } = this.state.selection;
+    const tr = closeHistory(this.state.tr);
+    if (!$from.parent.type.spec.code) tr.deleteSelection();
+    const place = tr.selection.$to;
+    const nodes = keys.map((key) => n.commentFile.create({ key }));
+    if (place.parent.type.spec.code) {
+      tr.insert(place.after(), n.paragraph.create(null, nodes));
+      this.dispatch(tr.setSelection(TextSelection.create(tr.doc, place.after() + 1 + nodes.length)));
+    } else {
+      tr.insert(place.pos, nodes);
+      this.dispatch(tr.setSelection(TextSelection.create(tr.doc, place.pos + nodes.length)));
+    }
   }
 
   /** The files in the text, each once. */

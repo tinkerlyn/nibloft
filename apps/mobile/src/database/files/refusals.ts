@@ -1,7 +1,8 @@
 import { storageLimitKey } from "../../policy/storage-limit";
 import type { Translate } from "../../sidebar/model";
 import type { FileChangeReason, RefusedFileChange } from "./page/changes";
-import { fileCellLimit, pageFilesPlace, type FileCellReason, type KeptFile } from "./uploads";
+import type { FileCellReason } from "./staged";
+import { fileCellLimit, pageFilesPlace, type KeptFile } from "./uploads";
 
 const messages = {
   too_large: "mobileDatabase.fileRefusedTooLarge",

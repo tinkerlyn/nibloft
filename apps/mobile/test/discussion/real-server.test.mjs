@@ -6,11 +6,14 @@ import { request as httpsRequest } from "node:https";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
+import { dropAbandonedCommentFiles } from "../../../server/src/comment-files.ts";
 import { Client, inviteUser } from "../../../server/test/helpers.ts";
 import { ConnectionClient, mobileApiPrefix } from "../../src/connection/client";
 import { ConnectionError } from "../../src/connection/errors";
+import { uploadTransport } from "../../src/database/files/transport";
 import { CommentFiles, LIST_WIDTH } from "../../src/discussion/files";
 import { commentParts, projectDiscussion, queueDiscussion } from "../../src/discussion/model";
+import { keepCommentFiles } from "../../src/discussion/uploads";
 import { CommentDrafts } from "../../src/discussion/writing/drafts";
 import { deviceComment } from "../../src/reuse/personal";
 import { ReplicaManager } from "../../src/storage/manager";
@@ -18,6 +21,7 @@ import { SyncEngine } from "../../src/sync";
 import { connectionTransport } from "../../src/sync/wire";
 import { startConnectionServers } from "../connection/real-server.mjs";
 import { advanceCatalogWindow } from "../fixtures/catalog-clock.mjs";
+import { chunkRequest, commentFileMaking, pickedFiles } from "../fixtures/upload-chunk.mjs";
 import { nodeFiles, nodeSql } from "../storage/node-driver";
 import { Field } from "./field";
 
@@ -35,8 +39,10 @@ function json(response, status = 200) {
 /** The native asset session, which hands over the bytes of an answer as base64. */
 const assets =
   (ca, asked = []) =>
-  ({ url, method, headers, signal }) =>
-    new Promise((resolve, reject) => {
+  async (request) => {
+    const sending = request.asset.kind === "chunk";
+    const { url, method, headers, signal, body } = sending ? await chunkRequest(request) : request;
+    return new Promise((resolve, reject) => {
       const { pathname, search } = new URL(url);
       asked.push(pathname.split("/").at(-1) + search + (headers.range ? " " + headers.range : ""));
       const req = httpsRequest(url, { method, headers, ca, signal, agent: false }, (res) => {
@@ -45,14 +51,15 @@ const assets =
         res.on("error", reject);
         res.on("end", () => {
           const bytes = Buffer.concat(chunks);
-          const ok = res.statusCode >= 200 && res.statusCode < 300;
+          const ok = !sending && res.statusCode >= 200 && res.statusCode < 300;
           const asset = { base64: bytes.toString("base64"), contentType: res.headers["content-type"], contentRange: res.headers["content-range"] };
           resolve({ status: res.statusCode, headers: res.headers, body: ok ? "" : bytes.toString("utf8"), asset: ok ? asset : undefined });
         });
       });
       req.on("error", reject);
-      req.end();
+      req.end(body);
     });
+  };
 
 function deviceClient(transport, assetTransport) {
   let catalog = { profiles: [], accounts: [] };
@@ -144,6 +151,7 @@ async function fixture(role = "commenter", { legacyDiscovery = false } = {}) {
   const transport = connectionTransport(client, identity);
   const services = {
     transport,
+    commentUploads: uploadTransport(client, identity),
     digest: async (value) => createHash("sha256").update(value).digest(),
     now: () => now,
     randomBytes,
@@ -231,6 +239,20 @@ async function fixture(role = "commenter", { legacyDiscovery = false } = {}) {
     advance: () => {
       now += 60_000;
     },
+    /** Files that are chosen for a comment on the iPad. */
+    async pick(...files) {
+      const sha = (value) => createHash("sha256").update(value).digest();
+      return keepCommentFiles(replica, page, await pickedFiles(replica, files, sha), commentFileMaking(userId, sha, () => now));
+    },
+    /** A sync, what it sends besides, and a sync after that. */
+    async settle() {
+      advanceCatalogWindow();
+      now += 60_000;
+      await engine.sync();
+      await engine.drainCoverPreparation();
+      expect(await engine.sync()).toEqual({ phase: "idle" });
+    },
+    db: instance.app.db,
     loseReply: () => {
       dropReply = true;
     },
@@ -524,7 +546,7 @@ it("shows a formatted comment from the browser as its text, and keeps its format
 
 /** What is being written on the page, and the field it is written in. */
 function draftsOf(f, pageOfKey = async () => null) {
-  const drafts = new CommentDrafts({ issuer: "https://notes.example", pageId: f.page, formatting: f.engine.supportsCommentFormats, pageOfKey });
+  const drafts = new CommentDrafts({ issuer: "https://notes.example", pageId: f.page, formatting: f.engine.supportsCommentFormats, files: f.engine.supportsCommentFileWrites, forget: () => undefined, pageOfKey });
   drafts.name({ t: (key) => key, locale: "en", title: () => undefined, item: () => undefined });
   return drafts;
 }
@@ -572,6 +594,95 @@ it("sends what is written offline with its formatting, exactly once, and changes
   await f.converged();
   expect(await mine()).toMatchObject([{ body: `${written.body} *now*`, format: "markdown" }]);
 });
+
+/** The comments of this person on the web, and the bytes of their files as a browser gets them. */
+async function onTheWeb(f, reader = f.browser) {
+  const mine = (await f.webThreads()).flatMap(({ comments }) => comments).filter(({ authorId }) => authorId === f.userId);
+  return Promise.all(
+    mine.map(async ({ body, format, files }) => ({
+      body,
+      format,
+      files: await Promise.all(files.map(async ({ filename, mimeType, url }) => ({ filename, mimeType, bytes: (await reader.get(url)).rawPayload }))),
+    })),
+  );
+}
+
+it("sends a comment written offline with a picture and a file, exactly once, and changes its files", async () => {
+  const f = await fixture();
+  const [bytes, plan] = [await photo(), randomBytes(1_500_000)];
+  const files = [{ filename: "photo.png", contentType: "image/png", bytes }, { filename: "plan.pdf", contentType: "application/pdf", bytes: Buffer.concat([Buffer.from("%PDF-1.7\n"), plan]) }];
+  const drafts = draftsOf(f);
+  const record = drafts.open("reply");
+  fieldOf(record.draft).type("**Look:** ");
+  drafts.addFiles(record, await f.pick(...files));
+  const written = await record.draft.finish();
+  const ids = drafts.filesOf(record, written);
+  await f.queue({ type: "comment.reply", ...written, files: ids });
+  expect((await f.project()).threads.find(({ id }) => id === f.thread.id).comments.at(-1)).toMatchObject({ pending: true, files: ids.map((id) => ({ id })) });
+  // The app ends at once, the first answer to the comment is lost, and it ends again.
+  await f.reopen();
+  await f.engine.sync();
+  await f.engine.drainCoverPreparation();
+  f.loseReply();
+  expect((await f.engine.sync()).phase).not.toBe("idle");
+  f.advance();
+  await f.reopen();
+  await f.settle();
+  await f.converged();
+  const sent = files.map(({ filename, contentType: mimeType, bytes }) => ({ filename, mimeType, bytes }));
+  expect(await onTheWeb(f)).toEqual([{ ...written, files: sent }]);
+  expect(f.db.$client.prepare("SELECT id FROM comment_attachments ORDER BY id").pluck().all()).toEqual(ids.toSorted());
+  // Its files are here from the start: nothing is fetched to show them.
+  expect(await opened(f.files().original(f.page, { id: ids[0] }))).toEqual(bytes);
+  expect(f.fetched.filter((asked) => !asked.startsWith("chunk") && !asked.startsWith("uploads"))).toEqual([]);
+
+  const { comments } = (await f.project()).threads.find(({ id }) => id === f.thread.id);
+  const comment = comments.at(-1);
+  drafts.edit(comment.id, comment, new Map(), comment.files);
+  const change = drafts.get(comment.id);
+  drafts.addFiles(change, await f.pick({ filename: "second.png", contentType: "image/png", bytes }));
+  change.draft.removeFile(ids[1]);
+  const changed = await change.draft.finish();
+  const now = drafts.filesOf(change, changed);
+  await f.queue({ type: "comment.edit", commentId: comment.id, expectedBody: comment.body, ...changed, files: now });
+  await f.settle();
+  await f.converged();
+  expect((await onTheWeb(f))[0]).toEqual({ ...changed, files: [sent[0], { filename: "second.png", mimeType: "image/png", bytes }] });
+  expect((await f.browser.get(`/api/comments/files/${ids[1]}`)).statusCode).toBe(404);
+  expect(await f.replica.read("SELECT id FROM comment_uploads")).toEqual([]);
+}, 60_000);
+
+it("sends the picture again with its comment when the server let go of it meanwhile, and none where the person may only read", async () => {
+  const f = await fixture();
+  const image = { filename: "photo.png", contentType: "image/png", bytes: await photo() };
+  const write = async (text) => {
+    const [file] = await f.pick(image);
+    await f.queue({ type: "comment.reply", body: `${text} ![@](/api/comments/files/${file.id})`, format: "markdown", files: [file.id] });
+    return file.id;
+  };
+  const id = await write("Two days ago");
+  await f.engine.sync();
+  await f.engine.drainCoverPreparation();
+  const waiting = () => f.db.$client.prepare("SELECT id, comment_id AS comment FROM comment_attachments").all();
+  expect(waiting()).toEqual([{ id, comment: null }]);
+  dropAbandonedCommentFiles(f.db, Date.now() + 2 * 86_400_000);
+  expect(waiting()).toEqual([]);
+  await f.settle();
+  await f.settle();
+  await f.converged();
+  expect(await onTheWeb(f)).toMatchObject([{ files: [{ bytes: image.bytes }] }]);
+  expect(waiting()).toEqual([{ id, comment: expect.any(String) }]);
+
+  // The right to comment goes while the next one waits: its picture isn't left behind, and it is all still here.
+  await write("Too late");
+  json(await f.share("viewer"));
+  await f.settle();
+  expect(await onTheWeb(f)).toHaveLength(1);
+  expect(waiting()).toHaveLength(1);
+  json(await f.share("commenter"));
+  await f.settle();
+  expect((await onTheWeb(f)).map(({ body }) => body.split(" !")[0])).toEqual(["Two days ago", "Too late"]);
+}, 60_000);
 
 it("tells a commenter whom to name, and nobody once comments are out of reach", async () => {
   const f = await fixture();

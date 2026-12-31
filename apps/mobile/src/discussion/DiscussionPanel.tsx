@@ -1,4 +1,4 @@
-import { Fragment, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, type ComponentProps, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   AccessibilityInfo,
   ActionSheetIOS,
@@ -18,8 +18,8 @@ import { accountKey, type AccountIdentity } from "../connection/types";
 import { InspectorHeader, InspectorMessage } from "../design/InspectorSection";
 import { PageAction } from "../design/PageAction";
 import { colors, hitTarget, motion, radius, space, syncStatus, typeScale, typography } from "../design/tokens";
-import { commentCanRetry, commentLabel, commentRefusal, reactionText } from "../sidebar/notSent";
-import type { SyncEngine } from "../sync/engine";
+import { commentCanRetry, commentLabel, commentRefusal, copiedComment, reactionText } from "../sidebar/notSent";
+import { preparing, type SyncEngine } from "../sync/engine";
 import { openAccountSync } from "../sync/native";
 import type { DiscussionCache } from "../sync/personal/discussion";
 import type { DiscussionAction } from "../sync/personal/journal";
@@ -84,7 +84,7 @@ function useWriting(wanted: boolean) {
 }
 /** The web's most height of the field (`max-h-80`). */
 const LONGEST_FIELD = 320;
-const plannedRetries = new Set(["queue_remaining", "receipt_deferred", "snapshot_only"]);
+const plannedRetries = new Set(["queue_remaining", "receipt_deferred", "snapshot_only", ...preparing]);
 
 export function DiscussionPanel(props: DiscussionPanelProps) {
   return <ConnectedDiscussion key={JSON.stringify([accountKey(props.account), props.pageId])} {...props} />;
@@ -175,12 +175,23 @@ function ConnectedDiscussion({ account, pageId, inline = false, onWriting }: Dis
     if (unavailable) byPage.clear();
     else if (writing && mentions) {
       drafts = byPage.get(pageId);
-      if (!drafts) byPage.set(pageId, (drafts = new writing.CommentDrafts({ issuer: account.issuer, pageId, formatting: engine.supportsCommentFormats, pageOfKey: (key) => writing.pageOfKey(engine, identity.current, key) })));
+      if (!drafts) {
+        drafts = new writing.CommentDrafts({
+          issuer: account.issuer,
+          pageId,
+          formatting: engine.supportsCommentFormats,
+          files: engine.supportsCommentFileWrites,
+          pageOfKey: (key) => writing.pageOfKey(engine, identity.current, key),
+          forget: (files) => void writing.forgetCommentFiles(identity.current, files).catch(() => undefined),
+        });
+        byPage.set(pageId, drafts);
+      }
     }
   }
 
-  const withFiles = !!cache?.threads.some(({ comments }) => comments.some(({ files }) => files?.length)) && engine?.supportsCommentFiles() === true;
-  const store = useCommentFiles(identity.current, withFiles && !unavailable);
+  const attach = !!cache?.canComment && engine?.supportsCommentFileWrites() === true;
+  const shown = !!cache?.threads.some(({ comments }) => comments.some(({ files }) => files?.length)) && engine?.supportsCommentFiles() === true;
+  const store = useCommentFiles(identity.current, (attach || shown) && !unavailable);
   const files = useMemo(() => ({ identity: identity.current, pageId, online: !localOnly, store }), [pageId, localOnly, store]);
 
   return (
@@ -203,6 +214,7 @@ function ConnectedDiscussion({ account, pageId, inline = false, onWriting }: Dis
         Field={writing?.CommentField}
         mentions={mentions}
         pageId={pageId}
+        onAttach={attach && !unavailable && writing ? (from, most) => writing.addCommentFiles(identity.current, pageId, from, most) : undefined}
         onRefresh={loadError && !unavailable ? () => retryOpen((attempt) => attempt + 1) : refresh.onRefresh}
         commentWrites={!unavailable && engine?.supportsCommentWrites() === true}
         reactions={!unavailable && engine?.supportsCommentReactions() === true}
@@ -513,6 +525,8 @@ type ContentProps = Pick<DiscussionPanelProps, "inline" | "onWriting"> & {
   Field?: Writing["CommentField"];
   mentions?: MentionAccount;
   pageId: string;
+  /** Keeps files for a comment, where the server takes them from here. */
+  onAttach?: ComponentProps<Writing["CommentField"]>["onAttach"];
   loading: boolean;
   onRefresh?: () => void;
   commentWrites: boolean;
@@ -540,6 +554,7 @@ function DiscussionContent({
   Field,
   mentions,
   pageId,
+  onAttach,
   commentWrites,
   reactions,
   onRefresh,
@@ -669,8 +684,9 @@ function DiscussionContent({
       const comment = await prepare();
       if (!comment) return;
       const { version } = record.draft;
+      const placed = drafts?.filesOf(record, comment);
       // The format goes along where it says something: a plain comment is as it always was.
-      const text = { body: comment.body, ...((comment.format === "markdown" || compose?.type === "comment.edit") && { format: comment.format }) };
+      const text = { body: comment.body, ...((comment.format === "markdown" || compose?.type === "comment.edit") && { format: comment.format }), ...(placed && (placed.length || compose?.type === "comment.edit") && { files: placed }) };
       const { expectedBody } = record;
       let action: DiscussionAction = { type: compose?.type === "comment.create" ? "comment.create" : "comment.reply", ...text };
       if (compose?.type === "comment.edit") {
@@ -681,7 +697,7 @@ function DiscussionContent({
       const same = compose?.type === "comment.edit" && !record.draft.changed;
       const result = same ? "" : await onWrite(compose?.type === "comment.edit" ? compose.threadId : (selected?.id ?? ""), action);
       // Then the field stays open, with what was typed while the comment was being kept.
-      if (drafts?.sent(draftKey, record, version, comment.body)) return;
+      if (drafts?.sent(draftKey, record, version, { body: comment.body, files: placed })) return;
       input.current?.leave();
       if (compose) setCompose(undefined);
       if (action.type === "comment.create") select(result);
@@ -869,7 +885,7 @@ function DiscussionContent({
           {body && (
             <Action
               label={t(write ? "mobileDiscussion.copyCommentText" : "mobileDiscussion.copyText")}
-              onPress={() => void act(() => copyShellText(body))}
+              onPress={() => void act(() => copyShellText(copiedComment(body)))}
             />
           )}
           {reason !== "clock_skew" && (
@@ -913,6 +929,9 @@ function DiscussionContent({
         pageId={pageId}
         account={mentions}
         pages={pages}
+        files={record?.files}
+        onAttach={record?.files && onAttach}
+        onAttached={(files) => record && drafts?.addFiles(record, files)}
         onSend={send}
         onCancel={cancel}
       />

@@ -186,7 +186,7 @@ export const mobileArea: MobileArea = {
           const input = parseBody(mobileAssetStageInput, req.body);
           const started = stages.start(req, input);
           if ("status" in started) {
-            if ("fileUpload" in started.result) return reply.header("cache-control", "no-store").send(started);
+            if (!("asset" in started.result)) return reply.header("cache-control", "no-store").send(started);
             assertAssetAccess(req, input.incarnation, started.result.asset.id);
             return publish(reply) ?? started;
           }
@@ -231,6 +231,7 @@ export const mobileArea: MobileArea = {
           replayDeviceFileCell(db, assetActor(db, req, input.incarnation), result);
           return reply.header("cache-control", "no-store").send(result);
         }
+        if ("commentFile" in result) return reply.header("cache-control", "no-store").send(result);
         void effects.wake();
         assertAssetAccess(req, input.incarnation, result.asset.id);
         return publish(reply) ?? result;

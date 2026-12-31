@@ -95,13 +95,14 @@ export function ShownFile({ file }: { file: CommentFile }) {
   );
 }
 
-function Picture({ file, onOpen }: { file: CommentFile; onOpen: () => void }) {
-  const { t, scheme } = useAccountPresentation();
+/** The copy of a picture to show: its address here, or that there is none. Nothing for another file, and until that is known. */
+export function useCommentPicture(file: CommentFile) {
   const access = useContext(CommentFilesContext);
   const { store, pageId, online } = access ?? {};
-  const [shown, setShown] = useState<{ uri?: string; failed?: true }>({});
+  const picture = isCommentPicture(file);
+  const [shown, setShown] = useState<{ uri?: string; failed?: true }>();
   useEffect(() => {
-    if (!store || !pageId) return;
+    if (!store || !pageId || !picture) return;
     let current = true;
     const here = async () => (await store.kept(file.id, LIST_WIDTH)) ?? (await store.kept(file.id));
     void (online ? store.picture(pageId, file) : here())
@@ -111,7 +112,15 @@ function Picture({ file, onOpen }: { file: CommentFile; onOpen: () => void }) {
       current = false;
     };
     // The bytes of an id never change.
-  }, [store, pageId, online, file.id]);
+  }, [store, pageId, online, file.id, picture]);
+  return shown;
+}
+
+function Picture({ file, onOpen }: { file: CommentFile; onOpen: () => void }) {
+  const { t, scheme } = useAccountPresentation();
+  const copy = useCommentPicture(file);
+  const [unreadable, setUnreadable] = useState(false);
+  const { uri, failed } = unreadable ? { uri: undefined, failed: true } : (copy ?? {});
   const { width, height, filename } = file;
   // Its place is there before the picture is, so that what is read doesn't move.
   const [widest, aspectRatio] = width && height ? [Math.min(width, (HEIGHT * width) / height), width / height] : [200, 4 / 3];
@@ -120,16 +129,16 @@ function Picture({ file, onOpen }: { file: CommentFile; onOpen: () => void }) {
     <View style={[styles.place, { maxWidth: widest }]}>
       <Pressable
         accessibilityRole="imagebutton"
-        accessibilityLabel={shown.failed ? [filename, t("mobileSidebar.notDownloaded")].join(", ") : filename}
+        accessibilityLabel={failed ? [filename, t("mobileSidebar.notDownloaded")].join(", ") : filename}
         accessibilityHint={t("mobileDatabase.openItem", { name: filename })}
         hitSlop={widest < hitTarget.min ? space[3] : undefined}
         onPress={onOpen}
         style={[styles.picture, { aspectRatio, borderColor: colors.separator[scheme], backgroundColor: colors.fillSecondary[scheme] }]}
       >
-        {shown.uri ? (
-          <Image accessible={false} source={{ uri: shown.uri }} resizeMode="contain" onError={() => setShown({ failed: true })} style={styles.fill} />
+        {uri ? (
+          <Image accessible={false} source={{ uri }} resizeMode="contain" onError={() => setUnreadable(true)} style={styles.fill} />
         ) : (
-          shown.failed && <NativeShellSymbol name="photo" color={colors.labelSecondary[scheme]} style={styles.symbol} />
+          failed && <NativeShellSymbol name="photo" color={colors.labelSecondary[scheme]} style={styles.symbol} />
         )}
       </Pressable>
     </View>

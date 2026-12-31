@@ -1,4 +1,5 @@
-import { commentMentions } from "../../reuse/personal";
+import { pageUploads } from "../../discussion/uploads";
+import { commentMentions, type CommentFile } from "../../reuse/personal";
 import { readPageAccess } from "../../document/edit/pageAccess";
 import type { ReadTransaction, Replica, Task } from "../../storage";
 import { readCatalogState } from "../catalog";
@@ -15,6 +16,8 @@ export type DiscussionCache = {
   context?: CommandContext;
   access?: DiscussionAccess;
   names?: Record<string, string>;
+  /** The files of comments written here that haven't arrived. */
+  uploads?: CommentFile[];
   canComment: boolean;
 };
 
@@ -53,11 +56,13 @@ export function* readDiscussionSnapshot(tx: ReadTransaction, id: string): Task<D
     : [];
   // An item that the catalog doesn't list has the role of its database.
   const role = (yield* readPageAccess(tx, id))?.role;
+  const uploads = yield* pageUploads(tx, id);
   return {
     status: "ready",
     threads,
     context,
     entries,
+    ...(uploads.length && { uploads }),
     names: Object.fromEntries(authors.map(({ author, name }) => [author, name])),
     canComment: !catalog.reset && role !== "viewer" && (role !== undefined || threads.some(({ target }) => !!target)),
   };

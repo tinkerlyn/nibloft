@@ -1,3 +1,4 @@
+import type { UploadTransport } from "../database/files/staged";
 import type { MobileCaptureCommand } from "../reuse/capture";
 import type { SendFilePage } from "../file/queue";
 import type { CoverDraft, PrepareCover } from "../page-actions/covers";
@@ -234,6 +235,8 @@ export type SyncServices = {
   discussionNetwork?: () => { available: boolean };
   coverPreparationAllowed?: () => boolean;
   coverPreparationFinished?: () => void;
+  /** Takes the files of comments, before the comments themselves. */
+  commentUploads?: UploadTransport;
 };
 
 export type CatalogState = {

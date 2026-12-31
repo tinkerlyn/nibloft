@@ -20,6 +20,8 @@ interface NativeDocumentInputProps extends ViewProps {
   labels: string;
   readOnly: boolean;
   comment?: boolean;
+  /** Whether files can be pasted into it (`pasteFiles`). */
+  files?: boolean;
   initialScrollOffset: number;
   onInputEvent(event: NativeSyntheticEvent<{ json: string }>): void;
 }

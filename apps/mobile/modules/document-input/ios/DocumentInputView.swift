@@ -37,6 +37,8 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
   private(set) var readOnly = false
   /// The text is a comment (`setComment`).
   private(set) var comment = false
+  /// Files can be pasted: the app is told, and takes them from the pasteboard.
+  var takesFiles = false
   private let placeholder = UILabel()
   private var reportedHeight: CGFloat = 0
   /// Return or Command-Return was pressed, and waits for what was typed before it. True: it sends also from a list or from code.
@@ -1239,7 +1241,7 @@ final class DocumentTextView: UITextView {
     let editable = owner?.readOnly == false
     switch action {
     case #selector(runCommand(_:)), #selector(dispatchKey(_:)): return editable
-    case #selector(paste(_:)), #selector(pasteAndMatchStyle(_:)): return editable && owner?.pasteboard.hasStrings == true
+    case #selector(paste(_:)), #selector(pasteAndMatchStyle(_:)): return editable && (owner?.pasteboard.hasStrings == true || owner?.pastesFiles == true)
     case #selector(cut(_:)): return editable && selectedRange.length > 0
     case #selector(copy(_:)): return selectedRange.length > 0
     case #selector(toggleBoldface(_:)), #selector(toggleItalics(_:)), #selector(toggleUnderline(_:)): return false

@@ -153,6 +153,35 @@ function fileCellExport(rows: readonly FileCellExportRow[], paths: ReadonlyMap<s
   return { metadata, files: [...files.values()], count: rows.filter(({ command_id }) => command_id === null).length };
 }
 
+type CommentFileExportRow = {
+  id: string;
+  command_id: string | null;
+  page_id: string;
+  hash: string;
+  size: number;
+  filename: string;
+  media_type: string;
+};
+/**
+ * The files of the comments that weren't sent, whose text is in the command of the same id, and of one that was being
+ * written. Nothing is kept of that one but the files, so its page isn't named.
+ */
+const readCommentFiles = `SELECT id, command_id, page_id, hash, size, filename, media_type FROM comment_uploads WHERE command_id IS NULL OR EXISTS (
+  SELECT 1 FROM sync_outbox WHERE sync_outbox.id = command_id AND ${unsentCommand} AND ${visibleCommand}) ORDER BY rowid`;
+
+function commentFileExport(rows: readonly CommentFileExportRow[], paths: ReadonlyMap<string, string>) {
+  const files = new Map<string, RecoveryFile>();
+  const metadata = rows.map(({ command_id, page_id, hash, size, filename, media_type }) => {
+    const path = paths.get(hash);
+    const extension = /\.([A-Za-z0-9]{1,10})$/.exec(filename)?.[1];
+    const name = /^[a-f0-9]{64}$/.test(hash) ? `Comment-${hash}${extension ? "." + extension.toLowerCase() : ""}` : undefined;
+    if (path && name) files.set(name, { name, path, hash });
+    return { commandId: command_id, pageId: command_id && page_id, filename, size, contentType: media_type, hash, separateFile: path && name ? name : null };
+  });
+  // A file of a comment that is queued is counted with it.
+  return { metadata, files: [...files.values()], count: rows.filter(({ command_id }) => command_id === null).length };
+}
+
 type FileChangeRow = {
   id: string;
   database_id: string;
@@ -616,6 +645,7 @@ export class AccountRecovery {
     let coverExport: ReturnType<typeof coverAttachmentExport>;
     let pdfExport: ReturnType<typeof pdfAttachmentExport>;
     let fileCells: ReturnType<typeof fileCellExport>;
+    let commentFiles: ReturnType<typeof commentFileExport>;
     let replica: Replica;
     try {
       replica = await this.manager.open(this.identity);
@@ -627,7 +657,7 @@ export class AccountRecovery {
       data = await readPendingWork(replica, readInkExport, { reason });
       const filePages = data.filePages?.files.map(({ file }) => file) ?? [];
       const paths = new Map<string, string>();
-      for (const { hash } of [...data.coverDrafts, ...filePages.map(({ file }) => file), ...data.fileCells]) {
+      for (const { hash } of [...data.coverDrafts, ...filePages.map(({ file }) => file), ...data.fileCells, ...data.commentFiles]) {
         const path = await replica.originalPath(hash).catch((error: unknown) => {
           // One file that can't be reached must not hold back the rest of the work.
           if (error instanceof ReplicaError && (error.code === "file-io" || error.code === "inaccessible")) return null;
@@ -638,6 +668,7 @@ export class AccountRecovery {
       coverExport = coverAttachmentExport(data.coverDrafts, paths);
       pdfExport = pdfAttachmentExport(filePages, paths);
       fileCells = fileCellExport(data.fileCells, paths);
+      commentFiles = commentFileExport(data.commentFiles, paths);
     } catch (error) {
       if (!(error instanceof ReplicaError) || error.code !== "corrupt") throw error;
       const recovered = await this.manager.salvageQuarantined(this.identity);
@@ -674,6 +705,17 @@ export class AccountRecovery {
         ),
         paths,
       );
+      const commentRows = work?.D02?.comment_uploads;
+      const comments = commentFileExport(
+        (commentRows?.rows ?? []).flatMap((row) =>
+          ["id", "page_id", "hash", "filename", "media_type"].every((key) => typeof row[key] === "string") &&
+          typeof row.size === "number" &&
+          (row.command_id === null || typeof row.command_id === "string")
+            ? [row as CommentFileExportRow]
+            : [],
+        ),
+        paths,
+      );
       const changeRows = work?.D02?.database_file_changes;
       const fileChanges = (changeRows?.rows ?? []).flatMap((row) =>
         ["id", "database_id", "row_id", "file_id", "row_title", "filename"].every((key) => typeof row[key] === "string") &&
@@ -687,17 +729,18 @@ export class AccountRecovery {
       // An attachment whose record is damaged can't even be listed.
       if (damaged(coverRows) || coverDrafts.length !== (coverRows?.rows.length ?? 0)) unreadable.push("page_cover_drafts");
       if (damaged(cellRows) || cells.metadata.length !== (cellRows?.rows.length ?? 0)) unreadable.push("database_file_uploads");
+      if (damaged(commentRows) || comments.metadata.length !== (commentRows?.rows.length ?? 0)) unreadable.push("comment_uploads");
       if (damaged(changeRows) || fileChanges.length !== (changeRows?.rows.length ?? 0)) unreadable.push("database_file_changes");
       if (recovered.authoredStages.length) unreadable.push(unfinishedFiles);
       const otherTables = Object.entries(recovered.featureWork).flatMap(([owner, tables]) => (exportedWork.includes(owner) ? [] : Object.values(tables)));
       if (otherTables.some((table) => table.rows.length || damaged(table))) unreadable.push(otherWork);
       const locked = editLock || filePages.locked || quarantinedDocumentsLocked(recovered);
       if ((locked || skipEmpty || unreadable.length) && !commands.length && !captures.length && !ink.count &&
-          !covers.metadata.length && !pdfs.metadata.length && !cells.metadata.length && !fileChanges.length)
+          !covers.metadata.length && !pdfs.metadata.length && !cells.metadata.length && !comments.metadata.length && !fileChanges.length)
         return { shared: false, canPurge: false, result: unreadable.length ? "withheld" : "empty" };
       const { shared, complete } = await shareExport(
         share,
-        summary(commands.length + ink.count + captures.length + pdfs.metadata.length + cells.count + fileChanges.length),
+        summary(commands.length + ink.count + captures.length + pdfs.metadata.length + cells.count + comments.count + fileChanges.length),
         {
           commands,
           ...ink.fields,
@@ -706,7 +749,7 @@ export class AccountRecovery {
           ...(fileChanges.length && { fileChanges: fileChangeExport(fileChanges) }),
           unreadable,
         },
-        { coverDrafts: covers, filePages: pdfs, fileCells: cells },
+        { coverDrafts: covers, filePages: pdfs, fileCells: cells, commentFiles: comments },
         unreadable,
       );
       return { shared: complete, canPurge: false, ...(shared && { result: locked || !complete ? "incomplete" : "exported" }) };
@@ -720,11 +763,11 @@ export class AccountRecovery {
     const { captures, filePages, fileChanges } = data;
     const ink = filePages ? withoutHeldFileInk(data.ink, filePages) : data.ink;
     // Kept files are listed even when their refused cell edit is not, so look at the list and not at their count.
-    const offered = !!(commands.length || ink.count || captures.length || fileCells.metadata.length || pdfExport.metadata.length || documentUpdates.length || fileChanges.length);
+    const offered = !!(commands.length || ink.count || captures.length || fileCells.metadata.length || commentFiles.metadata.length || pdfExport.metadata.length || documentUpdates.length || fileChanges.length);
     const locked = data.editsLocked || !!filePages?.locked;
     const unreadable = [...ink.unreadable, ...(await this.leftOut(replica))];
     // A locked record is why its upload isn't listed. Otherwise a file is kept that no record names.
-    const listed = new Set([...data.coverDrafts, ...data.fileCells, ...(filePages?.files.map(({ file }) => file.file) ?? [])].map(({ hash }) => hash));
+    const listed = new Set([...data.coverDrafts, ...data.fileCells, ...data.commentFiles, ...(filePages?.files.map(({ file }) => file.file) ?? [])].map(({ hash }) => hash));
     const unlisted = !locked && data.uploadHashes.some((hash) => !listed.has(hash));
     const quarantined = await this.manager.hasQuarantine(this.identity);
     // A quarantined copy can't be read while this one is open, so `heldWork` counts it as locked. Do the same here.
@@ -745,12 +788,14 @@ export class AccountRecovery {
               fileCells: new Set((yield* tx.all<{ id: string }>(
                 `SELECT id FROM database_file_uploads WHERE ${visibleFileCell("database_file_uploads")}`,
               )).map(({ id }) => id)),
+              commentFiles: new Set((yield* tx.all<CommentFileExportRow>(readCommentFiles)).map(({ id }) => id)),
               fileChanges: new Set((yield* tx.all<{ id: string }>(`SELECT id FROM database_file_changes WHERE ${visibleFileChange}`)).map(({ id }) => id)),
             };
           });
           return data.entries.every(({ id }) => current.edits.has(id)) &&
             captures.every(({ id }) => current.captures.has(id)) &&
             data.fileCells.every(({ id }) => current.fileCells.has(id)) &&
+            data.commentFiles.every(({ id }) => current.commentFiles.has(id)) &&
             fileChanges.every(({ id }) => current.fileChanges.has(id)) &&
             data.updates.every(({ page_id }) => current.documents.has(page_id)) &&
             (!ink.count || JSON.stringify(current.ink) === JSON.stringify(data.ink.fields)) &&
@@ -761,7 +806,7 @@ export class AccountRecovery {
     const { shared, complete } = await shareExport(
       share,
       summary(
-        commands.length + ink.count + captures.length + pdfExport.metadata.length + fileCells.count + fileChanges.length + (includeUpdatesInCount ? documentUpdates.length : 0),
+        commands.length + ink.count + captures.length + pdfExport.metadata.length + fileCells.count + commentFiles.count + fileChanges.length + (includeUpdatesInCount ? documentUpdates.length : 0),
       ),
       {
         commands,
@@ -770,7 +815,7 @@ export class AccountRecovery {
         ...(captures.length && { captures }),
         ...(fileChanges.length && { fileChanges: fileChangeExport(fileChanges) }),
       },
-      { coverDrafts: coverExport, filePages: pdfExport, fileCells },
+      { coverDrafts: coverExport, filePages: pdfExport, fileCells, commentFiles },
       unreadable,
       stillAuthorized,
       unlisted,
@@ -812,7 +857,7 @@ function quarantinedEditsLocked(salvage: QuarantineSalvage, reason?: AccountReco
   const journals = [
     sync?.sync_outbox,
     salvage.featureWork.R05?.capture_queue,
-    ...Object.values(salvage.featureWork).flatMap((work) => [work?.surface_ink_ops, work?.file_ink_commands, work?.database_file_uploads, work?.database_file_changes]),
+    ...Object.values(salvage.featureWork).flatMap((work) => [work?.surface_ink_ops, work?.file_ink_commands, work?.database_file_uploads, work?.database_file_changes, work?.comment_uploads]),
   ];
   const pending = (table: typeof journals[number]) => table && (!table.exact || table.unreadable > 0 || table.rows.length > 0);
   const hasWork = journals.some(pending) || salvage.unreadable.includes("database");
@@ -861,12 +906,13 @@ function readPendingWork<T>(replica: Replica, readInk: (tx: ReadTransaction) => 
     const fileCells = includeFiles ? yield* tx.all<FileCellExportRow>(
       `SELECT ${fileCellColumns} FROM database_file_uploads WHERE ${visibleFileCell("database_file_uploads")} ORDER BY rowid`,
     ) : [];
+    const commentFiles = includeFiles ? yield* tx.all<CommentFileExportRow>(readCommentFiles) : [];
     const fileChanges = includeFiles
       ? yield* tx.all<FileChangeRow>(`SELECT ${fileChangeColumns} FROM database_file_changes WHERE ${visibleFileChange} ORDER BY rowid`)
       : [];
     const ink = yield* readInk(tx);
     return { entries, updates, ink, captures: yield* readCaptures(tx, !includeFiles),
-      pendingUploads: uploads.length, uploadHashes: uploads.map(({ hash }) => hash), coverDrafts, filePages, fileCells, fileChanges, editsLocked };
+      pendingUploads: uploads.length, uploadHashes: uploads.map(({ hash }) => hash), coverDrafts, filePages, fileCells, commentFiles, fileChanges, editsLocked };
   });
 }
 

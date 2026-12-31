@@ -1,4 +1,5 @@
 import UIKit
+import UniformTypeIdentifiers
 
 /// The pasteboard. A copy puts its text there at once, and asks JavaScript for the same with its structure, which goes
 /// there beside it: for this app, and as HTML for the web's editor and other apps. A paste takes along what a Nibloft
@@ -70,7 +71,25 @@ extension DocumentInputView {
   }
 
   /// Pastes in place of the selection: with its structure what a Nibloft editor copied, and as plain text anything else.
+  /// Files alone are on the pasteboard. Not where there is a text, too: a picture of the copied cells or words comes along with
+  /// them. The text can also be the names of the files.
+  var pastesFiles: Bool {
+    guard takesFiles else { return false }
+    let files = pasteboard.itemProviders.filter(Self.isFile)
+    guard !files.isEmpty, pasteboard.hasStrings else { return !files.isEmpty }
+    let names = files.compactMap(\.suggestedName)
+    let lines = (pasteboard.string ?? "").split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+    return lines.allSatisfy { line in names.contains { $0 == line || ($0 as NSString).deletingPathExtension == (line as NSString).deletingPathExtension } }
+  }
+
+  private static func isFile(_ provider: NSItemProvider) -> Bool {
+    let types = provider.registeredTypeIdentifiers.compactMap(UTType.init).filter { $0.conforms(to: .data) }
+    return types.contains { $0.conforms(to: .image) || $0.conforms(to: .movie) } ||
+      (provider.suggestedName != nil && types.contains { !$0.conforms(to: .text) && !$0.conforms(to: .url) })
+  }
+
   func paste(withStructure: Bool) {
+    if pastesFiles { emit(NativeEvent(type: "pasteFiles")); return }
     guard let text = pasteboard.string else { return }
     submit(.paste(text, copied: withStructure ? copiedForms() : nil))
   }

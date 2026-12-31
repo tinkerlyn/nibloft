@@ -11,7 +11,7 @@ import { searchLinkTitlesMigration } from "../../../src/search/migration";
 import { databaseCopyMigration } from "../../../src/database/model/copyState";
 import { rowKeysMigration } from "../../../src/database/model/rowKeys";
 import { sectionFoldsMigration } from "../../../src/database/presentation/folds";
-import { commentFilesMigration } from "../../../src/discussion/migration";
+import { commentFilesMigration, commentUploadsMigration } from "../../../src/discussion/migration";
 import { pageFilesMigration } from "../../../src/database/files/page/store";
 import { pageWatchingMigration } from "../../../src/notices/watching/store";
 import { watchedViewsMigration } from "../../../src/notices/watching/views/store";
@@ -44,8 +44,8 @@ const columns = async (replica: Replica, table: string) =>
 const newest = replicaMigrations.slice(0, replicaMigrations.indexOf(documentRecordMigration));
 
 describe("migration 608, the records of editor rows", () => {
-  it("comes after every migration of the build before it, and only the search's 403, the database's 506 to 514 and the watchers' 1201 and 1202 after it", () => {
-    expect(replicaMigrations.slice(newest.length)).toEqual([documentRecordMigration, searchLinkTitlesMigration, databaseCopyMigration, rowKeysMigration, sectionFoldsMigration, relatedGroupsMigration, lastTabMigration, rowActivityMigration, sectionViewsMigration, pageFilesMigration, pageWatchingMigration, watchedViewsMigration, commentFilesMigration]);
+  it("comes after every migration of the build before it, and only the search's 403, the database's 506 to 515 and the watchers' 1201 and 1202 after it", () => {
+    expect(replicaMigrations.slice(newest.length)).toEqual([documentRecordMigration, searchLinkTitlesMigration, databaseCopyMigration, rowKeysMigration, sectionFoldsMigration, relatedGroupsMigration, lastTabMigration, rowActivityMigration, sectionViewsMigration, pageFilesMigration, pageWatchingMigration, watchedViewsMigration, commentFilesMigration, commentUploadsMigration]);
   });
 
   it("keeps every row of a replica of build 11, a sent draft, an unsent one and recovery text, and each has no record", async () => {

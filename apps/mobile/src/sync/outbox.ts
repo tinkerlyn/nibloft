@@ -1,3 +1,4 @@
+import { commandsWithFilesToSend, sendFilesAgain } from "../discussion/uploads";
 import { commandDeadlineChecks, holdEdit, pendingAccessSalvage, visibleCommand } from "../policy/pending";
 import { galleryDestination, galleryEnvelope } from "../gallery/creation";
 import { canRetryCoverPreparation, coverRetryDelay, readCoverDraft, readPreparedCover, type CoverPreparation } from "../page-actions/covers";
@@ -1006,14 +1007,16 @@ export async function planBatch(
   replans = 0,
   scheduleCover?: (request: CoverPreparation) => void,
   skipRoute?: (command: JournalCommand) => boolean,
+  sendFiles?: (commandId: string) => void,
 ): Promise<Dispatch[]> {
   const now = (services.now ?? Date.now)();
-  const { entries, frames, generationProofs, earlierProofs } = await replica.readSnapshot(function* (tx) {
+  const { entries, frames, generationProofs, earlierProofs, unsentFiles } = await replica.readSnapshot(function* (tx) {
     yield* assertEditable(tx);
     return {
       // Prerequisites the server confirmed before a restore started this generation.
       earlierProofs: new Set((yield* tx.all<{ id: string }>("SELECT id FROM sync_command_proofs WHERE generation <> ?", [context.generation])).map(({ id }) => id)),
       entries: yield* replayableOutbox(tx, replica, context.session),
+      unsentFiles: yield* commandsWithFilesToSend(tx),
       frames: new Map((yield* readFrames(tx)).map((frame) => [frameKey(frame), frame])),
       generationProofs: new Map(
         (yield* tx.all<CommandProof>("SELECT * FROM sync_command_proofs WHERE generation = ? AND expires_at > ?", [context.generation, now])).map((proof) => [
@@ -1055,6 +1058,9 @@ export async function planBatch(
   const coverAncestors = new Set<string>();
   let unresolvedCoverAncestry = false;
   let coverToPrepare: CoverPreparation | undefined;
+  let filesToSend: string | undefined;
+  /** Threads with an answer that waits for its files. Those after it wait with it, so that they keep their order. */
+  const waitingThreads = new Set<string>();
   const newId = () => uuid7(services.randomBytes(16), now);
   const exactCellDependencies = services.transport?.supportsExactCellDependencies?.() === true;
   const exactCellBases = services.transport?.supportsExactCellBases?.() === true;
@@ -1461,6 +1467,17 @@ export async function planBatch(
       // These two baseless writes are checked against the live grant on the server.
       if (commentWrite && entry.state === "queued" && !hasCommentHead(head, context) && !(rebindComment && head)) {
         rejected.set(id, "comment_not_cached");
+        continue;
+      }
+      if ("files" in command.payload && command.payload.files && !personalSupport?.commentFileWrites) {
+        // This server would store it without them.
+        rejected.set(id, "comments_unavailable");
+        continue;
+      }
+      const retryAt = unsentFiles.get(id);
+      if (retryAt !== undefined || (command.type === "comment.reply" && waitingThreads.has(command.payload.id))) {
+        if (retryAt !== undefined && retryAt <= now) filesToSend ??= id;
+        if (command.type === "comment.reply") waitingThreads.add(command.payload.id);
         continue;
       }
     } else if ((!uncertain || (rowEdit && services.transport?.clientPolicy)) && !(await canReplay(entry, frames, creates, selected, probeRow))) {
@@ -1945,9 +1962,10 @@ export async function planBatch(
   });
   if (!planned) {
     if (replans === 3) throw new Error("A queued action changed while preparing commands.");
-    return planBatch(replica, context, probeRow, deferred, services, observeTarget, limit, personalSupport, readyTasks, replans + 1, scheduleCover, skipRoute);
+    return planBatch(replica, context, probeRow, deferred, services, observeTarget, limit, personalSupport, readyTasks, replans + 1, scheduleCover, skipRoute, sendFiles);
   }
   if (coverToPrepare) scheduleCover?.(coverToPrepare);
+  if (filesToSend) sendFiles?.(filesToSend);
   return batch.filter(({ entry }) => !cancelled.has(entry.id));
 }
 
@@ -2034,6 +2052,16 @@ export async function acknowledge(
       if (follower) {
         holds.set(outcome.id, "adopted");
         yield* dropFollower(tx, outboxChange(entry.command), entry, follower);
+        continue;
+      }
+      if (outcome.outcome === "refused" && outcome.reason === "comment_file_missing" && newId && (yield* sendFilesAgain(tx, id, newId))) {
+        holds.set(outcome.id, "adopted");
+        yield* tx.run(
+          change,
+          `UPDATE sync_outbox SET effect = json_set(effect, '$.sentAnew', json('true')), state = 'queued', wire_command = NULL, reason = NULL, receipt = NULL,
+             receipt_visible = 0 WHERE id = ? AND state = 'sent'`,
+          [id],
+        );
         continue;
       }
       const regrouped = outcome.outcome === "conflicted" ? withoutGoneGroups(entry, outcome.current) : undefined;

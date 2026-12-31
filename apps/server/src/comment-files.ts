@@ -1,9 +1,9 @@
 import fs from "node:fs";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { FastifyRequest } from "fastify";
 import { and, eq, isNull, lt } from "drizzle-orm";
 import sharp from "sharp";
-import { COMMENT_FILES_MAX, isCommentPicture, t, type CommentFile, type PageRole } from "@nibloft/shared";
+import { COMMENT_FILES_MAX, commentFileIdOf, commentFileSeed, isCommentPicture, t, type CommentFile, type PageRole } from "@nibloft/shared";
 import { filesOfComments, listComments, toCommentFile, type CommentFileRow } from "./comments.js";
 import type { DbLike } from "./db/index.js";
 import { commentAttachments } from "./db/schema.js";
@@ -42,7 +42,7 @@ export function readableCommentFile(db: DbLike, userId: string, id: string): Com
 }
 
 /** What a file is, by what is in it: one that only calls itself a picture is kept as a file to be saved. */
-async function kindOf(file: string, claimed: string) {
+export async function commentFileKind(file: string, claimed: string) {
   const other = { mimeType: "application/octet-stream", width: null, height: null };
   if (!isCommentPicture({ mimeType: claimed })) return { ...other, mimeType: claimed.slice(0, 255) || other.mimeType };
   try {
@@ -53,6 +53,11 @@ async function kindOf(file: string, claimed: string) {
   }
 }
 
+function mayWait(db: DbLike, userId: string) {
+  const waiting = db.select({ id: commentAttachments.id }).from(commentAttachments).where(waitingOf(userId)).all().length;
+  if (waiting >= WAITING_MAX) throw new HttpError(409, "too_many_files", t("error.commentFilesWaiting"));
+}
+
 /** Takes a file for a comment that is being written on this page. `access` says whether somebody may comment there. */
 export async function receiveCommentFile(
   req: FastifyRequest,
@@ -60,12 +65,8 @@ export async function receiveCommentFile(
   access: (db: DbLike) => { page: { id: string; workspaceId: string }; role: PageRole },
 ): Promise<CommentFile> {
   const { db, config } = req.server;
-  const mayWait = (db: DbLike) => {
-    const waiting = db.select({ id: commentAttachments.id }).from(commentAttachments).where(waitingOf(userId)).all().length;
-    if (waiting >= WAITING_MAX) throw new HttpError(409, "too_many_files", t("error.commentFilesWaiting"));
-  };
   const { workspaceId } = access(db).page;
-  mayWait(db);
+  mayWait(db, userId);
   const file = await req.file();
   if (!file) throw new HttpError(400, "no_file", t("error.noFile"));
   const store = fileStore(config.dataDir);
@@ -75,7 +76,7 @@ export async function receiveCommentFile(
     if (file.file.truncated) throw tooLarge();
     const id = randomUUID();
     const { size } = tmp;
-    const kind = await kindOf(tmp.file, file.mimetype);
+    const kind = await commentFileKind(tmp.file, file.mimetype);
     const sha256 = await sha256OfFile(tmp.file);
     const row = await writeStoredAttachment(
       db,
@@ -86,7 +87,7 @@ export async function receiveCommentFile(
       },
       (tx) => {
         const { page } = access(tx);
-        mayWait(tx);
+        mayWait(tx, userId);
         const filename = cleanFilename(file.filename || "file");
         const value = tx
           .insert(commentAttachments)
@@ -101,6 +102,40 @@ export async function receiveCommentFile(
   } finally {
     await fs.promises.rm(tmp.file, { force: true });
   }
+}
+
+/** A file that a device sends for a comment (mobile/assets/stages.ts). */
+export type DeviceCommentFile = { id: string; pageId: string; size: number; sha256: string };
+
+export const deviceCommentFileId = (userId: string, key: string) =>
+  commentFileIdOf(createHash("sha256").update(commentFileSeed(userId, key)).digest("hex"));
+
+/**
+ * Whether it is here already: sent before, and its answer lost. If not, whether one more may wait. Another file under this id
+ * can only be this person's own, sent with the same key.
+ */
+export function deviceCommentFileIsHere(db: DbLike, userId: string, { id, pageId, size, sha256 }: DeviceCommentFile): boolean {
+  const file = db.select().from(commentAttachments).where(eq(commentAttachments.id, id)).get();
+  if (!file) {
+    mayWait(db, userId);
+    return false;
+  }
+  if (file.createdBy !== userId || file.pageId !== pageId || file.size !== size || file.sha256 !== sha256) {
+    throw new HttpError(409, "id_reused", t("error.creationKeyReused"));
+  }
+  return true;
+}
+
+/** Lets it wait for its comment, like one that a browser sent. */
+export function addDeviceCommentFile(
+  tx: DbLike,
+  userId: string,
+  file: DeviceCommentFile & { filename: string } & Awaited<ReturnType<typeof commentFileKind>>,
+) {
+  if (deviceCommentFileIsHere(tx, userId, file)) return;
+  tx.insert(commentAttachments)
+    .values({ ...file, filename: cleanFilename(file.filename), createdBy: userId })
+    .run();
 }
 
 /**

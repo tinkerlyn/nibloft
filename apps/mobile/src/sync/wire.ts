@@ -207,6 +207,7 @@ export function connectionTransport(connection: ConnectionClient, identity: Acco
           commentFormats: personal?.commentFormats === true && personal.comments === true && personal.commentPages === true,
           commentReactions: personal?.commentReactions === true && personal.comments === true && personal.commentPages === true,
           commentFiles: personal?.commentFiles === true && personal.commentPages === true,
+          commentFileWrites: personal?.commentFileWrites === true && personal.commentWrites === true && personal.commentFiles === true && personal.commentPages === true,
           tasks: personal?.tasks,
           taskSetDueDate: personal?.tasks === true && personal.taskSetDueDate === true,
           taskSetAssignees: personal?.tasks === true && personal.taskSetAssignees === true && personal.taskAssigneeDirectory === true,

@@ -10,4 +10,4 @@ export {
   type CopiedNodes,
 } from "@nibloft/document-model/comment";
 export { commentOf, documentOf, type CommentNode } from "@nibloft/shared/comment-document";
-export { addressesIn, commentHref, commentPageId, isCommentPageId, writeComment, type CommentText } from "@nibloft/shared/comment-format";
+export { addressesIn, commentHref, commentPageId, filesPlacedIn, isCommentPageId, writeComment, type CommentText } from "@nibloft/shared/comment-format";

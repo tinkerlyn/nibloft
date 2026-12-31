@@ -89,6 +89,7 @@ export const mobileArea: MobileArea = {
           commentFormats: true,
           commentReactions: true,
           commentFiles: true,
+          commentFileWrites: true,
           notifications: true,
           notices: true,
           watchedViews: true,

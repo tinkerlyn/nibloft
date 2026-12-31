@@ -1,3 +1,4 @@
+import ImageIO
 import PhotosUI
 import UIKit
 import UniformTypeIdentifiers
@@ -44,10 +45,29 @@ struct AttachmentPickerTests {
     let file = (camera.keep(image)?["files"] as? [[String: Any]])?.first
     precondition(file?["contentType"] as? String == "image/jpeg", "a photo is kept as JPEG")
     precondition(FileManager.default.contents(atPath: path)?.count == file?["size"] as? Int, "the photo is in its stage")
+    let pixels = 8 * Int(image.scale)
+    precondition(file?["width"] as? Int == pixels && file?["height"] as? Int == pixels, "a photo says how large it is")
     precondition(AttachmentCamera.filename(Date(timeIntervalSince1970: 0)).hasPrefix("IMG_19"), "a photo is named after its time")
+    checkPictureSizes(image)
     camera.imagePickerControllerDidCancel(UIImagePickerController())
     camera.imagePickerControllerDidCancel(UIImagePickerController())
     precondition(calls.count == 1 && calls[0] == nil, "a camera that is closed settles once")
+  }
+
+  static func checkPictureSizes(_ image: UIImage) {
+    let wide = image.cgImage!.cropping(to: CGRect(x: 0, y: 0, width: 8, height: 4))!
+    for (orientation, size) in [(1, [8, 4]), (6, [4, 8])] {
+      let path = stage()
+      defer { try? FileManager.default.removeItem(atPath: path) }
+      let target = CGImageDestinationCreateWithURL(URL(fileURLWithPath: path) as CFURL, UTType.jpeg.identifier as CFString, 1, nil)!
+      CGImageDestinationAddImage(target, wide, [kCGImagePropertyOrientation: orientation] as CFDictionary)
+      CGImageDestinationFinalize(target)
+      let found = AttachmentCopy.pictureSize(URL(fileURLWithPath: path))
+      precondition(found.map { [$0.0, $0.1] } == size, "a picture that lies on its side is measured as it is shown")
+    }
+    let text = stage()
+    defer { try? FileManager.default.removeItem(atPath: text) }
+    precondition(AttachmentCopy.pictureSize(URL(fileURLWithPath: text)) == nil, "what is no picture has no size")
   }
 
   static func checkDrops() {

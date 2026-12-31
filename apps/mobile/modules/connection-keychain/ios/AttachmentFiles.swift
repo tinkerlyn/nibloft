@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import ImageIO
 import PhotosUI
 import UIKit
 import UniformTypeIdentifiers
@@ -45,12 +46,24 @@ enum AttachmentCopy {
       let (size, hash) = try ImportMultipart.copy(input, to: output, limit: limit)
       guard size > 0 else { return .failed }
       try output.synchronize()
-      return .copied(["filename": name(filename), "contentType": contentType, "size": size, "hash": hash])
+      var file: [String: Any] = ["filename": name(filename), "contentType": contentType, "size": size, "hash": hash]
+      if contentType.hasPrefix("image/"), let (width, height) = pictureSize(target) { file["width"] = width; file["height"] = height }
+      return .copied(file)
     } catch ImportMultipart.Failure.tooLarge {
       return .tooLarge
     } catch {
       return CoverMultipart.diskFull(error) ? .diskFull : .failed
     }
+  }
+
+  /// How large a picture is shown, from the head of its file.
+  static func pictureSize(_ url: URL) -> (Int, Int)? {
+    guard let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
+          let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+          let width = properties[kCGImagePropertyPixelWidth] as? Int, let height = properties[kCGImagePropertyPixelHeight] as? Int,
+          width > 0, height > 0 else { return nil }
+    // From 5 on it lies on its side.
+    return (properties[kCGImagePropertyOrientation] as? Int ?? 1) >= 5 ? (height, width) : (width, height)
   }
 
   /// The name of a file that an item provider hands over, with the ending of its type.

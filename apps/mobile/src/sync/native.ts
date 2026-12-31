@@ -10,6 +10,7 @@ import type { EditingHold } from "../downloads/queue";
 import { newUuid } from "../ink/sync/uuid";
 import { pendingFileInk, pendingSurfaceInk } from "../ink/sync/migration";
 import { pendingFileWork } from "../file/queue";
+import { uploadTransport } from "../database/files/transport";
 import { pendingFileCellWork } from "../database/files/uploads";
 import { pendingCaptureWork } from "../capture/queue";
 import { CryptoDigestAlgorithm, digest, getRandomValues, randomUUID } from "expo-crypto";
@@ -30,7 +31,7 @@ import { expoReplicaFiles, replicaStorage } from "../storage/expo";
 import { child } from "../storage/layout";
 import { retireAccountNotifications } from "../notifications/cleanup";
 import { Queue } from "../storage/transaction";
-import { SyncEngine } from "./engine";
+import { preparing, SyncEngine } from "./engine";
 import { pendingSyncWork } from "./outbox";
 import { pendingDocumentEdits } from "../document/edit/access";
 import { connectionTransport } from "./wire";
@@ -214,6 +215,7 @@ async function accountEngine(identity: AccountIdentity, slot: Slot): Promise<Syn
       discussionNetwork: () => ({ available: foreground && available && !slot.ending && slot.state === "online" }),
       coverPreparationAllowed: () => foreground && available && !slot.ending && slot.coverUsers > 0,
       coverPreparationFinished: () => updateAccount(identity, slot.state ?? "online"),
+      commentUploads: uploadTransport(connection, identity),
     });
     const engine = slot.engine;
     const canRead = () => !slot.ending && slot.engine === engine;
@@ -525,7 +527,7 @@ function updateAccount(identity: AccountIdentity, state: ConnectionState, justSi
       slot.probeDelay = 5_000;
       const result = await (justSignedIn ? engine.signedIn() : engine.sync());
       if (slot.ending || !foreground) return;
-      if (result.phase === "idle" || (result.phase === "retry" && result.reason === "cover_preparation")) {
+      if (result.phase === "idle" || (result.phase === "retry" && preparing.has(result.reason))) {
         slot.database?.setClock();
         void slot.database?.refreshFollowed().catch(() => undefined);
         void flushDocumentDrafts(identity)?.catch(() => undefined);

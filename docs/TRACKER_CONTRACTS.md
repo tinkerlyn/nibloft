@@ -739,6 +739,12 @@ in both of the iPad's copies, by `listComments` like the comment itself.
   else, and for a file that no comment has, it says the same as for one that doesn't exist. The app fetches a file when a
   discussion shows it, or when it is opened, and keeps it (`comment_files` in the replica, 200 MB at most) until the comment goes, the
   access ends or the person signs out.
+- *Files that are added on a device:* discovery has `operations.personal.commentFileWrites`. They come over the upload in parts
+  (`target: { kind: "commentFile", pageId, key }`), from whoever may comment on the page, and wait there for their comment like a
+  browser's: a day, then they go. `comment.create`, `comment.reply` and `comment.edit` take `files`, the ids of all of the comment's. The
+  id comes from the account and `key` (`commentFileIdOf`), so the comment is whole on the device before anything is sent, and a file that is sent
+  again is the same one. A comment never comes without its files: the command is refused with `comment_file_missing`, whatever the reason
+  (gone after its day, somebody else's, of another page), and the app sends the files again.
 - *Reactions:* discovery has `operations.personal.commentReactions`. The command `comment.react` (`{ id, sign, given }`) says how it is
   to be, not that it changes, so that it can come twice; whoever may comment may send it. A reaction makes the comments of the page
   new for the devices that have them. So does a new name of somebody who gave one.

@@ -122,8 +122,8 @@ interface Props {
   readOnly?: boolean;
   /** Where to scroll once the content is laid out. */
   initialScrollOffset?: number;
-  /** The field of a comment: smaller, sent with Return, with the formatting that a comment has. Its name and what an empty one says. */
-  comment?: { label: string; placeholder: string };
+  /** The field of a comment: smaller, sent with Return, with the formatting that a comment has. Its name, what an empty one says, and whether files can be pasted. */
+  comment?: { label: string; placeholder: string; files?: boolean };
 }
 
 export function DocumentInput({ ref, initial, onEvent, style, readOnly = false, initialScrollOffset = 0, comment }: Props) {
@@ -221,6 +221,7 @@ export function DocumentInput({ ref, initial, onEvent, style, readOnly = false, 
       labels={labels}
       readOnly={readOnly}
       comment={small}
+      files={comment?.files === true}
       initialScrollOffset={initialScrollOffset}
       style={style}
       onInputEvent={({ nativeEvent }) => onEvent(JSON.parse(nativeEvent.json) as InputEvent)}

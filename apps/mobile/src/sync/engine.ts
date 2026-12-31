@@ -1,3 +1,4 @@
+import { dropOldDraftFiles, movedFiles, nextCommentFileRetry, sendCommentFiles } from "../discussion/uploads";
 import { rowPlace } from "./rowPlace";
 import { guardCommit, storageTransaction } from "../storage/transaction";
 import type { RequestOptions } from "../connection/client";
@@ -151,6 +152,8 @@ import {
   hasDocumentEditHolds,
 } from "../policy/document-access";
 
+/** Why the next pass waits when only something that a command needs first is tried again: everything else is through. */
+export const preparing: ReadonlySet<string> = new Set(["cover_preparation", "comment_files"]);
 const stopping = new Set(["session_expired", "session_revoked", "needs_sign_in", "signed_out", "server_identity_changed", "identity_mismatch"]);
 
 function contentFailure(error: ConnectionError): string | undefined {
@@ -222,6 +225,7 @@ export class SyncEngine {
 
   readonly personal?: PersonalReplica;
   private coverTask?: { abort: AbortController; work: Promise<void> };
+  private commentFileTask?: { abort: AbortController; work: Promise<void> };
   private readonly coverRetries = new Map<string, Promise<string>>();
   private state: SyncState = { phase: "idle" };
   private readonly listeners = new Set<() => void>();
@@ -236,6 +240,8 @@ export class SyncEngine {
   private attempts = 0;
   private proofExpiryLimited = false;
   private retryStartedAt = 0;
+  private readonly openedAt: number;
+  private draftFilesTidied = false;
   private frozen = false;
   readonly capture: CaptureQueue;
   readonly filePages: FilePageQueue;
@@ -254,6 +260,7 @@ export class SyncEngine {
     private readonly services: SyncServices,
   ) {
     this.now = services.now ?? Date.now;
+    this.openedAt = this.now();
     this.jitter = services.jitter ?? Math.random;
     const { clientPolicy, policyClock, bearerRevision } = services.transport;
     if (clientPolicy) {
@@ -516,6 +523,7 @@ export class SyncEngine {
 
   supportsCommentFormats = () => this.services.transport.personal?.support().commentFormats === true;
   supportsCommentReactions = () => this.services.transport.personal?.support().commentReactions === true;
+  supportsCommentFileWrites = () => this.services.transport.personal?.support().commentFileWrites === true;
   supportsCommentFiles = () => this.services.transport.personal?.support().commentFiles === true;
 
   queueDiscussion(pageId: string, threadId: string, author: DiscussionAuthor, action: DiscussionAction) {
@@ -861,6 +869,7 @@ export class SyncEngine {
     const values = fieldValues(observation?.target);
     const comparison = compareHeld(entry, values);
     const replaceCells = command.type === "row.setCells" ? (tx: WriteTransaction) => supersedeHeldCells(tx, entry) : undefined;
+    const files = isCommentWrite(command) || command.type === "comment.reply" ? movedFiles(id, () => newCommandId(this.services)) : undefined;
     if (matchesIntent(comparison, frames) && !(observation && hasEarlierBacklink(entries, entry, observation.target))) {
       const place = rowPlace(command);
       if (command.type === "row.setCells" && place) {
@@ -934,7 +943,7 @@ export class SyncEngine {
     )
       throw new RetryParentFirst();
     const dependsOn = parent ? [parent.id] : [];
-    return enqueue(this.replica, this.services, { ...draft, base, dependsOn }, effect, observation ?? discussionContext, id, undefined, replaceCells);
+    return enqueue(this.replica, this.services, { ...draft, base, dependsOn }, effect, observation ?? discussionContext, id, files?.take, files?.letGo ?? replaceCells);
   }
 
   /** Retry a held due date or assignee edit on the task as it is now, after the person reviewed it. */
@@ -1201,8 +1210,60 @@ export class SyncEngine {
       (this.services.coverPreparationAllowed?.() ?? true);
   }
 
-  suspendCoverPreparation = () => this.coverTask?.abort.abort();
-  drainCoverPreparation = () => this.coverTask?.work;
+  suspendCoverPreparation = () => {
+    this.coverTask?.abort.abort();
+    this.commentFileTask?.abort.abort();
+  };
+  drainCoverPreparation = () => (this.coverTask || this.commentFileTask ? Promise.all([this.coverTask?.work, this.commentFileTask?.work]) : undefined);
+
+  /** Sends the files of a comment that waits for them, and then the comment. */
+  private sendCommentFiles(context: CommandContext, id: string) {
+    if (this.commentFileTask || !this.coverPreparationAllowed()) return;
+    const { replica, services } = this;
+    const abort = new AbortController();
+    const cancel = () => abort.abort();
+    replica.closeSignal.addEventListener("abort", cancel, { once: true });
+    const unsubscribe = replica.subscribe(({ changes }) => {
+      if (changes.some(({ table, key }) => (table === "sync_catalog" && key === "reset") || table === "sync_recovery" || (table === pendingAccessChange && key === id))) cancel();
+    });
+    let done = false;
+    const work = (async () => {
+      const refused = await sendCommentFiles(replica, services.commentUploads, context, id, {
+        now: () => this.now(),
+        requestId: () => newCommandId(services),
+        signal: abort.signal,
+      });
+      if (abort.signal.aborted || !this.coverPreparationAllowed()) return;
+      done = true;
+      if (!refused) return;
+      await replica.write(function* (tx) {
+        const catalog = yield* readCatalogState(tx);
+        if (catalog?.session !== context.session || catalog.watermark.incarnation !== context.generation || (yield* recoveryLocked(tx))) return;
+        if (refused === "mobile_generation_changed") return yield* markReset(tx, "generation_changed");
+        const [queued] = yield* tx.all<{ command: string }>("SELECT command FROM sync_outbox WHERE id = ? AND state = 'queued'", [id]);
+        if (queued) yield* report(tx, id, refused, JSON.parse(queued.command));
+      });
+    })()
+      .catch(() => undefined)
+      .finally(() => {
+        unsubscribe();
+        replica.closeSignal.removeEventListener("abort", cancel);
+        this.commentFileTask = undefined;
+        if (done) this.prepared();
+      });
+    this.commentFileTask = { abort, work };
+  }
+
+  /** What a command waited for is there: send it, after the pass that is running. */
+  private prepared() {
+    void Promise.resolve(this.running)
+      .then(() => {
+        if (!this.coverPreparationAllowed()) return;
+        if (this.services.coverPreparationFinished) this.services.coverPreparationFinished();
+        else return this.sync();
+      })
+      .catch(() => undefined);
+  }
 
   private prepareNextCover(context: CommandContext, request: CoverPreparation) {
     if (this.coverTask || !this.coverPreparationAllowed()) return;
@@ -1261,11 +1322,7 @@ export class SyncEngine {
       this.replica.closeSignal.removeEventListener("abort", cancel);
       this.coverTask = undefined;
       if ((!requestSync && !abort.signal.aborted) || !this.coverPreparationAllowed()) return;
-      void Promise.resolve(this.running).then(() => {
-        if (!this.coverPreparationAllowed()) return;
-        if (this.services.coverPreparationFinished) this.services.coverPreparationFinished();
-        else return this.sync();
-      }).catch(() => undefined);
+      this.prepared();
     });
     this.coverTask = { abort, work };
   }
@@ -1734,7 +1791,7 @@ export class SyncEngine {
 
   private waitingToRetry() {
     const now = this.now();
-    return this.state.phase === "retry" && now < this.state.retryAt && (this.state.reason !== "receipt_deferred" || now >= this.retryStartedAt) && this.state.reason !== "cover_preparation";
+    return this.state.phase === "retry" && now < this.state.retryAt && (this.state.reason !== "receipt_deferred" || now >= this.retryStartedAt) && !preparing.has(this.state.reason);
   }
 
   /** Refresh scope for an online sidebar action without dispatching the outbox. */
@@ -1817,6 +1874,11 @@ export class SyncEngine {
    * what to send: its request goes out now, not with the next regular sync.
    */
   private async passes(): Promise<SyncState> {
+    if (!this.draftFilesTidied) {
+      this.draftFilesTidied = true;
+      // The comments that these were picked for were not sent when the app ended, and are gone.
+      if (await dropOldDraftFiles(this.replica, this.openedAt).catch(() => false)) await finishFilePurges(this.replica).catch(() => undefined);
+    }
     for (;;) {
       this.askedAgain = false;
       const state = await this.pass();
@@ -2335,6 +2397,7 @@ export class SyncEngine {
           0,
           (request) => this.prepareNextCover(context, request),
           refusedRoutes.size ? (command) => refusedRoutes.has(commandRoute(command)) : undefined,
+          (id) => this.sendCommentFiles(context, id),
         );
         if (!batch.length || this.frozen) break;
         this.publish({ phase: "sending" });
@@ -2492,9 +2555,11 @@ export class SyncEngine {
       if (taskPullFailure) throw taskPullFailure.error;
       this.attempts = 0;
       const coverRetry = await nextCoverRetry(this.replica, this.now());
+      const fileRetry = await nextCommentFileRetry(this.replica, this.now());
       if (delay) this.publish({ phase: "retry", reason: "snapshot_only", retryAt: this.now() + delay });
       else if (deferred.size) this.publish({ phase: "retry", reason: "receipt_deferred", retryAt: this.now() + 30_000 });
       else if (batches === (singles ? MOBILE_COMMAND_BATCH_MAX + 4 : 4)) this.publish({ phase: "retry", reason: "queue_remaining", retryAt: this.now() });
+      else if (fileRetry && !(coverRetry && coverRetry < fileRetry)) this.publish({ phase: "retry", reason: "comment_files", retryAt: fileRetry });
       else if (coverRetry) this.publish({ phase: "retry", reason: "cover_preparation", retryAt: coverRetry });
       else this.publish({ phase: "idle" });
     } catch (error) {

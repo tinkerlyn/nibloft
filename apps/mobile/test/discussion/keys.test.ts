@@ -15,6 +15,7 @@ vi.mock("../../src/connection", () => ({
   },
 }));
 vi.mock("../../src/discussion/writing/CommentField", () => ({ CommentField: () => null }));
+vi.mock("../../src/discussion/writing/files", () => ({}));
 vi.mock("../../src/document/edit/items", () => ({ itemSearch: vi.fn() }));
 vi.mock("../../src/ink/sync/uuid", () => ({ newUuid: vi.fn() }));
 vi.mock("../../src/sync/native", () => ({ openAccountDatabaseModel: vi.fn() }));

@@ -8,7 +8,7 @@ import { CatalogPagesContext } from "../../src/document/linkedPages";
 import { nativeRoot, type Element } from "../database/native-tree";
 import type { Field } from "./field";
 
-const ui = vi.hoisted(() => ({ engine: undefined as unknown, passage: vi.fn(), focus: vi.fn(), options: vi.fn(), scrollToIndex: vi.fn(), online: true, openURL: vi.fn(async () => undefined), preview: vi.fn(), files: undefined as unknown, model: undefined as unknown }));
+const ui = vi.hoisted(() => ({ engine: undefined as unknown, passage: vi.fn(), focus: vi.fn(), options: vi.fn(), scrollToIndex: vi.fn(), online: true, openURL: vi.fn(async () => undefined), preview: vi.fn(), files: undefined as unknown, model: undefined as unknown, camera: true, add: vi.fn(), forget: vi.fn(async () => undefined), pasted: vi.fn() }));
 vi.mock("react", async () => {
   const { createRequire } = await import("node:module");
   return createRequire(new URL("../../../web/package.json", import.meta.url))("react");
@@ -66,6 +66,9 @@ vi.mock("../../modules/document-input", async () => {
   const { native } = await import("../database/native-tree");
   return (await import("./field")).documentInput(native("Input"), ui.focus);
 });
+vi.mock("../../modules/connection-keychain", () => ({ connectionKeychain: { cameraAvailable: () => ui.camera, pastedFiles: ui.pasted } }));
+vi.mock("../../src/database/files/FileDrop", async () => ({ FileDropView: (await import("../database/native-tree")).native("Drop") }));
+vi.mock("../../src/discussion/writing/files", () => ({ addCommentFiles: ui.add, forgetCommentFiles: ui.forget }));
 vi.mock("../../modules/nibloft-core", () => ({ nibloftCore: { previewDatabaseFile: ui.preview } }));
 vi.mock("../../src/discussion/native", () => ({ openCommentFiles: async () => ui.files }));
 vi.mock("../../src/account/preferences/AccountProvider", async () => {
@@ -104,10 +107,11 @@ afterEach(async () => {
   vi.unstubAllGlobals();
   vi.clearAllMocks();
   ui.online = true;
+  ui.camera = true;
 });
-async function mount({ canComment = true, online = true, inline = true, more = [] as object[], reactions = true, formats = true, shell = undefined as unknown } = {}) {
+async function mount({ canComment = true, online = true, inline = true, more = [] as object[], reactions = true, formats = true, attach = true, shell = undefined as unknown } = {}) {
   ui.online = online;
-  const queue = vi.fn(async () => "id");
+  const queue = vi.fn(async (..._queued: unknown[]) => "id");
   ui.engine = {
     getSnapshot: () => ({ phase: "idle" }),
     readDiscussion: async () => ({
@@ -123,6 +127,7 @@ async function mount({ canComment = true, online = true, inline = true, more = [
     commentPeople: { load: async () => ({ revision: "r", users: [{ id: "ada", name: "Ada" }, { id: "luca", name: "Luca" }], groups: [] }) },
     supportsCommentReactions: () => reactions,
     supportsCommentFiles: () => true,
+    supportsCommentFileWrites: () => attach,
     queueDiscussion: queue,
     sync: async () => {},
   };
@@ -208,9 +213,9 @@ it("leaves formatting out where the server takes none from an iPad", async () =>
   expect(f.queue).toHaveBeenCalledExactlyOnceWith("item", "", expect.anything(), { type: "comment.create", body: "**as typed**" });
 });
 
-const mine = (body: string, format?: string) => {
+const mine = (body: string, format?: string, files?: object[]) => {
   const [comment] = thread("mine").comments;
-  return thread("mine", { comments: [{ ...comment, body, format, authorId: "ada", authorName: "Ada", target: { fields: { body: {} } } }] });
+  return thread("mine", { comments: [{ ...comment, body, format, files, authorId: "ada", authorName: "Ada", target: { fields: { body: {} } } }] });
 };
 async function change(f: Awaited<ReturnType<typeof mount>>) {
   await f.press(f.all().find(({ props }) => String(props.accessibilityLabel).startsWith(t("mobileDiscussion.commentOptions", { comment: "" })) && props.onPress)!);
@@ -494,4 +499,179 @@ it.each([
   expect(f.queue).not.toHaveBeenCalled();
   const { signs } = JSON.parse(f.all().find(({ kind, props }) => kind === "Popover" && props.open)!.props.configuration);
   expect(signs).toEqual({ items: [], note: "👍 Luca, Ada\n🎉 Luca", spokenNote: "Thumbs up: Luca, Ada. Celebration: Luca" });
+});
+
+const fileOf = (number: number, filename = `roof-${number}.jpg`, mimeType = "image/jpeg") => {
+  const id = `0b4f1c1e-0000-8000-8000-${String(number).padStart(12, "0")}`;
+  return { id, filename, mimeType, size: 4_000, width: 800, height: 600, url: `/api/comments/files/${id}` };
+};
+const signOf = ({ id }: { id: string }) => `![@](/api/comments/files/${id})`;
+const many = (count: number) => Array.from({ length: count }, (_, index) => fileOf(index + 1));
+type Mounted = Awaited<ReturnType<typeof mount>>;
+const menu = (f: Mounted) => f.all().find(({ kind, props }) => kind === "Menu" && props.label === t("comments.addFile"));
+const pick = (f: Mounted, id: string) => act(async () => menu(f)!.props.onMenuAction({ nativeEvent: { id } }));
+async function answer(f: Mounted) {
+  await f.press(f.named(t("mobileDiscussion.replyTo", { name: "Luca" }))[0]!);
+  await act(async () => f.field().tellSelection());
+}
+
+it.each([true, false])("puts a picture where the caret is, shows it under the field, and sends it with the comment (online: %s)", async (online) => {
+  ui.files = { kept: async () => ({ path: "/kept/roof 1.jpg", mediaType: "image/jpeg" }), picture: async () => ({ path: "/kept/roof 1.jpg", mediaType: "image/jpeg" }) };
+  const f = await mount({ online });
+  await answer(f);
+  await act(async () => f.type("See this"));
+  const photo = fileOf(1);
+  ui.add.mockResolvedValueOnce({ kept: [photo] });
+  expect(JSON.parse(menu(f)!.props.menu).map(({ id }: { id: string }) => id)).toEqual(["photos", "camera", "files"]);
+  await pick(f, "photos");
+  expect(ui.add).toHaveBeenCalledExactlyOnceWith(identity, "item", "photos", 10);
+  await act(async () => f.type("!"));
+  expect(f.written()).toEqual(["See this📎 roof-1.jpg!"]);
+  await vi.waitFor(() => expect(f.all().find(({ kind, props }) => kind === "Image" && props.accessibilityLabel === "roof-1.jpg")?.props.source).toEqual({ uri: "file:///kept/roof%201.jpg" }));
+  await f.press(f.named(t("comments.send"))[0]!);
+  expect(f.queue).toHaveBeenCalledExactlyOnceWith("item", "roof", expect.anything(), {
+    type: "comment.reply",
+    body: `See this${signOf(photo)}!`,
+    format: "markdown",
+    files: [photo.id],
+  });
+});
+
+it("sends a comment that is only a picture, and drops the files that were taken out of it again", async () => {
+  const f = await mount();
+  await answer(f);
+  const [first, second] = [fileOf(1), fileOf(2, "plan.pdf", "application/pdf")];
+  ui.add.mockResolvedValueOnce({ kept: [first, second] });
+  await pick(f, "files");
+  await f.press(f.named(t("comments.removeFile", { name: "plan.pdf" }))[0]!);
+  expect(f.written()).toEqual(["📎 roof-1.jpg"]);
+  expect(ui.forget).not.toHaveBeenCalled();
+  await f.press(f.named(t("comments.send"))[0]!);
+  expect(f.queue.mock.lastCall).toMatchObject(["item", "roof", {}, { body: signOf(first), files: [first.id] }]);
+  // The one that was sent belongs to its comment by now.
+  expect(ui.forget).toHaveBeenCalledExactlyOnceWith(identity, [first.id, second.id]);
+});
+
+it("sends a file that is still being copied with its comment, also when its thread was left in the meantime", async () => {
+  const f = await mount();
+  const copying = () => {
+    let done!: (result: unknown) => void;
+    ui.add.mockImplementationOnce(() => new Promise((resolve) => (done = resolve)));
+    return (result: unknown) => act(async () => done(result));
+  };
+  const replies = () => f.named(t("mobileDiscussion.replyTo", { name: "Luca" }));
+  const says = (key: Parameters<typeof t>[0]) => f.all().some(({ text, kind }) => kind === "Text" && text === t(key));
+  await answer(f);
+  await act(async () => f.type("See this"));
+  let done = copying();
+  await pick(f, "files");
+  await f.press(replies().at(-1)!);
+  expect(says("comments.addingFile")).toBe(false);
+  await f.press(replies()[0]!);
+  expect(f.written()).toEqual(["See this"]);
+  expect(says("comments.addingFile")).toBe(true);
+  expect(f.named(t("comments.send"))).toEqual([]);
+  // Nor with Return on a keyboard.
+  await act(async () => f.field().tell({ type: "submit" }));
+  expect(f.queue).not.toHaveBeenCalled();
+  await done({ kept: [fileOf(1)] });
+  expect(says("comments.addingFile")).toBe(false);
+  await f.press(f.named(t("comments.send"))[0]!);
+  expect(f.queue.mock.lastCall![3]).toMatchObject({ body: `See this${signOf(fileOf(1))}`, files: [fileOf(1).id] });
+
+  // One that fails is told of when its thread is there again.
+  await act(async () => f.type("Again"));
+  done = copying();
+  await pick(f, "files");
+  await f.press(replies().at(-1)!);
+  await done({ error: "disk_full" });
+  expect(says("mobileDatabase.fileDiskFull")).toBe(false);
+  await f.press(replies()[0]!);
+  expect(says("mobileDatabase.fileDiskFull")).toBe(true);
+  expect(f.named(t("comments.send"))).toHaveLength(1);
+});
+
+it("keeps what is typed while a comment with a picture is being kept, without the picture, which went with it", async () => {
+  const f = await mount();
+  await answer(f);
+  ui.add.mockResolvedValueOnce({ kept: [fileOf(1)] });
+  await pick(f, "photos");
+  let kept!: () => void;
+  f.queue.mockImplementationOnce(() => new Promise((resolve) => (kept = () => resolve("id"))));
+  await f.press(f.named(t("comments.send"))[0]!);
+  await act(async () => f.type("and more"));
+  await act(async () => kept());
+  expect(f.written()).toEqual(["and more"]);
+  await f.press(f.named(t("comments.send"))[0]!);
+  expect(f.queue.mock.calls.map((call) => call[3])).toEqual([
+    expect.objectContaining({ body: signOf(fileOf(1)), files: [fileOf(1).id] }),
+    { type: "comment.reply", body: "and more" },
+  ]);
+});
+
+it("takes pasted and dropped files, up to ten in a comment, and says what it left out", async () => {
+  const f = await mount();
+  await answer(f);
+  const dropped = (count: number) => many(count).map(({ filename }) => ({ path: `/drop/${filename}`, filename, contentType: "image/jpeg" }));
+  ui.pasted.mockResolvedValueOnce({ files: dropped(1), failed: 0 });
+  ui.add.mockResolvedValueOnce({ kept: many(1) });
+  await act(async () => f.field().tell({ type: "pasteFiles" }));
+  expect(ui.add).toHaveBeenLastCalledWith(identity, "item", dropped(1), 10);
+  ui.add.mockResolvedValueOnce({ kept: many(10).slice(1) });
+  await act(async () => f.all().find(({ kind }) => kind === "Drop")!.props.onFiles({ nativeEvent: { files: dropped(12), failed: 0 } }));
+  expect(ui.add.mock.lastCall![2]).toHaveLength(9);
+  const full = t("comments.filesMax", { max: 10 });
+  expect(f.all().some(({ text }) => text === full)).toBe(true);
+  await pick(f, "photos");
+  expect(ui.add).toHaveBeenCalledTimes(2);
+});
+
+it.each([
+  ["too_large", "mobileDatabase.fileTooLargeToKeep"],
+  ["disk_full", "mobileDatabase.fileDiskFull"],
+  ["camera", "mobilePageFiles.cameraUnavailable"],
+] as const)("says why a file could not be added: %s", async (error, message) => {
+  const f = await mount();
+  await answer(f);
+  ui.add.mockResolvedValueOnce({ error });
+  await pick(f, "camera");
+  expect(f.all().some(({ text }) => text === t(message))).toBe(true);
+  expect(f.written()).toEqual([""]);
+});
+
+it("offers no camera where there is none, and no files where the server takes none from an iPad", async () => {
+  ui.camera = false;
+  const f = await mount();
+  await answer(f);
+  expect(JSON.parse(menu(f)!.props.menu).map(({ id }: { id: string }) => id)).toEqual(["photos", "files"]);
+  await f.hide();
+  const old = await mount({ attach: false });
+  await answer(old);
+  expect(old.named(t("mobileDocumentInput.bold"))).toHaveLength(1);
+  expect(menu(old)).toBeUndefined();
+  await act(async () => old.type("a"));
+  await old.press(old.named(t("comments.send"))[0]!);
+  expect(old.queue.mock.lastCall![3]).toEqual({ type: "comment.reply", body: "a" });
+});
+
+it("changes a comment with files: those without a place come after its text, and one can be taken out", async () => {
+  const [placed, loose] = [fileOf(1), fileOf(2)];
+  const f = await mount({ more: [mine(`Look ${signOf(placed)}`, "markdown", [placed, loose])] });
+  await change(f);
+  expect(f.written()).toEqual(["Look 📎 roof-1.jpg", "📎 roof-2.jpg"]);
+  await f.press(f.named(t("common.save"))[0]!);
+  expect(f.queue).not.toHaveBeenCalled();
+  await change(f);
+  await f.press(f.named(t("comments.removeFile", { name: "roof-1.jpg" }))[0]!);
+  await f.press(f.named(t("common.save"))[0]!);
+  expect(f.queue.mock.lastCall![3]).toMatchObject({ type: "comment.edit", body: `Look\n${signOf(loose)}`, format: "markdown", files: [loose.id] });
+});
+
+it("leaves the files of a changed comment alone where the server takes none from an iPad", async () => {
+  const f = await mount({ attach: false, more: [mine("Look", "markdown", [fileOf(1)])] });
+  await change(f);
+  expect(f.written()).toEqual(["Look"]);
+  await act(async () => f.type("!"));
+  await f.press(f.named(t("common.save"))[0]!);
+  expect(f.queue.mock.lastCall![3]).toEqual({ type: "comment.edit", threadId: "mine", commentId: "mine-1", body: "Look!", format: "plain", expectedBody: "Look" });
 });
