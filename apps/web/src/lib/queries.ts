@@ -297,12 +297,17 @@ function readNewLink(qc: QueryClient, source: string, id: string): Promise<Linke
  * A page that a text links to: null when it isn't there for this person, undefined while that isn't known. `source` is
  * the page the text belongs to; without one, only the lists are looked at. A link written a moment ago may not be in the
  * answer for it: it is asked for with the others written since. The lists know nothing of an item's key and status.
+ * `loading`: more may be known in a moment, if only the key.
  */
-export function useLinkedPage(id: string, source: string | undefined): Pick<LinkedPage, "title" | "icon" | "kind" | "pageType" | "item"> | null | undefined {
+export function useLinkedPage(
+  id: string,
+  source: string | undefined,
+): { page: Pick<LinkedPage, "title" | "icon" | "kind" | "pageType" | "item"> | null | undefined; loading: boolean } {
   const qc = useQueryClient();
   const { pending } = useOfflineQueue();
-  const { page: listed, loading } = useListedPage(id);
-  const ask = !!id && !!source && !loading && (!listed || listed.kind === "row");
+  const { page: listed, loading: listing } = useListedPage(id);
+  const asks = !!id && !!source && (!listed || listed.kind === "row");
+  const ask = asks && !listing;
   const links = useQuery({ ...linkedPagesQuery(source ?? ""), enabled: ask });
   const linked = links.data?.get(id);
   const added = useQuery({
@@ -311,7 +316,8 @@ export function useLinkedPage(id: string, source: string | undefined): Pick<Link
     enabled: ask && linked === undefined && !links.isFetching && !links.isPending,
     staleTime: 10_000,
   });
-  if (!id) return null;
+  const loading = asks && (listing || (linked === undefined && added.data === undefined && (links.isFetching || added.isFetching)));
+  if (!id) return { page: null, loading };
   let found: LinkedPage | null | undefined = linked === undefined ? added.data : linked;
   if (found === undefined && added.isError && !isOfflineError(added.error)) found = null;
   if (found === undefined) {
@@ -319,8 +325,8 @@ export function useLinkedPage(id: string, source: string | undefined): Pick<Link
     const opened = qc.getQueryState<PageDetail>(keys.page(id));
     if (opened?.status === "success") found = opened.data;
   }
-  if (found) return pending ? withQueuedPages([found])[0]! : found;
-  return listed ?? found;
+  if (found) return { page: pending ? withQueuedPages([found])[0]! : found, loading };
+  return { page: listed ?? found, loading };
 }
 
 /** The pages that link to or mention this one. */

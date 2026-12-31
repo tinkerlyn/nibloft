@@ -166,7 +166,7 @@ export function usePrintKey(allowed: () => boolean) {
   }, [pane]);
 }
 
-/** Waits for the views (database/ViewSlot.tsx) and lists on the page that are only read now, for at most `ms`. Whether all are there. */
+/** Waits for the views (database/ViewSlot.tsx), lists and names of links on the page that are only read now, for at most `ms`. Whether all are there. */
 async function rowsLoaded(root: Element, ms: number, goOn: () => boolean) {
   const until = Date.now() + ms;
   const waits = () => !!root.querySelector("[data-print-wait]");

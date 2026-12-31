@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useRef, type ReactNode } from "react";
 import { completeLayout, isPropertiesSection, layoutSections, textTab, type LayoutTab } from "@nibloft/shared/page-arrangement";
 import type { KnownSection, PresentationLayout, PresentationSection } from "@nibloft/shared/presentation";
+import { keepHiddenText } from "../lib/hiddenUndo";
 import { usePrinting } from "../lib/print";
 import { TabChange, tabName } from "./PageTabs";
 
@@ -161,15 +162,7 @@ export function LayoutSlots({
   prints?: (section: PresentationSection) => boolean;
 }) {
   const root = useRef<HTMLDivElement>(null);
-  // Safari's own undo changes the text wherever the focus is, by key, menu or shake. While the text is hidden nobody would see it.
-  useEffect(() => {
-    const page = root.current!;
-    const refuse = (event: InputEvent) => {
-      if (event.inputType.startsWith("history") && (event.target as Element).closest("[data-text-place][hidden]")) event.preventDefault();
-    };
-    page.addEventListener("beforeinput", refuse, true);
-    return () => page.removeEventListener("beforeinput", refuse, true);
-  }, []);
+  useEffect(() => keepHiddenText(root.current!), []);
   const home = textTab(layout);
   const tabbed = tabs.length > 1;
   const paper = usePrinting() && tabbed && !frame;

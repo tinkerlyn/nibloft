@@ -392,8 +392,13 @@ const filesOf = (comment: CommentInfo): CommentInfo["files"] => comment.files ??
 /** One with formatting or files. Until the code for it is there, and if it can't be loaded, the text with its signs can be read. */
 function Formatted({ comment, pageId }: { comment: CommentInfo; pageId: string }) {
   const { body, format } = comment;
-  const { module } = usePart(formatted);
-  if (!module) return <PlainText body={body} />;
+  const { module, failure } = usePart(formatted);
+  if (!module)
+    return (
+      <div data-print-wait={failure ? undefined : ""}>
+        <PlainText body={body} />
+      </div>
+    );
   if (format !== "markdown")
     return (
       <>

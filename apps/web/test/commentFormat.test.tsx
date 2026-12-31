@@ -35,10 +35,13 @@ vi.hoisted(() => {
 vi.mock("../src/lib/queries", async (original) => ({
   ...(await original<object>()),
   useUserDirectory: () => ({ data: [{ id: "alice", name: "<b>Alice</b>" }, { id: "ada", name: "Ada" }] }),
-  useLinkedPage: (id: string, source: string) =>
-    id === PAGE && source === "current/comments"
-      ? { title: "Fix login", icon: null, kind: "row", item: { key: "WEB-12", status: { id: "o", name: "Doing", color: "blue", group: "in_progress" } } }
-      : null,
+  useLinkedPage: (id: string, source: string) => ({
+    page:
+      id === PAGE && source === "current/comments"
+        ? { title: "Fix login", icon: null, kind: "row", item: { key: "WEB-12", status: { id: "o", name: "Doing", color: "blue", group: "in_progress" } } }
+        : null,
+    loading: false,
+  }),
 }));
 
 const draw = (body: string, files: CommentFile[] = []) =>
