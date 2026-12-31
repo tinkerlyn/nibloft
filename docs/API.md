@@ -619,6 +619,10 @@ files that you sent for that page and that no other comment has can be named. Th
 whoever can read the comment can open them, no public link shows them, they count towards the storage of the space and
 are deleted with the comment. One that no comment has taken is seen by you alone and deleted after a day.
 
+A comment's `reactions` are signs that people gave it: `{ "sign", "people": [{ "id", "name" }] }`, only those that somebody
+gave. The signs are `thumbs_up`, `thumbs_down`, `heart`, `party`, `smile`, `confused`, `eyes`, `rocket`, `check`, `thanks`,
+`clap` and `thinking`. Each person can give each of them once. Whoever may comment on the page may react.
+
 | Request | What it does |
 | --- | --- |
 | `GET /api/pages/:id/comments` | The page's threads, open ones first, each with its `comments`. |
@@ -631,10 +635,12 @@ are deleted with the comment. One that no comment has taken is seen by you alone
 | `POST /api/comments/threads/:id/resolve` | `{ "resolved": true }` or `false`. |
 | `PATCH /api/comments/:id` | Changes your comment: `{ "body", "format"?, "files"? }`. Without `format` or `files` it keeps what it has; with `files`, those that aren't named are deleted. |
 | `DELETE /api/comments/:id` | Deletes your comment; the last one of a thread deletes the thread. |
+| `PUT /api/comments/:id/reactions/:sign` | Gives a comment a sign: `{ "thread" }`. Again, it changes nothing. |
+| `DELETE /api/comments/:id/reactions/:sign` | Takes yours back. |
 
 People mentioned, and the others taking part in a thread when it gets a reply, receive a notification (in the
 app's Notifications, and on their devices when they turned notifications on). People who watch the page are told of new
-comments there, too. Notifications themselves (`/api/notices`, `/api/comments/notifications`), who watches a page
+comments there, too. The author of a comment is told of its reactions, once for all of them until it is read. Notifications themselves (`/api/notices`, `/api/comments/notifications`), who watches a page
 (`/api/pages/:id/watch`) or a view (`/api/views/:id/watch`) and each user's choices (`/api/account/watching`, `/api/account/watched-views`,
 `/api/account/email`) are for the app only: a token doesn't reach them, as they cover every space.
 

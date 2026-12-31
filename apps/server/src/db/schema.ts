@@ -13,7 +13,7 @@ import {
   text,
   uniqueIndex,
 } from "drizzle-orm/sqlite-core";
-import type { CoverCredit, WatchNoticeKind, WatchPrefs, WatchReason } from "@nibloft/shared";
+import type { CoverCredit, ReactionSign, WatchNoticeKind, WatchPrefs, WatchReason } from "@nibloft/shared";
 import type { PresentationDocument } from "@nibloft/shared/presentation";
 import type { ProseMirrorNode } from "../collab.js";
 import type { HistoryRetentionPreview } from "../history-retention.js";
@@ -1432,6 +1432,22 @@ export const commentAttachments = sqliteTable(
   ],
 );
 
+/** The signs that people gave a comment (comment-reactions.ts), each once by each of them. They go with it. */
+export const commentReactions = sqliteTable(
+  "comment_reactions",
+  {
+    commentId: text("comment_id")
+      .notNull()
+      .references(() => comments.id, { onDelete: "cascade" }),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    sign: text("sign").$type<ReactionSign>().notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [primaryKey({ columns: [t.commentId, t.userId, t.sign] }), index("comment_reactions_user_idx").on(t.userId)],
+);
+
 /** Someone was mentioned in a comment, or a thread they take part in got a reply. */
 export const commentNotifications = sqliteTable(
   "comment_notifications",
@@ -1491,7 +1507,7 @@ export const viewWatches = sqliteTable(
 );
 
 /**
- * Notices of assignments, and of changes and comments of what somebody watches (notices.ts). Mentions and replies have
+ * Notices of assignments, of reactions to somebody's comments, and of changes and comments of what somebody watches (notices.ts). Mentions and replies have
  * tables of their own, `comment_notifications` and `page_mentions`; the inbox shows all of them (inbox.ts).
  */
 export const notifications = sqliteTable(

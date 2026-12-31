@@ -743,6 +743,13 @@
       "when": 1798677887767,
       "tag": "0107_comment_attachments",
       "breakpoints": true
+    },
+    {
+      "idx": 108,
+      "version": "6",
+      "when": 1798679939539,
+      "tag": "0108_comment_reactions",
+      "breakpoints": true
     }
   ]
 }

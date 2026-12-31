@@ -275,3 +275,5 @@ Newest last. Keep this list up to date with each significant change.
   address of a webhook. They can press the buttons as before.
 - 2026-12-31: comments can have pictures and files on the web: paste, drop or pick them, up to ten in a comment. Whoever may comment
   can add them, whoever can read the comment can open them, and they are deleted with it.
+- 2026-12-31: a comment can be given reactions on the web, one of each of twelve signs by each person. Its author gets one notice for
+  all of them.

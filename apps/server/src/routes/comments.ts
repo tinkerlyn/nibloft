@@ -9,12 +9,14 @@ import {
   type EmailKind,
   iconText,
   isCommentPicture,
+  reactionSign,
   replyInput,
   resolveThreadInput,
   t,
   tIn,
   type CommentFile,
   type CommentNotification,
+  type CommentReaction,
   type CommentThread,
   type LinkedPages,
   type Locale,
@@ -23,6 +25,7 @@ import { mentionedIn, pagesLinkedIn, type CommentText } from "@nibloft/shared/co
 import { withoutTokenScope } from "../api-tokens.js";
 import { cleanDeletedAttachments, fetchModeOf, sendAttachment } from "../attachments.js";
 import { discardWaitingFile, giveFiles, readableCommentFile, receiveCommentFile } from "../comment-files.js";
+import { react, reactionsOfComments } from "../comment-reactions.js";
 import {
   commentNames,
   commentTexts,
@@ -157,6 +160,27 @@ export const commentRoutes: FastifyPluginAsync = async (app) => {
     await removeFiles(files.map(({ id }) => id));
     return { thread: left ? listThreads(db, user.id, thread.pageId, thread.id)[0] : null };
   });
+
+  // Whoever may comment may react, also on a locked page. A sign that is given twice, or taken back twice, is so once.
+  for (const [method, given] of [["PUT", true], ["DELETE", false]] as const)
+    app.route<{ Params: { id: string; sign: string } }>({
+      ...{ method, url: "/comments/:id/reactions/:sign" },
+      handler: async (req) => {
+        const user = requireUser(req);
+        const sign = parseBody(reactionSign, req.params.sign);
+        const thread = db.transaction((tx) => {
+          const comment = findComment(tx, req.params.id);
+          if (!comment) throw notFound();
+          const { pageId, id } = commentThread(tx, comment.threadId);
+          // Before "you may not comment here", which would say that there is such a comment.
+          if (!listComments(tx, { userId: user.id, ids: [comment.id] }).length) throw notFound();
+          commentPageAccess(tx, user.id, pageId, true);
+          react(tx, comment, pageId, user.id, sign, given);
+          return { pageId, id };
+        });
+        return { thread: listThreads(db, user.id, thread.pageId, thread.id)[0] };
+      },
+    });
 
   app.get("/comments/notifications", async (req) => {
     const user = requireUser(req);
@@ -333,6 +357,7 @@ export function projectCommentThread(
   list: CommentRow[],
   names: CommentNames,
   files: ReadonlyMap<string, CommentFileRow[]>,
+  reactions?: ReadonlyMap<string, CommentReaction[]>,
 ): CommentThread {
   return {
     id: th.id,
@@ -351,6 +376,7 @@ export function projectCommentThread(
         body: c.body,
         format: c.format,
         files: (files.get(c.id) ?? []).map(toCommentFile),
+        reactions: reactions?.get(c.id) ?? [],
         createdAt: c.createdAt.toISOString(),
         editedAt: c.editedAt?.toISOString() ?? null,
       };
@@ -370,10 +396,8 @@ export function listThreads(db: DbLike, userId: string, pageId: string, onlyThre
   if (!threads.length) return [];
   const list = listComments(db, { userId, threads: threads.map((th) => th.id) }).map(({ row }) => row);
   const names = userNames(db);
-  const files = filesOfComments(
-    db,
-    list.map(({ id }) => id),
-  );
+  const ids = list.map(({ id }) => id);
+  const [files, reactions] = [filesOfComments(db, ids), reactionsOfComments(db, ids)];
   const byThread = new Map<string, typeof list>();
   for (const comment of list) {
     const thread = byThread.get(comment.threadId);
@@ -381,7 +405,7 @@ export function listThreads(db: DbLike, userId: string, pageId: string, onlyThre
     else byThread.set(comment.threadId, [comment]);
   }
   return threads
-    .map((th) => projectCommentThread(th, byThread.get(th.id) ?? [], names, files))
+    .map((th) => projectCommentThread(th, byThread.get(th.id) ?? [], names, files, reactions))
     .sort((a, b) => Number(!!a.resolvedAt) - Number(!!b.resolvedAt));
 }
 

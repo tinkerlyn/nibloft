@@ -1,5 +1,5 @@
 import { setImmediate as nextTurn } from "node:timers/promises";
-import { formatDate, iconText, intlLocale, t, tIn, type DateOrder, type Locale, type MessageKey, type Notice, type NoticeGroup } from "@nibloft/shared";
+import { COMMENT_REACTIONS, formatDate, iconText, intlLocale, t, tIn, type DateOrder, type Locale, type MessageKey, type Notice, type NoticeGroup } from "@nibloft/shared";
 import { sql } from "drizzle-orm";
 import type { Db } from "./db/index.js";
 import type { EventHandler } from "./event-handlers.js";
@@ -77,6 +77,8 @@ async function itemsOf(db: Db, userId: string, batch: string) {
 function without(notice: Notice, prefs: { assigned: boolean; watched: boolean }, watching: boolean, watched: (views: string[]) => Set<string>): Notice | null {
   if (notice.kind === "assigned" && prefs.assigned) return notice;
   if (!prefs.watched) return null;
+  // Of their own comment, but on a page like any other: whoever stopped watching it wants no e-mail from there.
+  if (notice.kind === "reaction") return watching ? notice : null;
   const still = watched((notice.views ?? []).map(({ id }) => id));
   const views = notice.views?.filter(({ id }) => still.has(id));
   const { status, due, assignees, comment, added, ...rest } = notice;
@@ -90,11 +92,17 @@ const importedSentence = (locale: Locale, name: string | null, count: number, wh
 
 /** The same words as in the inbox (`InboxPage.tsx`), after the item they are about. */
 function noticeMail(group: NoticeGroup, notice: Notice, locale: Locale, order: DateOrder | null): Notification {
-  const { actorName: name, status, due, assignees, comment, items, views } = notice;
-  const kind = notice.kind as "assigned" | "added" | "entered" | "status" | "due" | "assignee" | "comment";
+  const { actorName: name, status, due, assignees, comment, items, views, reactions } = notice;
+  const kind = notice.kind as "assigned" | "added" | "entered" | "status" | "due" | "assignee" | "comment" | "reaction";
   const count = comment?.count ?? 1;
   const text = (key: MessageKey, params?: Record<string, string | number>) => tIn(locale, key, params);
-  const what = items ? importedSentence(locale, name, items, kind === "entered" ? "importedView" : "imported") : name ? text(`notices.by.${kind}`, { name, count }) : text(`notices.no.${kind}`, { count });
+  const what = items
+    ? importedSentence(locale, name, items, kind === "entered" ? "importedView" : "imported")
+    : reactions && reactions.people > 1
+      ? text("notices.peopleReacted", { count: reactions.people })
+      : name
+        ? text(`notices.by.${kind}`, { name, count })
+        : text(`notices.no.${kind}`, { count });
 
   /** What changed is said before the values unless the title says it. */
   const change = (about: "status" | "due", before: string, after: string) => `${kind === about ? "" : `${text(`notices.no.${about}`)}: `}${before} → ${after}`;
@@ -111,11 +119,12 @@ function noticeMail(group: NoticeGroup, notice: Notice, locale: Locale, order: D
     ...(due ? [change("due", date(due.before), date(due.after))] : []),
     ...(assignees && kind !== "assigned" ? people("added") : []),
     ...(assignees ? people("removed") : []),
+    ...(reactions?.signs ?? []).map(({ sign, names }) => `${COMMENT_REACTIONS[sign]} ${names.join(", ")}`),
     ...(comment ? [comment.excerpt] : []),
   ];
   return {
     title: `${iconText(group.icon)}${linkLabel(group.title || text("common.untitled"), group.key ?? undefined)} – ${what}`,
-    body: [lines.join("\n"), kind === "assigned" || kind === "entered" ? "" : text("notices.youWatch")].filter(Boolean).join("\n\n"),
+    body: [lines.join("\n"), ["assigned", "entered", "reaction"].includes(kind) ? "" : text("notices.youWatch")].filter(Boolean).join("\n\n"),
     url: `/page/${group.pageId}${comment ? `?comment=${comment.threadId}` : ""}`,
   };
 }

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { ReactionSign } from "./comments.js";
 import type { DatabaseViewInfo, DateValue, SelectOption } from "./databases.js";
 
 /** Watching pages and rows, and the inbox (docs/TRACKER_CONTRACTS.md, "Watching and notices"). */
@@ -39,8 +40,8 @@ export interface WatchedView {
   page: { id: string; title: string } | null;
 }
 
-/** What a notice of watching or of an assignment can be about, the strongest first. */
-export const WATCH_NOTICE_KINDS = ["assigned", "added", "entered", "status", "due", "assignee", "comment"] as const;
+/** What a notice of watching, of an assignment or of reactions to a comment can be about, the strongest first. */
+export const WATCH_NOTICE_KINDS = ["assigned", "added", "entered", "status", "due", "assignee", "comment", "reaction"] as const;
 export type WatchNoticeKind = (typeof WATCH_NOTICE_KINDS)[number];
 /** Mentions, replies and reminders have been there longer. The iPad knows only these (`mobile-personal.ts`). */
 export type NoticeKind = WatchNoticeKind | "mention" | "reply" | "page_mention" | "reminder";
@@ -66,8 +67,10 @@ export interface Notice {
   due?: { before: DateValue | null; after: DateValue | null };
   /** Who was added as responsible and who isn't any more. `others`: how many of them the reader doesn't know. */
   assignees?: Record<"added" | "removed", { names: string[]; others: number }>;
-  /** The latest of the comments it tells of, and how many there are. */
+  /** The latest of the comments it tells of, and how many there are. Of reactions: the reader's comment that has them. */
   comment?: { threadId: string; excerpt: string; count: number };
+  /** Those that the comment still has, by sign, with who gave each. `people`: how many in all. */
+  reactions?: { people: number; signs: { sign: ReactionSign; names: string[] }[] };
   /** Somebody added them to those who watch it. */
   added?: true;
   /** It came into these views, which they watch. Only those they can still open. */

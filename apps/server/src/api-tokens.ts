@@ -141,6 +141,7 @@ const ALLOWED: [methods: string, path: RegExp][] = [
   ["POST", /^\/api\/comments\/threads\/[^/]+\/(replies|resolve)$/],
   // A comment by its id; "notifications" (the user's own, from every space) stays out of a token's reach.
   ["PATCH DELETE", /^\/api\/comments\/(?!notifications$)[^/]+$/],
+  ["PUT DELETE", /^\/api\/comments\/[^/]+\/reactions\/[^/]+$/],
   ["GET PUT DELETE", /^\/api\/pages\/[^/]+\/recurrence$/],
   ["PUT DELETE", /^\/api\/automations\/[^/]+$/],
   ["POST", /^\/api\/automations\/[^/]+\/enabled$/],
