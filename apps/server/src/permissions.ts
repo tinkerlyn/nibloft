@@ -562,6 +562,34 @@ const historyQuery = `
       WHERE p.scope_row_id IN (SELECT id FROM mine))
   SELECT min(since) FROM run`;
 
+/** `historyStart` of many pages for one person, each looked up once. */
+export function historyStarts(db: DbLike, userId: string): (pageId: string) => number | null {
+  const found = new Map<string, number | null>();
+  return (pageId) => {
+    let start = found.get(pageId);
+    if (start === undefined) found.set(pageId, (start = historyStart(db, userId, pageId)));
+    return start;
+  };
+}
+
+/**
+ * Whether somebody may know what the API tokens of others are called that wrote on a page: not on a row, or below one, of a
+ * database that they don't have the whole of. A name can say who the others are.
+ */
+export function mayNameTokens(db: DbLike, userId: string, pageId: string): boolean {
+  if (!partialDatabases.on) return true;
+  const databases = getChain(db, pageId).filter(({ id, kind }) => kind === "database" && id !== pageId);
+  const role = pageRolesForReaders(
+    db,
+    [userId],
+    databases.map(({ id }) => id),
+  );
+  return databases.every(({ id }) => atLeast(role(userId, id), "viewer"));
+}
+
+/** Whether others have access to a page through one above it that somebody can't open, of which they'd learn nothing otherwise. */
+export const sharedFromAbove = (chain: ChainEntry[], canRead: (id: string) => boolean) => partialDatabases.on && chain.some(({ id }) => !canRead(id));
+
 /** The column by which a database's rows are read by those who have only a project of theirs. Null: it has none. */
 export const accessColumnOf = (db: DbLike, databaseId: string) =>
   kept<[string], string>(db, "SELECT property_id FROM access_columns WHERE database_id = ?").pluck().get(databaseId) ?? null;

@@ -31,8 +31,10 @@ import {
   commentTexts,
   commentToStore,
   filesOfComments,
+  givenThread,
   listComments,
   noteCommentLinks,
+  threadsGiven,
   toCommentFile,
   type CommentFileRow,
   type CommentNames,
@@ -44,7 +46,7 @@ import { assertDocumentBody } from "../page-types.js";
 import { listPageMentions } from "../mentions.js";
 import { HttpError, notFound, parseBody, requireUser } from "../http.js";
 import { linkedPages, linksQuery } from "../item-links.js";
-import { getPageRole, requirePageRole } from "../permissions.js";
+import { getPageRole, historyStart, requirePageRole } from "../permissions.js";
 import { avatarUrl } from "../users.js";
 import type { DbLike } from "../db/index.js";
 import { personalEventRecipients } from "../mobile/personal/recipients.js";
@@ -115,8 +117,7 @@ export const commentRoutes: FastifyPluginAsync = async (app) => {
 
   app.post<{ Params: { threadId: string } }>("/comments/threads/:threadId/replies", async (req) => {
     const user = requireUser(req);
-    const thread = commentThread(db, req.params.threadId);
-    commentPageAccess(db, user.id, thread.pageId, true);
+    const thread = threadForReader(db, user.id, req.params.threadId, true);
     const { files, ...sent } = parseBody(replyInput, req.body);
     const input = { files, ...commentToStore(sent, app.config.appUrl, files) };
     await deliverCommentPushes(app, db.transaction((tx) => [...replyToThread(tx, thread, user.id, input, requestChange(req).depth).notifications]));
@@ -125,17 +126,14 @@ export const commentRoutes: FastifyPluginAsync = async (app) => {
 
   app.post<{ Params: { threadId: string } }>("/comments/threads/:threadId/resolve", async (req) => {
     const user = requireUser(req);
-    const thread = commentThread(db, req.params.threadId);
-    commentPageAccess(db, user.id, thread.pageId, true);
+    const thread = threadForReader(db, user.id, req.params.threadId, true);
     const { resolved } = parseBody(resolveThreadInput, req.body);
     setThreadResolved(db, thread.id, user.id, resolved);
     return { thread: listThreads(db, user.id, thread.pageId, thread.id)[0] };
   });
 
   function requireOwnComment(userId: string, commentId: string) {
-    const comment = findComment(db, commentId);
-    if (!comment) throw notFound();
-    return ownComment(db, userId, comment);
+    return ownComment(db, userId, findComment(db, commentId));
   }
 
   app.patch<{ Params: { id: string } }>("/comments/:id", async (req) => {
@@ -158,7 +156,8 @@ export const commentRoutes: FastifyPluginAsync = async (app) => {
     const { comment, thread } = requireOwnComment(user.id, req.params.id);
     const { left, files } = db.transaction((tx) => ({ files: filesOfComments(tx, [comment.id]).get(comment.id) ?? [], left: deleteComment(tx, comment) }));
     await removeFiles(files.map(({ id }) => id));
-    return { thread: left ? listThreads(db, user.id, thread.pageId, thread.id)[0] : null };
+    // Null also if only comments are left that they aren't given: that there are some isn't theirs to know.
+    return { thread: (left && listThreads(db, user.id, thread.pageId, thread.id)[0]) || null };
   });
 
   // Whoever may comment may react, also on a locked page. A sign that is given twice, or taken back twice, is so once.
@@ -209,13 +208,23 @@ export function commentThread(db: DbLike, threadId: string) {
   return thread;
 }
 
+/** The thread, for somebody who is given some of it: any other is answered like one that isn't there, before all else. */
+export function threadForReader(db: DbLike, userId: string, threadId: string, write: boolean) {
+  const thread = givenThread(db, userId, commentThread(db, threadId));
+  if (!thread) throw notFound();
+  commentPageAccess(db, userId, thread.pageId, write);
+  return thread;
+}
+
 export function findComment(db: DbLike, id: string) {
   return db.select().from(comments).where(eq(comments.id, id)).get();
 }
 
-/** Only its author changes or deletes a comment. */
-export function ownComment(db: DbLike, userId: string, comment: CommentRow, checkPage = commentPageAccess) {
+/** Only its author changes or deletes a comment. One that isn't there, and one that they aren't given, are `missing` alike. */
+export function ownComment(db: DbLike, userId: string, comment: CommentRow | undefined, checkPage = commentPageAccess, missing = notFound) {
+  if (!comment) throw missing();
   const thread = commentThread(db, comment.threadId);
+  if (historyStart(db, userId, thread.pageId) && !listComments(db, { userId, ids: [comment.id] }).length) throw missing();
   checkPage(db, userId, thread.pageId, true);
   if (comment.authorId !== userId) throw new HttpError(403, "forbidden", t("error.notYourComment"));
   return { comment, thread };
@@ -315,6 +324,8 @@ function* commentPushes(db: DbLike, commentId: string, authorId: string, comment
   for (const [userId, kind] of targets) {
     const target = names.get(userId);
     if (!target || kind === "reminder" || !atLeast(getPageRole(db, userId, thread.pageId), "viewer")) continue;
+    // Changed to name somebody who isn't given it: it is from before the item came to them.
+    if (!listComments(db, { userId, ids: [commentId] }).length) continue;
     const inserted = db
       .insert(commentNotifications)
       .values({ id: randomUUID(), userId, commentId, kind })
@@ -386,15 +397,18 @@ export function projectCommentThread(
 
 /** A page's threads (or one of them), the open ones first, each with its comments in order. */
 export function listThreads(db: DbLike, userId: string, pageId: string, onlyThread?: string, limit = -1): CommentThread[] {
+  const start = historyStart(db, userId, pageId);
+  if (start === null) return [];
   const threads = db
     .select()
     .from(commentThreads)
-    .where(onlyThread ? and(eq(commentThreads.pageId, pageId), eq(commentThreads.id, onlyThread)) : eq(commentThreads.pageId, pageId))
+    .where(and(eq(commentThreads.pageId, pageId), onlyThread ? eq(commentThreads.id, onlyThread) : undefined, threadsGiven(userId, start)))
     .orderBy(asc(commentThreads.createdAt))
     .limit(limit)
-    .all();
+    .all()
+    .flatMap((thread) => givenThread(db, userId, thread, start) ?? []);
   if (!threads.length) return [];
-  const list = listComments(db, { userId, threads: threads.map((th) => th.id) }).map(({ row }) => row);
+  const list = listComments(db, { userId, threads: threads.map((th) => th.id), start }).map(({ row }) => row);
   const names = userNames(db);
   const ids = list.map(({ id }) => id);
   const [files, reactions] = [filesOfComments(db, ids), reactionsOfComments(db, ids)];

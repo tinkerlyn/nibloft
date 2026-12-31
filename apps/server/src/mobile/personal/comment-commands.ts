@@ -26,9 +26,7 @@ function commentWritePage(db: DbLike, userId: string, pageId: string) {
 }
 
 function ownedComment(db: DbLike, userId: string, commentId: string) {
-  const comment = findComment(db, commentId);
-  if (!comment) throw deletedPersonalTarget();
-  return ownComment(db, userId, comment, commentWritePage);
+  return ownComment(db, userId, findComment(db, commentId), commentWritePage, deletedPersonalTarget);
 }
 
 function receipt(db: DbLike, userId: string, id: string) {

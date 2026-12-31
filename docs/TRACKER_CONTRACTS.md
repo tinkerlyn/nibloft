@@ -712,7 +712,9 @@ gives the same blocks. Nothing makes HTML of a comment: the web draws the blocks
   stored. `comment_links` has the targets of each comment, written with it (`noteCommentLinks`) and gone with it; `listBacklinks`
   adds the pages of the comments that a person may read, from the time their part of the page's history begins.
 - *Comments are listed by one function*, `listComments` (`apps/server/src/comments.ts`): for the panel, the iPad's two copies,
-  the activity list, notices, their e-mails and backlinks. C28.6 puts `historyStart` there.
+  the activity list, notices, their e-mails and backlinks. It gives those from `historyStart` on, and the reader's own whenever
+  they wrote them. Whoever asks for one comment, its files or a thread asks `givenThread` or `threadForReader`: what isn't given
+  is "not found", also with a right to write. See "The past" in "Partial readers".
 - *Without its formatting* a comment is `commentAsText`, by `commentTexts` for a reader, and within the spaces of the token that
   asks (what is made for somebody else goes through `withoutTokenScope`): notices, push, e-mail, the activity list and
   backlinks. The signs of bold, italic, code and links go; those of lists and quotes stay. A page is its key and title, or 🔒.
@@ -879,7 +881,9 @@ first, for the browser, API tokens and, since C6.2, devices (discovery flag `dat
   1. The role on the row (`requirePageRole`). Else 404, as for a page that isn't there. The same for pages that are no rows.
   2. The time: nothing before `historyStart`. Of the line with which the row came to the reader, only the column that gives
      access is told, since the other cells changed while the row wasn't theirs. A version of the text counts only when
-     the one before it is from their time too: it says who edited since that one. A comment counts by its own time.
+     the one before it is from their time too: it says who edited since that one. A comment counts by its own time, and says
+     "commented" instead of "replied" where the beginning of its thread isn't given. A link to an item is told of from when that
+     item was theirs, too.
   3. Each value. Columns are those the row itself is sent with (`readableColumns`, `narrowedToRow`); each related row is
      checked by itself; option names are those the column is sent with. See "Partial readers" for what is gone.
 - *Nothing says that something is missing.* An entry with nothing left isn't sent. The pages are counted after that, so each is
@@ -892,8 +896,9 @@ first, for the browser, API tokens and, since C6.2, devices (discovery flag `dat
   second to a second, and nobody else waits longer than about 0.1 s.
 - *Numbers the server gives* (`unique_id`) are left out for everybody: they'd name the key in the former project.
 - *Who did it.* `person` is responsible, `via` carried it out. The name of an automation goes to editors of its database, that
-  of a button to who is sent its column; those of tokens and plugins to everybody, as in the versions of a page. For C28.6:
-  the name of a token only for its owner and for who has a role on the whole database, here and in the versions together.
+  of a button to who is sent its column, that of a plugin to everybody. That of a token goes to its owner and to who has the whole of
+  every database above the page (`mayNameTokens`), here and in the versions of a page; others get `agent: ""` or
+  `via.name: null`, and are shown "via the API".
 - *Sentences* are made by `activityLine` (`@nibloft/shared/activity`), from the kind, the source and the cells, for every app.
   It gives keys of texts, not texts. **A new kind or source needs its sentence there**, and a line in the test beside it.
 - *Live.* No event of its own: the web asks again when the row, a comment on it or the reader's rights change, and only
@@ -1648,7 +1653,10 @@ do.
 | `partVersion(part, place)` | The tag of a part's answer, made from nothing but what is in it. Ask it before `loadPart` | C28.3 |
 | `viewOfPart`, `settingsFromPart`, `asSent` | A view by its id, or "not found"; settings somebody with a part saves for a view; that view as they get it | C28.3 |
 | `getPageRole`, `roleFromChain`, `pageRolesFromChains` | The role on a page, through shares and projects | C28.1 |
-| `historyStart(db, userId, pageId)` | From when on somebody may see an item's past, in milliseconds; 0 = everything | C28.2 |
+| `historyStart(db, userId, pageId)`, `historyStarts` for several | From when on somebody may see an item's past, in milliseconds; 0 = everything, null = nothing. For a page below an item, that of the item | C28.2, C28.6 |
+| `listComments`, `givenThread` (`comments.ts`), `threadForReader` (`routes/comments.ts`) | The comments somebody is given, and a thread as they are given it | C28.6 |
+| `listVersions(db, userId, pageId)`, `requireVersion` (`history.ts`) | The versions somebody is given. `getSnapshot` asks nothing: for the server itself | C28.6 |
+| `projectHistory`, `showEarlierHistory` (`access-columns.ts`) | From when on people with only the project see an item's past, for who may show them all of it; and doing that. C28.9 offers it after a move | C28.6 |
 | `entranceOf(db, rowId, databaseId, start)` | The line of the record with which an item came to somebody whose past of it begins at `start`: what it was before isn't theirs | C10.1 |
 | `setAccessColumn(tx, userId, databaseId, propertyId, { earlierHistory })` | The only one that writes which column gives access. Refuses while `partialDatabases` is off | C28.1; its route in C28.9 |
 
@@ -1696,7 +1704,17 @@ type DatabaseAccess =
 - *Links*: the choice of a new target is checked, the server's tidying up isn't. The other side is always written, also
   in hidden rows, and the answer doesn't mention it.
 - *The past* of an item reached only through a project begins when it entered a project they may read: versions,
-  activity, comments, time in status, notices.
+  activity, comments with their files and reactions, time in status, notices about any of these. What they wrote themselves is
+  always there. A thread that is older is given without its quote, and as begun and, if it was resolved then, resolved when the item
+  came, by nobody: somebody may have answered in it since. What the item is *now* isn't the past: its text and cells, its files, tasks and
+  reminders in the text.
+- Nothing tells that there was more: no number, no "next page", no version that names who edited before the first one given. Only
+  the anchor of an older thread stays, since the text has the mark anyway.
+- Notices are cut in two places: `linesOf` (`inbox.ts`), for every list and number in the browser, and `laterItems`
+  (`mobile/personal/sidebar.ts`), for the number on the iPad's icon, which has a query of its own.
+  Both go by when a comment was written, not by when somebody was told of it. A push asks again before it is sent.
+- Lists of threads leave out what isn't given in SQL (`threadsGiven`), so that they don't take longer for it, and pass the `start`
+  they know on to `listComments` instead of looking it up for each thread.
 - Who can read a page is asked of the view `effective_page_access`. No new SQL reads `page_permissions`,
   `page_group_permissions` or `effective_page_permissions` for that: `access-sources.test.ts` (server) fails until the
   use is on its list, with the reason.
@@ -1713,7 +1731,8 @@ type DatabaseAccess =
   A migration that makes `pages` anew, or replaces its triggers, puts back those of `src/db/row-scopes.ts` (server).
 - The times of a row only go up. `since` equals the `until` before it exactly when the row went straight from one project
   to the other; after any gap it is later.
-- `partialDatabases`, a constant, stays off until C28.11. It is asked in `databaseAccess`, in `setAccessColumn`, and for writing
+- `partialDatabases`, a constant, stays off until C28.11. It is asked in `databaseAccess`, in `setAccessColumn`, for the names of
+  tokens and "others have access" in `permissions.ts`, for earlier history in `access-columns.ts`, and for writing
   in `row-rights.ts` and nowhere else (`access-sources.test.ts`). What only *removes* something from an answer doesn't wait for it.
 
 **What is left out**

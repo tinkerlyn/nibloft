@@ -4,7 +4,7 @@ import type { DbLike } from "../../db/index.js";
 import { pageTasks, reminders, type comments } from "../../db/schema.js";
 import { HttpError } from "../../http.js";
 import { requirePageRole } from "../../permissions.js";
-import { commentPageAccess, commentThread } from "../../routes/comments.js";
+import { threadForReader, type commentThread } from "../../routes/comments.js";
 import type { createRevisions } from "../commands/revisions.js";
 import { personalTarget } from "./revisions.js";
 import { taskAssignees } from "./task-assignees.js";
@@ -49,9 +49,7 @@ export function indexedTaskIdentity(db: DbLike, pageId: string, position: number
 }
 
 export function threadAccess(db: DbLike, userId: string, id: string, write: boolean) {
-  const thread = commentThread(db, id);
-  commentPageAccess(db, userId, thread.pageId, write);
-  return thread;
+  return threadForReader(db, userId, id, write);
 }
 
 export function threadState(db: DbLike, revisions: Revisions, thread: ReturnType<typeof commentThread>, commentId?: string) {
@@ -59,8 +57,13 @@ export function threadState(db: DbLike, revisions: Revisions, thread: ReturnType
     SELECT created_at, id FROM mobile_personal_thread_events
     WHERE thread_id = ${thread.id} AND kind IN ('resolve', 'reopen') ORDER BY seq DESC LIMIT 1
   `);
-  return personalTarget(db, revisions, "thread", thread.id, thread.createdAt.getTime(), {
-    resolved: { value: !!thread.resolvedAt, clock: event?.created_at ?? 0, identity: event?.id },
+  const created = thread.createdAt.getTime();
+  return personalTarget(db, revisions, "thread", thread.id, created, {
+    // Never older than the thread, which for some begins later (`givenThread`). That it was resolved and opened again before is of its past.
+    resolved:
+      event && (thread.resolvedAt || event.created_at >= created)
+        ? { value: !!thread.resolvedAt, clock: Math.max(event.created_at, created), identity: event.id }
+        : { value: !!thread.resolvedAt, clock: 0 },
     ...(commentId === undefined ? {} : { commentId: { value: commentId, clock: 0 } }),
   });
 }

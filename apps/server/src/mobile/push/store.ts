@@ -2,7 +2,8 @@ import { sql } from "drizzle-orm";
 import { atLeast, MOBILE_CLIENT_ID } from "@nibloft/shared";
 import type { PushAlertKind } from "@nibloft/mobile-push-contract";
 import type { Db, DbLike } from "../../db/index.js";
-import { getPageRole } from "../../permissions.js";
+import { listComments } from "../../comments.js";
+import { getPageRole, historyStart } from "../../permissions.js";
 import { eligibleDeviceUser } from "../sessions/store.js";
 import { personalEventRecipients } from "../personal/recipients.js";
 
@@ -87,15 +88,17 @@ export function eventDestination(db: Db, event: PushEvent, unread: boolean): Pus
   }
   if (event.is_page_mention) {
     const row = sql
-      .prepare<[string, string, number], { pageId: string; mentionId: string }>(
+      .prepare<[string, string, number], { pageId: string; mentionId: string; at: number }>(
         `
-      SELECT page_id AS pageId, id AS mentionId FROM page_mentions
+      SELECT page_id AS pageId, id AS mentionId, created_at AS at FROM page_mentions
       WHERE id = ? AND user_id = ? AND (? = 0 OR read_at IS NULL)
     `,
       )
       .get(event.source_id, event.user_id, Number(unread));
-    if (row && atLeast(getPageRole(db, event.user_id, row.pageId), "viewer")) return row;
-    return undefined;
+    // Also if the page went out of their project and came back meanwhile: what was said before isn't theirs then.
+    if (!row || !atLeast(getPageRole(db, event.user_id, row.pageId), "viewer") || row.at < (historyStart(db, event.user_id, row.pageId) ?? Infinity))
+      return undefined;
+    return { pageId: row.pageId, mentionId: row.mentionId };
   }
   const row = sql
     .prepare<[string, string, string, number], { pageId: string; threadId: string; commentId: string }>(
@@ -106,7 +109,8 @@ export function eventDestination(db: Db, event: PushEvent, unread: boolean): Pus
   `,
     )
     .get(event.source_id, event.user_id, event.kind === "mention" ? "mention" : "reply", Number(unread));
-  if (row && atLeast(getPageRole(db, event.user_id, row.pageId), "viewer")) return row;
+  if (row && atLeast(getPageRole(db, event.user_id, row.pageId), "viewer") && listComments(db, { userId: event.user_id, ids: [row.commentId] }).length)
+    return row;
   return undefined;
 }
 

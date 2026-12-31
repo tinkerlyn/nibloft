@@ -1,6 +1,6 @@
 import { assertDocumentBody, assertPageTypeUnspecified, isTypedPage } from "./page-types.js";
 import { randomUUID } from "node:crypto";
-import { and, desc, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, gte, inArray } from "drizzle-orm";
 import { withPageTitles, type PageVersion } from "@nibloft/shared";
 import type { DbLike } from "./db/index.js";
 import { pages, pageSnapshots, users } from "./db/schema.js";
@@ -8,7 +8,7 @@ import type { ProseMirrorNode } from "./collab.js";
 import { notFound } from "./http.js";
 import { assertUnlocked } from "./locks.js";
 import { documentLinks } from "./item-links.js";
-import { requirePageRole } from "./permissions.js";
+import { historyStart, mayNameTokens, requirePageRole } from "./permissions.js";
 import { currentTokenScope } from "./api-tokens.js";
 
 /** Minimum time between two versions made while editing. */
@@ -82,7 +82,16 @@ export function pruneSnapshots(db: DbLike, pageId: string, now = new Date()) {
       .run();
 }
 
-export function listVersions(db: DbLike, pageId: string, page?: { offset: number; limit: number }): PageVersion[] {
+/** Those of a page that somebody may see: an item that came into their project later has none from before (`historyStart`). */
+const versionsFor = (pageId: string, start: number | null) =>
+  and(eq(pageSnapshots.pageId, pageId), start === 0 ? undefined : gte(pageSnapshots.createdAt, new Date(start ?? 8.64e15)));
+
+export function listVersions(db: DbLike, userId: string, pageId: string, page?: { offset: number; limit: number }): PageVersion[] {
+  const start = historyStart(db, userId, pageId);
+  const theirs = versionsFor(pageId, start);
+  // A version says who edited since the one before it. Of the first one they see, that can be from before their time.
+  const first = start === 0 ? undefined : db.select({ id: pageSnapshots.id }).from(pageSnapshots).where(theirs).orderBy(pageSnapshots.createdAt).limit(1).get();
+  const names = mayNameTokens(db, userId, pageId);
   const query = db
     .select({
       id: pageSnapshots.id,
@@ -93,11 +102,11 @@ export function listVersions(db: DbLike, pageId: string, page?: { offset: number
       agent: pageSnapshots.agent,
     })
     .from(pageSnapshots)
-    .where(eq(pageSnapshots.pageId, pageId))
+    .where(theirs)
     .orderBy(...(page ? [desc(pageSnapshots.createdAt), desc(pageSnapshots.id)] : [desc(pageSnapshots.createdAt)]));
   const rows = page ? query.limit(page.limit).offset(page.offset).all() : query.all();
   const ids = [...new Set(rows.flatMap((r) => r.authors))];
-  const names = new Map(
+  const people = new Map(
     ids.length
       ? db
           .select({ id: users.id, name: users.name })
@@ -111,11 +120,15 @@ export function listVersions(db: DbLike, pageId: string, page?: { offset: number
     id: r.id,
     createdAt: r.createdAt.toISOString(),
     title: r.title,
-    authors: r.authors.filter((id) => names.has(id)).map((id) => ({ id, name: names.get(id)! })),
-    restoredFrom: r.restoredFrom?.toISOString() ?? null,
-    agent: r.agent,
+    authors: r.id === first?.id ? [] : r.authors.filter((id) => people.has(id)).map((id) => ({ id, name: people.get(id)! })),
+    restoredFrom: r.restoredFrom && start !== null && r.restoredFrom.getTime() >= start ? r.restoredFrom.toISOString() : null,
+    agent: agentFor(userId, names, r),
   }));
 }
+
+/** What a version is marked with: the name of the token that wrote it, for its owner and who may know it, else "". Null: nothing. */
+export const agentFor = (userId: string, names: boolean, { agent, authors }: { agent: string | null; authors: string[] }) =>
+  agent && (names || authors.includes(userId)) ? agent : agent && "";
 
 /** After an app or agent wrote a page's content with a token, keeps that content as a version marked with the token's name. */
 export function recordAgentVersion(db: DbLike, pageId: string, content: ProseMirrorNode, userId: string) {
@@ -123,12 +136,24 @@ export function recordAgentVersion(db: DbLike, pageId: string, content: ProseMir
   if (scope) recordSnapshot(db, pageId, { content, authors: [userId], agent: scope.name, force: true });
 }
 
+/** For the server itself. Whoever reads one is asked for in `requireVersion`. */
 export function getSnapshot(db: DbLike, pageId: string, id: string) {
   return db
     .select()
     .from(pageSnapshots)
     .where(and(eq(pageSnapshots.pageId, pageId), eq(pageSnapshots.id, id)))
     .get();
+}
+
+/** A version, for somebody who may read the page. One from before their past of it begins is unknown like one that never was. */
+export function requireVersion(db: DbLike, userId: string, pageId: string, id: string) {
+  const found = db
+    .select()
+    .from(pageSnapshots)
+    .where(and(versionsFor(pageId, historyStart(db, userId, pageId)), eq(pageSnapshots.id, id)))
+    .get();
+  if (!found) throw notFound();
+  return found;
 }
 
 /** An older version as a person reads it: its links with what their pages show now, for those this person may see. */
@@ -149,9 +174,7 @@ export function prepareHistoryRestore(db: DbLike, userId: string, id: string, ve
   assertPageTypeUnspecified(body);
   if (page.kind === "database") throw notFound();
   assertUnlocked(page);
-  const snapshot = getSnapshot(db, id, versionId);
-  if (!snapshot) throw notFound();
-  return { page, snapshot };
+  return { page, snapshot: requireVersion(db, userId, id, versionId) };
 }
 
 /** `content`: the page's body as the restore wrote it, which can hold more than the version (a link's missing attributes). */

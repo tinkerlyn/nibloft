@@ -290,3 +290,5 @@ Newest last. Keep this list up to date with each significant change.
   is offered nothing that belongs to other projects.
 - 2026-12-31: an edited cell in a large database reaches the iPad sooner, also with columns for people: the server works out the rows
   that change and the people they name, no longer the whole database.
+- 2026-12-31: prepared, and still switched off: whoever has only one project sees the versions, comments and activity of an item from
+  when it came into that project, and the owner can show them what was before.

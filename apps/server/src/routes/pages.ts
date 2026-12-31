@@ -30,7 +30,7 @@ import { linkDatabases, takesOver, validViewChoice } from "../public-views.js";
 import { groups, invitations, pageGroupPermissions, pagePermissions, pages, publicLinks, users } from "../db/schema.js";
 import { findGrantGroup, groupFitsWorkspace, memberCounts, requireGrantGroup } from "../groups.js";
 import { HttpError, notFound, parseBody, requireUser } from "../http.js";
-import { getChain, getPageRole, grantedPageWorkspaceReader, isTrashed, memberWorkspaceIds, pageGrantsOf, pageReader, requirePageRole } from "../permissions.js";
+import { getChain, getPageRole, grantedPageWorkspaceReader, isTrashed, memberWorkspaceIds, pageGrantsOf, pageReader, requirePageRole, sharedFromAbove } from "../permissions.js";
 import { listViews } from "../databases.js";
 import { getPageMeta, pageMeta, listDescendants, treePages, nextPosition, sortPages, toSummary } from "../pages.js";
 import { documentPageReferenceIds, t, withPageTitles, type LinkedPages } from "@nibloft/shared";
@@ -42,16 +42,17 @@ import { readFileBody } from "../file-pages.js";
 import { recordVisit } from "../home.js";
 import { copyTree } from "../templates.js";
 import { syncReminders } from "../reminders.js";
+import { projectHistory } from "../access-columns.js";
 import { activityQuery, listActivity } from "../activity.js";
 import { listBacklinks } from "../backlinks.js";
 import {
   finishHistoryRestore,
-  getSnapshot,
   listVersions,
   prepareHistoryRestore,
   recordAgentVersion,
   recordSnapshot,
   requireHistoryPage,
+  requireVersion,
   shownSnapshot,
 } from "../history.js";
 import { appendContent, hasLinkLine, linkChildPage, unlinkChildPage, readContent, writeContent, writeInitialContent, type ProseMirrorNode } from "../collab.js";
@@ -281,14 +282,13 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
   app.get<{ Params: { id: string } }>("/:id/history", async (req) => {
     const user = requireUser(req);
     requireHistoryPage(db, user.id, req.params.id, "viewer");
-    return { versions: listVersions(db, req.params.id) };
+    return { versions: listVersions(db, user.id, req.params.id), ...projectHistory(db, user.id, req.params.id) };
   });
 
   app.get<{ Params: { id: string; versionId: string } }>("/:id/history/:versionId", async (req) => {
     const user = requireUser(req);
     requireHistoryPage(db, user.id, req.params.id, "viewer");
-    const snapshot = getSnapshot(db, req.params.id, req.params.versionId);
-    if (!snapshot) throw notFound();
+    const snapshot = requireVersion(db, user.id, req.params.id, req.params.versionId);
     return { ...shownSnapshot(db, user.id, snapshot), title: snapshot.title };
   });
 
@@ -518,7 +518,9 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
     const team = role === "full" && scope.teamId && activeTeamRole(db, scope.teamId, user.id)
       ? { id: scope.teamId, grantsOnly: scope.restricted }
       : undefined;
-    return { shares, groupShares: isGuest(user) ? [] : groupShares, pendingGuests, guestsAllowed: guestsAllowedIn(db, page.workspaceId), ...(team && { team }) };
+    // Whoever manages the sharing is told that others have access, not who, nor by which page.
+    const othersAbove = role === "full" && sharedFromAbove(ancestry, canRead);
+    return { shares, groupShares: isGuest(user) ? [] : groupShares, pendingGuests, guestsAllowed: guestsAllowedIn(db, page.workspaceId), ...(team && { team }), ...(othersAbove && { othersAbove }) };
   });
 
   // Shares the page (and its subpages) with a group, or changes its access.

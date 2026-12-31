@@ -36,8 +36,8 @@ export interface Line {
   expected: Partial<Record<keyof typeof columns, string | 404>>;
   /** Absent, and without a `suite`: `project-leaks.test.ts` has the tests of this line, under the same name. */
   pending?: Package;
-  /** "writes": `project-leaks-writes.test.ts` has them. */
-  suite?: "writes";
+  /** "writes": `project-leaks-writes.test.ts` has them; "past": `project-leaks-past.test.ts`. */
+  suite?: "writes" | "past";
   routes?: string[];
 }
 
@@ -64,7 +64,7 @@ export const matrix: Line[] = [
   {
     place: "Text of the item: JSON, Markdown, editing session, old version",
     expected: { ...page, points: "the link's id, no title", writes: "a link is stored without title" },
-    pending: "C28.6",
+    suite: "past",
     routes: [
       "GET /api/pages/:id/content",
       "PUT /api/pages/:id/content",
@@ -234,7 +234,7 @@ export const matrix: Line[] = [
     routes: ["GET /api/pages/:id/activity"],
   },
   {
-    place: "The past: versions, comments, time in status",
+    place: "The past: versions, comments",
     expected: {
       a: "from the entry on; S and O all",
       b: 404,
@@ -243,11 +243,12 @@ export const matrix: Line[] = [
       moved: 404,
       ended: 404,
       counts: "entries: readable only",
-      writes: "comment in 1; restore only visible versions",
+      writes: "comment in 1; restore only visible versions; showing earlier history: 404",
     },
-    pending: "C28.6",
+    suite: "past",
     routes: [
       "GET /api/pages/:id/history",
+      "PUT /api/databases/:id/rows/:rowId/earlier-history",
       "GET /api/pages/:id/history/:versionId",
       "POST /api/pages/:id/history/:versionId/restore",
       "GET /api/pages/:pageId/comments",
@@ -343,7 +344,7 @@ export const matrix: Line[] = [
   {
     place: "Tasks",
     expected: { a: "yes, if assigned", b: "no", none: "no", moved: "no", ended: "no", counts: "readable only", writes: "tick in 1" },
-    pending: "C28.5",
+    suite: "past",
     routes: ["GET /api/tasks", "POST /api/tasks/check"],
   },
   {
@@ -382,13 +383,21 @@ export const matrix: Line[] = [
   {
     place: "People in pickers, on the web and the device, for G and E",
     expected: { a: "people of A", b: "no", none: "no", ended: "no", counts: "readable only", writes: "a person outside A: refused" },
-    pending: "C28.5",
+    suite: "past",
     routes: ["GET /api/users", "GET /api/users/lookup", "GET /api/mobile/v1/database/people", "GET /api/mobile/v1/personal/tasks/assignees"],
   },
   {
     place: "Who has access",
-    expected: { a: "people of A", b: 404, none: 404, moved: 404, ended: 404, counts: "readable only", writes: "shares from hidden pages above: no" },
-    pending: "C28.6",
+    expected: {
+      a: "of the project: people of A; of an item: its own shares, until C28.9",
+      b: 404,
+      none: 404,
+      moved: 404,
+      ended: 404,
+      counts: "readable only",
+      writes: "shares from hidden pages above: no",
+    },
+    suite: "past",
     routes: [
       "GET /api/pages/:id/shares",
       "PUT /api/pages/:id/shares",
@@ -468,7 +477,7 @@ export const matrix: Line[] = [
   {
     place: "Activity of a token",
     expected: { a: "yes", b: "no title, no id", none: "no title, no id", moved: "no title, no id", ended: "no title, no id" },
-    pending: "C28.6",
+    suite: "past",
     routes: ["GET /api/tokens/activity"],
   },
   {

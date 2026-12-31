@@ -126,6 +126,18 @@ describe("sharing policy controls", () => {
     expect(unrestrictedTeam).toContain("Instance Group");
   });
 
+  it("says that others have access through pages above, instead of that nobody has", () => {
+    const { client, render } = fixture();
+    const key = ["shares", "page", scopeFor("alice")];
+    const alone = { shares: [], groupShares: [], pendingGuests: [], guestsAllowed: true };
+    client.setQueryData(key, alone);
+    expect(render()).toContain("Subpages inherit shares.");
+    expect(render()).not.toContain(t("share.othersAbove"));
+    client.setQueryData(key, { ...alone, othersAbove: true });
+    expect(render()).toContain(t("share.othersAbove"));
+    expect(render()).not.toContain("Subpages inherit shares.");
+  });
+
   it("hides stale entries on directory refusal and never falls back to the instance picker for a restricted page", async () => {
     const { client, render } = fixture({ shareTeam: hint });
     await expect(client.fetchQuery({

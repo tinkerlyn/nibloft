@@ -15,10 +15,10 @@ import {
 } from "@nibloft/shared";
 import type { Db } from "../../db/index.js";
 import { reactionsOfComments } from "../../comment-reactions.js";
-import { commentNames, filesOfComments, listComments } from "../../comments.js";
+import { commentNames, filesOfComments, givenThread, listComments, type ThreadRow } from "../../comments.js";
 import { commentThreads } from "../../db/schema.js";
 import { getPageMeta } from "../../pages.js";
-import { getPageRole } from "../../permissions.js";
+import { getPageRole, historyStarts } from "../../permissions.js";
 import type { MobileTimerHandlers } from "../../plugins.js";
 import { listReminders, ReminderProjectionLimit } from "../../reminders.js";
 import { listPersonalNotifications, projectCommentThread } from "../../routes/comments.js";
@@ -54,7 +54,8 @@ function frame(item: MobilePersonalItem) {
   return { size: Buffer.byteLength(encoded) + 128, value: { ...item, fingerprint: createHash("sha256").update(encoded).digest("base64url") } };
 }
 
-function threadFrames(db: Db, userId: string, row: typeof commentThreads.$inferSelect, editable: boolean, revisions: ReturnType<typeof createRevisions>) {
+/** `row`: as the person is given it (`givenThread`), whose past of its page begins at `start`. */
+function threadFrames(db: Db, userId: string, row: ThreadRow, start: number, editable: boolean, revisions: ReturnType<typeof createRevisions>) {
   const { id: threadId, pageId } = row;
   const size = db.get<{ count: number; bytes: number }>(sql`
     SELECT count(*) AS count, coalesce(sum(bytes), 0) AS bytes FROM (
@@ -75,7 +76,7 @@ function threadFrames(db: Db, userId: string, row: typeof commentThreads.$inferS
   `);
   if (events.length === eventLimit) return;
 
-  const list = listComments(db, { userId, threads: [threadId] }).map(({ row }) => row);
+  const list = listComments(db, { userId, threads: [threadId], start }).map(({ row }) => row);
   const names = commentNames(db, [...list.map(({ authorId }) => authorId), ...(row.resolvedBy ? [row.resolvedBy] : [])]);
   const ids = list.map(({ id }) => id);
   const { comments: projected, ...thread } = projectCommentThread(row, list, names, filesOfComments(db, ids), reactionsOfComments(db, ids));
@@ -90,8 +91,13 @@ function threadFrames(db: Db, userId: string, row: typeof commentThreads.$inferS
     if (item.size > PERSONAL_PAGE_BYTES || total > MAX_BYTES) return;
     items.push(item);
   }
+  const given = new Set(ids);
   for (const { at, ...event } of events) {
-    const item = frame({ kind: "event", id: event.id, pageId, value: { ...event, createdAt: new Date(at).toISOString() } });
+    // What happened to a comment that they aren't given, and to the thread before it came to them.
+    if (start && (event.commentId ? !given.has(event.commentId) : at < start)) continue;
+    // The first they are given begins the thread for them, as in the history.
+    const kind = start && event.kind === "reply" && event.commentId === ids[0] ? "new_comment" : event.kind;
+    const item = frame({ kind: "event", id: event.id, pageId, value: { ...event, kind, createdAt: new Date(at).toISOString() } });
     total += item.size;
     if (total > MAX_BYTES) return;
     items.push(item);
@@ -118,6 +124,7 @@ function activity(db: Db, principal: MobilePrincipal, revisions: ReturnType<type
     ORDER BY a.last_at DESC, t.rowid DESC
   `);
   const roles = new Map<string, ReturnType<typeof getPageRole>>();
+  const starts = historyStarts(db, userId);
   const frames: MobilePersonalFrame[] = [];
   let threads = 0;
   let bytes = 0;
@@ -127,9 +134,12 @@ function activity(db: Db, principal: MobilePrincipal, revisions: ReturnType<type
     if (!roles.has(pageId)) roles.set(pageId, getPageRole(db, userId, pageId));
     const role = roles.get(pageId) ?? null;
     if (!atLeast(role, "viewer")) continue;
+    const start = starts(pageId);
+    const row = givenThread(db, userId, db.select().from(commentThreads).where(eq(commentThreads.id, threadId)).get()!, start);
+    // Before it is counted: that the limit was reached would tell of threads that they aren't given.
+    if (start === null || !row) continue;
     if (++threads > COMMENT_THREADS || frames.length === COMMENT_FRAMES || bytes === MAX_BYTES) return { frames, limited: true };
-    const row = db.select().from(commentThreads).where(eq(commentThreads.id, threadId)).get()!;
-    const projected = threadFrames(db, userId, row, atLeast(role, "commenter"), revisions);
+    const projected = threadFrames(db, userId, row, start, atLeast(role, "commenter"), revisions);
     // Skip a thread that cannot fit on its own. Otherwise keep the prefix that fits.
     if (!projected) {
       limited = true;

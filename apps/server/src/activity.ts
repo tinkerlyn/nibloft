@@ -19,10 +19,11 @@ import { commentTexts, listComments, type CommentRow } from "./comments.js";
 import { canReadAs, listProperties, readableColumns, type CanRead } from "./databases.js";
 import type { DbLike } from "./db/index.js";
 import { apiTokens, automations, databaseProperties, pages, rowChanges, users } from "./db/schema.js";
+import { agentFor } from "./history.js";
 import { HttpError, notFound } from "./http.js";
 import { itemMarks } from "./item-links.js";
 import { narrowedToRow } from "./narrowing.js";
-import { entranceOf, getPageRole, historyStart, pageReader, requirePageRole } from "./permissions.js";
+import { entranceOf, getPageRole, historyStart, historyStarts, mayNameTokens, pageReader, requirePageRole } from "./permissions.js";
 import { readRecordedLine } from "./row-change-log.js";
 import { isLongText, kindNumber, operationText } from "./row-changes.js";
 import { avatarUrl } from "./users.js";
@@ -49,7 +50,7 @@ const PORTION = 100;
 /** After so many, others get their answers first. There can be any number of lines that aren't for a reader before one that is. */
 const AT_A_STRETCH = 1000;
 
-type Version = { id: string; at: number; authors: string; restored: number | null; agent: string | null };
+type Version = { id: string; at: number; authors: string[]; restored: number | null; agent: string | null };
 type Comment = Pick<CommentRow, "id" | "threadId" | "authorId" | "body" | "format"> & { at: number };
 type Line = { id: number; at: number; kind: number };
 type TextEdit = { at: number; person: string; agent: string | null; restored: boolean; key: string };
@@ -87,8 +88,8 @@ export async function listActivity(db: DbLike, userId: string, rowId: string, as
   if (template) return { entries: [], next: null, unrecorded: false };
 
   const lines = filter === "comments" ? [] : linesOf(db, rowId, start);
-  const texts = filter === "comments" ? [] : textEdits(versionsOf(db, rowId), start);
-  const comments = filter === "changes" ? [] : commentsOf(db, userId, rowId, start);
+  const texts = filter === "comments" ? [] : textEdits(versionsOf(db, userId, rowId), start);
+  const comments = filter === "changes" ? [] : commentsOf(db, userId, rowId);
   // Of the same moment: what was done to the row first, then the newer line.
   const places: Place[] = [
     ...lines.map((line) => ({ at: line.at, line })),
@@ -138,24 +139,35 @@ export async function listActivity(db: DbLike, userId: string, rowId: string, as
 const linesOf = (db: DbLike, rowId: string, start: number) =>
   db.all<Line>(sql`SELECT id, at, kind FROM row_changes WHERE row_id = ${rowId} AND at >= ${start} ORDER BY at DESC, id DESC`);
 
-const commentsOf = (db: DbLike, userId: string, rowId: string, start: number) =>
-  listComments(db, { userId, page: rowId, since: start, order: "newest" }).map(({ row }): Comment => ({ ...row, at: row.createdAt.getTime() }));
+const commentsOf = (db: DbLike, userId: string, rowId: string) =>
+  listComments(db, { userId, page: rowId, order: "newest" }).map(({ row }): Comment => ({ ...row, at: row.createdAt.getTime() }));
 
-/** Those of these comments that began their thread. */
-const beginnings = (db: DbLike, ids: string[]) =>
+/** Those of these comments that began their thread, or that begin it for a reader who isn't given what came before. */
+const beginnings = (db: DbLike, { userId, start }: For, ids: string[]) =>
   new Set(
     db
       .all<{ id: string }>(
         sql`
     SELECT c.id FROM comments c WHERE c.id IN (SELECT value FROM json_each(${JSON.stringify(ids)}))
-      AND NOT EXISTS (SELECT 1 FROM comments e WHERE e.thread_id = c.thread_id AND (e.created_at, e.rowid) < (c.created_at, c.rowid))`,
+      AND NOT EXISTS (SELECT 1 FROM comments e WHERE e.thread_id = c.thread_id AND (e.created_at, e.rowid) < (c.created_at, c.rowid)
+        AND (e.created_at >= ${start} OR e.author_id = ${userId}))`,
       )
       .map(({ id }) => id),
   );
 
-const versionsOf = (db: DbLike, rowId: string) =>
-  db.all<Version>(sql`
-    SELECT id, created_at AS at, authors, restored_from AS restored, agent FROM page_snapshots WHERE page_id = ${rowId} ORDER BY created_at DESC, rowid DESC`);
+function versionsOf(db: DbLike, userId: string, rowId: string) {
+  const names = mayNameTokens(db, userId, rowId);
+  return db
+    .all<Omit<Version, "authors"> & { authors: string }>(
+      sql`
+    SELECT id, created_at AS at, authors, restored_from AS restored, agent FROM page_snapshots WHERE page_id = ${rowId} ORDER BY created_at DESC, rowid DESC`,
+    )
+    .map((version): Version => {
+      const authors = JSON.parse(version.authors) as string[];
+      // Before the entries get their ids, from which a name could be guessed.
+      return { ...version, authors, agent: agentFor(userId, names, { ...version, authors }) };
+    });
+}
 
 /**
  * Who edited the text, once per person and hour, from its versions. A version says who edited since the one before it, so for
@@ -165,7 +177,7 @@ function textEdits(versions: Version[], start: number): TextEdit[] {
   const edits = new Map<string, TextEdit>();
   versions.forEach(({ id, at, authors, restored, agent }, index) => {
     if (start > 0 && !((versions[index + 1]?.at ?? -1) >= start)) return;
-    for (const person of JSON.parse(authors) as string[]) {
+    for (const person of authors) {
       const key = restored === null ? `${person} ${Math.floor(at / HOUR)} ${agent ?? ""}` : id;
       // The newest version of the hour comes first.
       if (!edits.has(key)) edits.set(key, { at, person, agent, restored: restored !== null, key });
@@ -205,6 +217,7 @@ function entryReader(db: DbLike, reader: For) {
     const first = said.length
       ? beginnings(
           db,
+          reader,
           said.map(({ id }) => id),
         )
       : new Set<string>();
@@ -243,7 +256,7 @@ function changeReader(db: DbLike, { userId, rowId, databaseId, role, start, plug
     ).map((property) => [property.id, property]),
   );
   const entrance = entranceOf(db, rowId, databaseId, start);
-  const viaName = executorNames(db, userId, sent, pluginName);
+  const viaName = executorNames(db, { userId, rowId, pluginName }, sent);
   const elsewhere = new Map<string, boolean>();
   /** A column no database has any more. One that is there and isn't sent is not to be named, wherever it is. */
   const isGone = (id: string) => {
@@ -287,7 +300,7 @@ function changeReader(db: DbLike, { userId, rowId, databaseId, role, start, plug
 
     return lines.flatMap(({ line, change, cells }) => {
       const told = cells.flatMap(({ id, column, cell }): ActivityCell[] => {
-        const what = readCell({ column, stored: stored.get(id), cell, whole, canRead, rows, person });
+        const what = readCell({ column, stored: stored.get(id), cell, at: line.at, whole, canRead, rows, person });
         if (!what) return [];
         const by = cell[2]?.by;
         const { decimals, currency } = column?.config ?? {};
@@ -327,13 +340,16 @@ function changeReader(db: DbLike, { userId, rowId, databaseId, role, start, plug
   };
 }
 
-/** The names of what carried changes out, for those this reader could look up themselves. A token's is in the versions of a page too. */
-function executorNames(db: DbLike, userId: string, sent: ReadonlyMap<string, DatabaseProperty>, pluginName: For["pluginName"]) {
+/** The names of what carried changes out, for those this reader could look up themselves. A token's is told as in the versions of the page. */
+function executorNames(db: DbLike, { userId, rowId, pluginName }: Pick<For, "userId" | "rowId" | "pluginName">, sent: ReadonlyMap<string, DatabaseProperty>) {
+  const tokens = mayNameTokens(db, userId, rowId);
   const names = new Map<string, string | null>();
   const nameOf = (type: string, id: string): string | null => {
     switch (type) {
-      case "token":
-        return db.select({ name: apiTokens.name }).from(apiTokens).where(eq(apiTokens.id, id)).get()?.name ?? null;
+      case "token": {
+        const found = db.select({ name: apiTokens.name, userId: apiTokens.userId }).from(apiTokens).where(eq(apiTokens.id, id)).get();
+        return found && (tokens || found.userId === userId) ? found.name : null;
+      }
       case "automation": {
         const found = db.select({ name: automations.name, databaseId: automations.databaseId }).from(automations).where(eq(automations.id, id)).get();
         return found && atLeast(getPageRole(db, userId, found.databaseId), "editor") ? found.name : null;
@@ -368,10 +384,10 @@ function peopleIn(column: DatabaseProperty | null, cell: CellChange): string[] {
   return [...idsIn(was), ...idsIn(is)].filter((id) => labels?.names?.[id] === undefined);
 }
 
-/** The rows that changes name: which the reader may open, and which are there at all. */
+/** The rows that changes name: which the reader may open and since when, and which are there at all. */
 function relatedRows(db: DbLike, userId: string, values: unknown[]) {
   const ids = new Set(values.flatMap(idsIn));
-  if (!ids.size) return { readable: () => false, isGone: () => true, value: (): ActivityValue => ({ type: "row", id: null }) };
+  if (!ids.size) return { readable: () => false, since: () => null, isGone: () => true, value: (): ActivityValue => ({ type: "row", id: null }) };
   const readable = pageReader(db, userId, ids);
   const live = new Set(
     db
@@ -381,6 +397,7 @@ function relatedRows(db: DbLike, userId: string, values: unknown[]) {
   const made = new Map<string, ActivityValue>();
   return {
     readable,
+    since: historyStarts(db, userId),
     isGone: (id: string) => !live.has(id),
     value(id: string, all: readonly string[]): ActivityValue {
       const wanted = all.filter((one) => !made.has(one));
@@ -404,6 +421,8 @@ interface CellToRead {
   /** With all of its options. */
   stored: DatabaseProperty | undefined;
   cell: CellChange;
+  /** When it changed. */
+  at: number;
   whole: boolean;
   canRead: CanRead;
   rows: ReturnType<typeof relatedRows>;
@@ -411,15 +430,18 @@ interface CellToRead {
 }
 
 /** What is told of a cell. Null: nothing, as there is nothing in it for this reader. */
-function readCell({ column, stored, cell, whole, canRead, rows, person }: CellToRead): ActivityCell["change"] | null {
+function readCell({ column, stored, cell, at, whole, canRead, rows, person }: CellToRead): ActivityCell["change"] | null {
   const [was, is, labels] = cell;
   const isList = Array.isArray(was) && Array.isArray(is);
   const related = relatedTo(column, cell);
   if (related !== undefined) {
     // A row that is gone says that there was one: only to who had all of them.
-    const mayKnowGone = whole && related !== null && canRead.grants(related) === true;
+    const allOfThem = related !== null && canRead.grants(related) === true;
+    const mayKnowGone = whole && allOfThem;
+    // One that came to them later wasn't theirs to know of then: that it was linked is of its past, too.
+    const isTheirs = (id: string) => rows.readable(id) && (allOfThem || (rows.since(id) ?? Infinity) <= at);
     const told = (value: unknown) => {
-      const ids = idsIn(value).filter((id) => rows.readable(id) || (mayKnowGone && rows.isGone(id)));
+      const ids = idsIn(value).filter((id) => isTheirs(id) || (mayKnowGone && rows.isGone(id)));
       const first = ids.slice(0, MOST_NAMED);
       const open = first.filter(rows.readable);
       return {

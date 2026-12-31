@@ -6,7 +6,7 @@ import type { DbLike } from "./db/index.js";
 import { users } from "./db/schema.js";
 import type { OtherEvent } from "./event-delivery.js";
 import { narrowedToRow } from "./narrowing.js";
-import { entranceOf, getPageRole, historyStart, pageReader } from "./permissions.js";
+import { entranceOf, getPageRole, historyStart, historyStarts, pageReader } from "./permissions.js";
 
 /**
  * An event as one person may know of it, at this moment. Whatever tells a person of an event takes this type and not the
@@ -74,10 +74,17 @@ export function eventForPerson(db: DbLike, userId: string, event: RowEvent | Oth
     userId,
     related.flat().filter((id): id is string => typeof id === "string"),
   );
-  const theirs = <T>(value: T): T => (Array.isArray(value) ? (value.filter((id) => typeof id === "string" && readable(id)) as T) : value);
+  const since = historyStarts(db, userId);
+  /** The rows in a cell of this column that they read, and already did then, if they have only some of its database. */
+  const theirs = <T>(value: T, column: string): T => {
+    if (!Array.isArray(value)) return value;
+    const { databaseId } = columns.get(column)!.config;
+    const allOfThem = !!databaseId && canRead.grants(databaseId) === true;
+    return value.filter((id) => typeof id === "string" && readable(id) && (allOfThem || (since(id) ?? Infinity) <= event.at)) as T;
+  };
 
   const cells = changed.flatMap(([column, [was, is, labels]]): [string, CellChange][] => {
-    const change: CellChange = isRelation(column, labels) ? [theirs(was), theirs(is)] : [was, is];
+    const change: CellChange = isRelation(column, labels) ? [theirs(was, column), theirs(is, column)] : [was, is];
     if (change.every((side) => Array.isArray(side) && !side.length)) return [];
     if (!labels) return [[column, change]];
     const { config } = columns.get(column)!;
@@ -90,6 +97,6 @@ export function eventForPerson(db: DbLike, userId: string, event: RowEvent | Oth
     ...known,
     source,
     cells: cells.length ? Object.fromEntries(cells) : null,
-    snapshot: event.snapshot && Object.fromEntries(held.map(([column, value]) => [column, isRelation(column) ? theirs(value) : value])),
+    snapshot: event.snapshot && Object.fromEntries(held.map(([column, value]) => [column, isRelation(column) ? theirs(value, column) : value])),
   };
 }

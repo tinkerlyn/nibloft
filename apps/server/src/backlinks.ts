@@ -6,7 +6,7 @@ import { pages } from "./db/schema.js";
 import type { ProseMirrorNode } from "./collab.js";
 import { readablePageLabels } from "./item-links.js";
 import { pageMeta, toSummary } from "./pages.js";
-import { historyStart, pageReader } from "./permissions.js";
+import { pageReader } from "./permissions.js";
 
 /**
  * Pages the user can read that link to or mention a page, most recently edited first; then those where only a comment does,
@@ -54,13 +54,8 @@ function linkingInComments(db: Db, userId: string, pageId: string, listed: Reado
   if (!found.length) return [];
   const on = new Set(found.map((comment) => comment.pageId));
   const canRead = pageReader(db, userId, on);
-  // Who came to an item later doesn't learn what was said there before.
-  const since = new Map([...on].filter(canRead).map((id) => [id, historyStart(db, userId, id)]));
   const newest = new Map<string, (typeof found)[number]["row"]>();
-  for (const { row, pageId: page } of found) {
-    const start = since.get(page) ?? null;
-    if (start !== null && row.createdAt.getTime() >= start && !newest.has(page)) newest.set(page, row);
-  }
+  for (const { row, pageId: page } of found) if (canRead(page) && !newest.has(page)) newest.set(page, row);
   const heads = new Map(
     db
       .select(pageMeta)

@@ -46,6 +46,7 @@ import { commitFileCellUploads, isFileCellCommit, prepareFileCellUpload } from "
 import { duplicateRow } from "../row-duplication.js";
 import { placeRow } from "../row-order.js";
 import { writeInitialContent, type ProseMirrorNode } from "../collab.js";
+import { showEarlierHistory } from "../access-columns.js";
 import { recordAgentVersion } from "../history.js";
 import { withPageLinks } from "../item-links.js";
 import { markdownBody, parseMarkdown } from "../markdown-in.js";
@@ -625,6 +626,13 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
     const user = requireUser(req);
     requireRow(db, user.id, req.params.id, req.params.rowId, "editor");
     return { people: choosablePeople(db, user, req.params.id, req.params.rowId) };
+  });
+
+  // People who have only the project of this item see its past from when it came there. From now on, all of it.
+  app.put<{ Params: { id: string; rowId: string } }>("/:id/rows/:rowId/earlier-history", async (req) => {
+    const user = requireUser(req);
+    db.transaction((tx) => showEarlierHistory(tx, user.id, req.params.id, req.params.rowId));
+    return { ok: true };
   });
 
   // Changes the manual order of the rows (used by views without a sort).

@@ -4,9 +4,10 @@ import { and, eq, sql } from "drizzle-orm";
 import { atLeast, deviceComment, mobilePersonalCommentHeads, mobilePersonalCommentPage, t, type MobilePersonalCommentThread } from "@nibloft/shared";
 import type { DbLike } from "../../db/index.js";
 import { reactionsOfComments } from "../../comment-reactions.js";
-import { commentNames, filesOfComments, listComments } from "../../comments.js";
+import { commentNames, filesOfComments, givenThread, listComments, threadsGiven } from "../../comments.js";
 import { commentThreads } from "../../db/schema.js";
 import { HttpError } from "../../http.js";
+import { historyStart } from "../../permissions.js";
 import { commentPageAccess, projectCommentThread } from "../../routes/comments.js";
 import { assertMobileGeneration } from "../changes/assert-generation.js";
 import { streamPositions } from "../changes/cursor.js";
@@ -24,8 +25,10 @@ function commentHead(db: DbLike, principal: MobilePrincipal, id: string, generat
     SELECT CAST(coalesce((SELECT seq FROM mobile_personal_comment_heads WHERE page_id = ${id}), 0) AS TEXT) AS seq,
       CAST(seq AS TEXT) AS identity FROM mobile_personal_comment_identity WHERE id = 1
   `)!;
+  // All comments are sent again when the reader's past of the page begins elsewhere: somebody showed them what was before.
+  const start = historyStart(db, principal.user.id, id);
   const sequence = createHmac("sha256", secret)
-    .update(JSON.stringify(["personal-comment-head-v2", principal.user.id, principal.sessionId, generation, id, role, position]))
+    .update(JSON.stringify(["personal-comment-head-v2", principal.user.id, principal.sessionId, generation, id, role, position, ...(start ? [start] : [])]))
     .digest("base64url")
     .slice(0, 22);
   return { sequence, role };
@@ -66,13 +69,19 @@ export function personalCommentPage(db: DbLike, principal: MobilePrincipal, quer
   const revisions = createRevisions({ userId: principal.user.id, sessionId: principal.sessionId, incarnation }, secret);
   const threads: MobilePersonalCommentThread[] = [];
   const editable = atLeast(role, "commenter");
-  const seek = () =>
-    db
+  const start = historyStart(db, principal.user.id, id);
+  /** The next thread of which the reader is given something. */
+  const seek = () => {
+    if (start === null) return;
+    const found = db
       .select({ pos: threadRowid, row: commentThreads })
       .from(commentThreads)
-      .where(and(eq(commentThreads.pageId, id), sql`${threadRowid} >= ${threadAt}`))
+      .where(and(eq(commentThreads.pageId, id), sql`${threadRowid} >= ${threadAt}`, threadsGiven(principal.user.id, start)))
       .orderBy(threadRowid)
       .get();
+    const row = found && givenThread(db, principal.user.id, found.row, start);
+    return found && row ? { pos: found.pos, row } : undefined;
+  };
   let current = seek();
   let remaining = limit;
   let bytes = 0;
@@ -80,7 +89,7 @@ export function personalCommentPage(db: DbLike, principal: MobilePrincipal, quer
     const { row, pos } = current;
     if (pos !== threadAt) commentAt = 0;
     threadAt = pos;
-    const items = listComments(db, { userId: principal.user.id, threads: [row.id], order: "place", after: commentAt, limit: remaining + 1 });
+    const items = listComments(db, { userId: principal.user.id, threads: [row.id], start, order: "place", after: commentAt, limit: remaining + 1 });
     const names = commentNames(db, [...items.map(({ row: comment }) => comment.authorId), ...(row.resolvedBy ? [row.resolvedBy] : [])]);
     const list = items.map(({ row: comment }) => comment);
     const ids = list.map(({ id }) => id);

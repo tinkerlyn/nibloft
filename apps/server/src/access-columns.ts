@@ -1,11 +1,12 @@
 import { holdsOne } from "@nibloft/shared/property-meanings";
-import { eq } from "drizzle-orm";
+import { atLeast } from "@nibloft/shared";
+import { eq, sql } from "drizzle-orm";
 import type { DbLike } from "./db/index.js";
 import { listProperties } from "./databases.js";
 import { accessColumns, rowScopes } from "./db/schema.js";
 import { notFound } from "./http.js";
-import { partialDatabases, requirePageRole } from "./permissions.js";
-import { requireDatabase } from "./row-creation.js";
+import { getPageRole, partialDatabases, requirePageRole } from "./permissions.js";
+import { requireDatabase, requireRow } from "./row-creation.js";
 
 /**
  * Lets access to the rows of a database follow one of its relations: whoever has a share of the row a relation points to
@@ -37,4 +38,25 @@ export function setAccessColumn(tx: DbLike, userId: string, databaseId: string, 
   tx.delete(accessColumns).where(ofDatabase).run();
   tx.insert(accessColumns).values({ databaseId, propertyId, scopeDatabaseId }).run();
   if (earlierHistory) tx.update(rowScopes).set({ since: 0 }).where(eq(rowScopes.databaseId, databaseId)).run();
+}
+
+/**
+ * For who may show them more: from when on people who have only the project of an item see its past, if that isn't all of it
+ * (`historyStart`).
+ */
+export function projectHistory(db: DbLike, userId: string, rowId: string): { projectSince?: string } {
+  if (!partialDatabases.on) return {};
+  const scope = db.select({ databaseId: rowScopes.databaseId, since: rowScopes.since }).from(rowScopes).where(eq(rowScopes.rowId, rowId)).get();
+  if (!scope?.since || !atLeast(getPageRole(db, userId, scope.databaseId), "editor")) return {};
+  return { projectSince: new Date(scope.since).toISOString() };
+}
+
+/** Shows people who have only the project of an item all of its past: versions, comments and activity. In a transaction. */
+export function showEarlierHistory(tx: DbLike, userId: string, databaseId: string, rowId: string) {
+  if (!partialDatabases.on) throw notFound();
+  requireDatabase(tx, userId, databaseId, "editor");
+  requireRow(tx, userId, databaseId, rowId, "editor");
+  const { changes } = tx.update(rowScopes).set({ since: 0 }).where(eq(rowScopes.rowId, rowId)).run();
+  // An iPad asks for its comments and notices again only when this has moved.
+  if (changes) tx.run(sql`UPDATE mobile_personal_clock SET seq = seq + 1 WHERE id = 1`);
 }

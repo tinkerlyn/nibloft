@@ -18,6 +18,8 @@ import { toastError } from "./Toasts";
 
 const when = (iso: string) => new Date(iso).toLocaleString(intlLocale(), { dateStyle: "medium", timeStyle: "short" });
 
+const day = (iso: string) => new Date(iso).toLocaleDateString(intlLocale(), { dateStyle: "medium" });
+
 /** A link as text. The server sends a version with the titles and the keys of the pages its reader may see. */
 const linkText = ({ attrs }: Node, items: ItemMarks) =>
   `📄 ${attrs?.title === undefined ? t("page.notFound") : linkLabel(pageTitle(String(attrs.title)), items[String(attrs.pageId)]?.key)}`;
@@ -99,13 +101,14 @@ export function HistoryDialog({ page, onClose }: { page: PageDetail; onClose: ()
   const refresh = useRefreshPages();
   const list = useQuery({
     queryKey: ["history", page.id],
-    queryFn: async () => (await api<{ versions: PageVersion[] }>(`/pages/${page.id}/history`)).versions,
+    queryFn: () => api<{ versions: PageVersion[]; projectSince?: string }>(`/pages/${page.id}/history`),
     staleTime: 0,
   });
   const [selected, setSelected] = useState<string | null>(null);
   const [changes, setChanges] = useState(true);
   const [restoring, setRestoring] = useState(false);
-  const versions = list.data ?? [];
+  const versions = list.data?.versions ?? [];
+  const projectSince = list.data?.projectSince;
   const current = versions.find((v) => v.id === selected) ?? versions[0];
   const previous = current ? versions[versions.indexOf(current) + 1] : undefined;
   // A locked page is restored once it is unlocked.
@@ -160,6 +163,19 @@ export function HistoryDialog({ page, onClose }: { page: PageDetail; onClose: ()
     }
   }
 
+  async function showEarlier(since: string) {
+    if (!confirm(t("history.confirmShowEarlier", { date: day(since) }))) return;
+    setRestoring(true);
+    try {
+      await api(`/databases/${page.parentId}/rows/${page.id}/earlier-history`, { method: "PUT" });
+      await qc.invalidateQueries({ queryKey: ["history", page.id], exact: true });
+    } catch (error) {
+      toastError(error);
+    } finally {
+      setRestoring(false);
+    }
+  }
+
   return (
     <div className="nt-backdrop fixed inset-0 z-50 flex flex-col bg-white dark:bg-neutral-900" role="dialog" aria-modal="true" aria-label={t("history.title")} data-history>
       <header className="flex items-center gap-2 border-b border-neutral-200 px-4 py-2 dark:border-neutral-800">
@@ -171,6 +187,18 @@ export function HistoryDialog({ page, onClose }: { page: PageDetail; onClose: ()
           <X size={18} />
         </button>
       </header>
+      {projectSince && (
+        <p className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-neutral-200 px-4 py-2 text-sm text-neutral-600 dark:border-neutral-800 dark:text-neutral-300">
+          {t("history.projectSince", { date: day(projectSince) })}
+          <button
+            onClick={() => void showEarlier(projectSince)}
+            disabled={restoring}
+            className="rounded border border-neutral-200 px-2 py-1 hover:bg-neutral-100 disabled:opacity-50 dark:border-neutral-700 dark:hover:bg-neutral-800"
+          >
+            {t("history.showEarlier")}
+          </button>
+        </p>
+      )}
       <div className="flex min-h-0 flex-1 flex-col-reverse md:flex-row">
         <section className="min-h-0 flex-1 overflow-y-auto px-5 py-6 sm:px-10">
           {!versions.length && list.isSuccess && <p className="text-sm text-neutral-500">{t("history.empty")}</p>}
@@ -216,10 +244,10 @@ export function HistoryDialog({ page, onClose }: { page: PageDetail; onClose: ()
               <span className="block font-medium">{when(v.createdAt)}</span>
               {i === 0 && <span className="mr-1 text-xs text-green-700 dark:text-green-400">{t("history.latest")}</span>}
               {v.authors.length > 0 && <span className="text-xs text-neutral-500">{v.authors.map((a) => a.name).join(", ")}</span>}
-              {v.agent && (
+              {v.agent !== null && (
                 <span className="block text-xs text-violet-700 dark:text-violet-400" title={t("history.agentHint")} data-version-agent>
                   <Bot size={12} className="mr-1 inline" />
-                  {t("history.agent", { name: v.agent })}
+                  {v.agent ? t("history.agent", { name: v.agent }) : t("itemActivity.wayApi")}
                 </span>
               )}
               {v.restoredFrom && (
