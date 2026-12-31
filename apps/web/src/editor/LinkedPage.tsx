@@ -12,12 +12,12 @@ import { statusMark } from "./pageLinks";
  */
 export function LinkedPage({ pageId, source, title = null, items }: { pageId: string | null; source?: string; title?: string | null; items?: ItemMarks }) {
   // An older version comes with what its reader may see.
-  const known = useLinkedPage(pageId ?? "", source);
+  const { page: known, loading } = useLinkedPage(pageId ?? "", source);
   const page = known !== undefined || source ? known : title === null ? null : { title, icon: null };
   if (!pageId || page === null) return <span className="page-link page-link-private">🔒 {t("page.notFound")}</span>;
   const item = known?.item ?? items?.[pageId];
   return (
-    <Link to={`/page/${pageId}`} className="page-link" data-page-link={pageId} data-title={page?.title}>
+    <Link to={`/page/${pageId}`} className="page-link" data-page-link={pageId} data-title={page?.title} data-print-wait={loading ? "" : undefined}>
       <RowGlyph row={page} fallback="📄" />{" "}
       {item && (
         <>
