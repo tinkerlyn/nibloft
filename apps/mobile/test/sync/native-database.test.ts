@@ -31,6 +31,9 @@ const mocks = vi.hoisted(() => ({
   snapshot: vi.fn<() => { accounts: AccountConnection[]; profiles: unknown[] }>(() => ({ accounts: [], profiles: [] })),
   appListener: vi.fn(),
   networkListener: vi.fn(),
+  checkAccount: vi.fn(async () => {}),
+  /** What hears of another state of the connection. */
+  connection: new Set<() => void>(),
 }));
 
 vi.mock("../../modules/nibloft-core", () => ({
@@ -56,7 +59,11 @@ vi.mock("../../src/connection/runtime", () => ({
     configureAccountRecovery: mocks.configure,
     getSnapshot: mocks.snapshot,
     initialize: async () => undefined,
-    subscribe: () => () => undefined,
+    subscribe: (listener: () => void) => {
+      mocks.connection.add(listener);
+      return () => void mocks.connection.delete(listener);
+    },
+    checkAccount: mocks.checkAccount,
     subscribeAuthorization: () => () => undefined,
     subscribeBearerRenewal: () => () => undefined,
   },
@@ -292,6 +299,62 @@ it("resumes the account's editing sessions on the foreground and closes them whe
   } finally {
     destroy.mockRestore();
     stop();
+    await d.close();
+  }
+});
+
+it("asks a server that is away after 5, 10 and then every 20 seconds, sooner when something is saved, and not in the background", async () => {
+  const identity = { issuer: testIdentity.canonicalOrigin, userId: "away", instanceId: testIdentity.instanceId };
+  const d = await device(fakeProjection(dataset(1, 1)).transport, undefined, { catalog: [{ ...page(selection.databaseId), kind: "database" }] });
+  await follow(d.model);
+  mocks.open.mockResolvedValue(d.replica);
+  mocks.network.mockReturnValue({ available: true });
+  const account = (state: AccountConnection["state"]) => mocks.snapshot.mockReturnValue({ accounts: [{ identity, state }], profiles: [] });
+  account("offline");
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  mocks.checkAccount.mockClear();
+  const start = Date.now();
+  const asked: number[] = [];
+  mocks.checkAccount.mockImplementation(async () => void asked.push(Math.round((Date.now() - start) / 1000)));
+  const pass = async (seconds: number) => {
+    for (let second = 0; second < seconds; second++) {
+      await vi.advanceTimersByTimeAsync(1000);
+      await new Promise((done) => setImmediate(done));
+    }
+  };
+  const save = (amount: number) => d.model.setCells(selection, "row-0", { amount });
+  const stop = startAccountSync();
+  try {
+    await pass(60);
+    expect(asked).toEqual([0, 5, 15, 35, 55]);
+    // 61, six seconds after the last try: at once. Then again five seconds later at the soonest, however much is saved.
+    await pass(1);
+    await save(1);
+    await pass(1);
+    expect(asked.splice(0)).toEqual([0, 5, 15, 35, 55, 61]);
+    await save(2);
+    await save(3);
+    await pass(3);
+    expect(asked).toEqual([]);
+    await pass(2);
+    expect(asked.splice(0)).toEqual([66]);
+    await pass(21);
+    expect(asked.splice(0)).toEqual([86]);
+
+    const state = (now: string) => mocks.appListener.mock.calls.at(-1)![1](now);
+    state("background");
+    await save(4);
+    await pass(60);
+    expect(asked).toEqual([]);
+    state("active");
+    await pass(1);
+    expect(asked).toHaveLength(1);
+  } finally {
+    stop();
+    vi.useRealTimers();
+    mocks.checkAccount.mockReset();
+    mocks.snapshot.mockReset();
+    mocks.network.mockReset();
     await d.close();
   }
 });

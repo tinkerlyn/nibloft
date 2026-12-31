@@ -4,6 +4,7 @@ import { DatabaseRowPage } from "../../src/database/DatabaseRowPage";
 import type { DocumentControl } from "../../src/document/edit/DocumentEditor";
 import { showPassage } from "../../src/document/passages";
 import type { DatabaseTransport } from "../../src/database/model";
+import { scrollToShow, type SeenPage } from "../../src/database/page/seen";
 import type { ActivityEntry, ActivityPage } from "../../src/reuse/activity";
 import type { CellValue, DatabaseProperty, MobileDatabaseFrame } from "../../src/reuse/database";
 import { tIn } from "../../src/reuse/i18n";
@@ -22,6 +23,8 @@ const ui = vi.hoisted(() => ({
   width: 1194,
   /** Where a view stands in the window, for those that ask: all of them in sight else. */
   y: undefined as ((props: { style?: unknown; onLayout?: unknown }) => number) | undefined,
+  /** What the page is to its sections. */
+  page: undefined as SeenPage | undefined,
   /** What the text is told, and what it says of itself. */
   text: { log: [] as string[], typing: false, mounted: 0, onTyping: undefined as ((typing: boolean) => void) | undefined },
 }));
@@ -67,7 +70,18 @@ vi.mock("../../modules/popover", async () => {
   const { native } = await import("./native-tree");
   return { NativeMenuButton: native("Menu"), NativeSegmented: native("Segmented") };
 });
-vi.mock("../../src/discussion/DiscussionPanel", async () => ({ DiscussionPanel: (await import("./native-tree")).native("Discussion") }));
+vi.mock("../../src/discussion/DiscussionPanel", async () => {
+  const { native } = await import("./native-tree");
+  const { useContext } = await import("react");
+  const { SeenContext } = await import("../../src/database/page/seen");
+  const Discussion = native("Discussion");
+  return {
+    DiscussionPanel: (props: object) => {
+      ui.page = useContext(SeenContext);
+      return <Discussion {...props} />;
+    },
+  };
+});
 vi.mock("../../src/database/page/BacklinksSection", async () => ({ BacklinksSection: (await import("./native-tree")).native("Backlinks") }));
 vi.mock("../../src/database/page/ViewSection", async () => ({ ViewSection: (await import("./native-tree")).native("ShownView") }));
 vi.mock("../../src/database/page/FilesSection", async () => ({ FilesSection: (await import("./native-tree")).native("Files") }));
@@ -513,6 +527,57 @@ describe("a new arrangement from the web", () => {
     expect(f.all()).toContain(panel);
     await act(async () => panel.props.onWriting(false));
     await f.until(() => expect(f.tabs()).toHaveLength(2));
+  });
+});
+
+describe("the field of a comment on the page", () => {
+  it("is scrolled to as far as needed, with its end in sight when it is higher than what is left", () => {
+    const at = (y: number, height = 100) => scrollToShow({ y, height, shown: 500, margin: 12 });
+    expect([12, 200, 388].map((y) => at(y))).toEqual([0, 0, 0]);
+    expect([at(389), at(700)]).toEqual([1, 312]);
+    // Above the visible part, too.
+    expect([at(0), at(-50)]).toEqual([-12, -62]);
+    expect(at(12, 600)).toBe(124);
+    // At its end already: no way back up to its beginning.
+    expect(at(-112, 600)).toBe(0);
+  });
+
+  it("stays above the keyboard when that comes and while the field grows, until it is left", async () => {
+    const f = await mount(three);
+    await f.show();
+    await f.measure({ height: 800 });
+    await f.choose(t("page.tabNumber", { number: 2 }));
+    await act(async () => f.scroll().props.onContentSizeChange(1000, 2000));
+    await f.scrolled(50);
+    ui.scrollTo.mockClear();
+    const frame = { y: 600, height: 100 };
+    const field = { measureInWindow: (done: (...at: number[]) => void) => done(0, frame.y, 300, frame.height) } as never;
+    await act(async () => ui.page!.keepInSight(field));
+    expect(ui.scrollTo).not.toHaveBeenCalled();
+    await act(async () => f.keyboard(300));
+    // 600 + 100 and a margin of 12, where 500 are left.
+    expect(ui.scrollTo).toHaveBeenLastCalledWith({ y: 262, animated: true });
+    await f.scrolled(262);
+    Object.assign(frame, { y: 388, height: 120 });
+    await act(async () => ui.page!.keepInSight(field));
+    expect(ui.scrollTo).toHaveBeenLastCalledWith({ y: 282, animated: true });
+    await f.scrolled(282);
+    // Something above it grew by 40.
+    Object.assign(frame, { y: 408 });
+    await act(async () => f.scroll().props.onContentSizeChange(1000, 2040));
+    expect(ui.scrollTo).toHaveBeenLastCalledWith({ y: 322, animated: true });
+    // Not once they scrolled by hand, until something is typed again.
+    ui.scrollTo.mockClear();
+    await act(async () => f.scroll().props.onScrollBeginDrag());
+    await act(async () => f.scroll().props.onContentSizeChange(1000, 2080));
+    expect(ui.scrollTo).not.toHaveBeenCalled();
+    await act(async () => ui.page!.keepInSight(field));
+    expect(ui.scrollTo).toHaveBeenCalledOnce();
+    ui.scrollTo.mockClear();
+    await act(async () => ui.page!.letGo(field));
+    await act(async () => f.keyboard(0));
+    await act(async () => f.keyboard(400));
+    expect(ui.scrollTo).not.toHaveBeenCalled();
   });
 });
 

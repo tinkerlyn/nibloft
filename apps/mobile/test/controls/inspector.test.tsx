@@ -54,6 +54,7 @@ const ui = vi.hoisted(() => ({
   focus: vi.fn(),
   scrollTo: vi.fn(),
   scrollToOffset: vi.fn(),
+  scrollToIndex: vi.fn(),
 }));
 const inListHeader = createContext(false);
 const parentView = createContext<Props | null>(null);
@@ -62,7 +63,7 @@ function record(kind: string) {
     const id = useId();
     const inHeader = useContext(inListHeader);
     const parent = useContext(parentView);
-    useImperativeHandle(props.ref, () => ({ scrollTo: ui.scrollTo, scrollToOffset: ui.scrollToOffset, focus: ui.focus }), []);
+    useImperativeHandle(props.ref, () => ({ scrollTo: ui.scrollTo, scrollToOffset: ui.scrollToOffset, scrollToIndex: ui.scrollToIndex, focus: ui.focus }), []);
     useLayoutEffect(() => {
       ui.nodes.set(id, { kind, props, inHeader, parent });
       return () => {

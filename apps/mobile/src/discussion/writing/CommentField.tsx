@@ -1,9 +1,10 @@
-import { useEffect, useImperativeHandle, useRef, useState, useSyncExternalStore, type ComponentRef, type Ref } from "react";
-import { AccessibilityInfo, Image, Keyboard, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
+import { useContext, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, useSyncExternalStore, type Ref } from "react";
+import { AccessibilityInfo, Image, Keyboard, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View, type ViewInstance } from "react-native";
 import { connectionKeychain, type DroppedFile } from "../../../modules/connection-keychain";
 import { NativeShellSymbol } from "../../../modules/shell";
 import { useAccountPresentation } from "../../account/preferences/AccountProvider";
 import { FileDropView } from "../../database/files/FileDrop";
+import { SeenContext } from "../../database/page/seen";
 import { pickErrors, type PickError, type PickSource } from "../../database/files/staging";
 import { PageAction, PageMenu } from "../../design/PageAction";
 import { colors, hitTarget, layout, radius, space } from "../../design/tokens";
@@ -181,8 +182,27 @@ export function CommentField({
   };
   const run = (command: string) => void input.current?.command(command).catch(() => undefined);
 
+  const composer = useRef<ViewInstance>(null);
+  // On an item's page, which scrolls: the whole field, with its buttons, stays above the keyboard while somebody writes in it.
+  const page = useContext(SeenContext);
+  const writtenIn = useRef(false);
+  const keepInSight = () => {
+    if (writtenIn.current && composer.current) page?.keepInSight(composer.current);
+  };
+  useLayoutEffect(() => {
+    const field = composer.current;
+    return () => {
+      if (field) page?.letGo(field);
+    };
+  }, [page]);
+
   const onEvent = (event: InputEvent) => {
     if (wanted.current) focus();
+    if (event.type === "selection") {
+      writtenIn.current = event.selectionIntent.focused === true;
+      if (!writtenIn.current && composer.current) page?.letGo(composer.current);
+    }
+    keepInSight();
     if (mentions.receive(event)) return;
     switch (event.type) {
       case "submit":
@@ -206,7 +226,6 @@ export function CommentField({
   };
 
   // The "@" list stands over what is above the field, or under it where that is more: the field itself is too small for it.
-  const composer = useRef<ComponentRef<typeof View>>(null);
   const [frame, setFrame] = useState({ width: 0, height: 0, above: 0, below: 0 });
   const [place, setPlace] = useState({ x: 0, y: 0 });
   const [row, setRow] = useState(0);
@@ -238,7 +257,7 @@ export function CommentField({
     : undefined;
   return (
     <FileDropView enabled={takes && !busy && !adding} onFiles={({ nativeEvent }) => void attach(async () => nativeEvent)} style={styles.composer}>
-      <View ref={composer} style={styles.composer}>
+      <View ref={composer} onLayout={keepInSight} style={styles.composer}>
         {(notice || adding) && <Caption live>{notice ?? t("comments.addingFile")}</Caption>}
         <View style={styles.row} onLayout={({ nativeEvent }) => setRow(nativeEvent.layout.y)}>
           <PageAction scheme={scheme} label={t("common.cancel")} symbol="xmark" onPress={onCancel} />

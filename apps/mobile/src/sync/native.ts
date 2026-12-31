@@ -32,6 +32,7 @@ import { child } from "../storage/layout";
 import { retireAccountNotifications } from "../notifications/cleanup";
 import { Queue } from "../storage/transaction";
 import { preparing, SyncEngine } from "./engine";
+import { Probe } from "./probe";
 import { pendingSyncWork } from "./outbox";
 import { pendingDocumentEdits } from "../document/edit/access";
 import { connectionTransport } from "./wire";
@@ -60,8 +61,8 @@ type Slot = {
   recoveryTimer?: ReturnType<typeof setTimeout>;
   ending: boolean;
   coverUsers: number;
-  probeDelay: number;
-  probeAt: number;
+  /** When the server is asked whether it is back, while the account is offline. */
+  probe: Probe;
 };
 
 export type RecoveryNotice = {
@@ -104,8 +105,7 @@ function slotFor(identity: AccountIdentity): Slot {
       queue: new Queue(),
       ending: false,
       coverUsers: 0,
-      probeDelay: 5_000,
-      probeAt: 0,
+      probe: new Probe(),
     };
     slots.set(key, slot);
   }
@@ -218,6 +218,9 @@ async function accountEngine(identity: AccountIdentity, slot: Slot): Promise<Syn
       commentUploads: uploadTransport(connection, identity),
     });
     const engine = slot.engine;
+    replica.subscribe(({ changes }) => {
+      if (slot.engine === engine && changes.some(({ table }) => table === "sync_outbox")) askSooner(identity, slot);
+    });
     const canRead = () => !slot.ending && slot.engine === engine;
     slot.documents = new DocumentDrafts(replica, () => canRead() && !replica.restoredFromBackup, newUuid, () =>
       connection.getSnapshot().profiles.some(({ profile }) => profileKey(profile) === profileKey(identity) &&
@@ -453,9 +456,13 @@ export async function finishDeletedAccount(identity: AccountIdentity, reason: De
 
 export function wakeAccountSync(identity: AccountIdentity) {
   const slot = slotFor(identity);
-  slot.probeAt = 0;
-  slot.probeDelay = 5_000;
+  slot.probe.reset();
   updateAccount(identity, slot.state ?? "online");
+}
+
+/** Something was sent or saved while the server is away: it is asked now whether it is back. */
+function askSooner(identity: AccountIdentity, slot: Slot) {
+  if (slot.state === "offline" && foreground && available && !slot.ending && slot.probe.sooner()) updateAccount(identity, slot.state);
 }
 
 function updateAccount(identity: AccountIdentity, state: ConnectionState, justSignedIn = false) {
@@ -513,18 +520,16 @@ function updateAccount(identity: AccountIdentity, state: ConnectionState, justSi
       if (!foreground || !available || state === "signed_out" || state === "needs_sign_in" || state === "server_identity_changed") return;
       const engine = await openAccountSync(identity);
       if (slot.state === "offline") {
-        if (Date.now() >= slot.probeAt) {
+        if (Date.now() >= slot.probe.at) {
           await connection.checkAccount(identity).catch(() => undefined);
-          slot.probeAt = Date.now() + slot.probeDelay;
-          slot.probeDelay = Math.min(60_000, slot.probeDelay * 2);
+          slot.probe.tried(Date.now());
         }
         if (slot.state === "offline") {
-          slot.timer = setTimeout(() => updateAccount(identity, slot.state ?? state), Math.max(100, slot.probeAt - Date.now()));
+          slot.timer = setTimeout(() => updateAccount(identity, slot.state ?? state), Math.max(100, slot.probe.at - Date.now()));
           return;
         }
       }
-      slot.probeAt = 0;
-      slot.probeDelay = 5_000;
+      slot.probe.reset();
       const result = await (justSignedIn ? engine.signedIn() : engine.sync());
       if (slot.ending || !foreground) return;
       if (result.phase === "idle" || (result.phase === "retry" && preparing.has(result.reason))) {
@@ -579,11 +584,13 @@ export function startAccountSync() {
         }
         slot.database?.readinessChanged();
         if (!changedOnly || state === "online") {
-          slot.probeAt = 0;
-          slot.probeDelay = 5_000;
+          slot.probe.reset();
+        } else if (state === "offline" && old === "online") {
+          // It just didn't answer. The waits begin now, not when the next regular sync would have been.
+          slot.probe.tried(Date.now());
         }
       }
-      if (!changedOnly || old === undefined || recoveryPending || ((state === "online" || state === "signed_out" || state === "needs_sign_in") && old !== state)) {
+      if (!changedOnly || old === undefined || recoveryPending || ((state === "online" || state === "offline" || state === "signed_out" || state === "needs_sign_in") && old !== state)) {
         updateAccount(identity, state);
         if (deletionUnsettled) settleDeletion(identity);
       }

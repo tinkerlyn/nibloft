@@ -89,6 +89,25 @@ func checkInspector() -> [String] {
   expectShortcut("capture", inspector: false, narrow: true, ["capture"])
   expectShortcut("capture", inspector: true, narrow: false, ["capture"])
 
+  // Somebody writes in the sheet: UIKit asks upwards from the field who takes a command of the menu bar, and doesn't get
+  // from the sheet to the split view. The column passes it on then.
+  func expectMenu(narrow: Bool) {
+    let step = "menu, \(narrow ? "narrow" : "wide")"
+    let (app, content) = start()
+    if narrow { app.resize(width: 375, height: 820, step: step) }
+    app.open(document, inspector: true)
+    let route = NSSelectorFromString("routeKey:")
+    var events: [String] = []
+    app.shell.onShellEvent.handler = { if let action = $0["action"] as? String, action == "back" { events.append(action) } }
+    let taker = sequence(first: content as UIResponder, next: \.next).first { $0.canPerformAction(route, withSender: nil) }
+    if narrow, taker is UISplitViewController { failures.append("\(step): only the split view takes it, which UIKit doesn't reach") }
+    taker?.perform(route, with: UIKeyCommand(title: "", action: route, input: "[", modifierFlags: .command, propertyList: "back"))
+    spin()
+    if events != ["back"] { failures.append("\(step): \(events)") }
+  }
+  expectMenu(narrow: true)
+  expectMenu(narrow: false)
+
   // The window is made wide and narrow again: UIKit moves the column from the sheet to the split view and back.
   guard let column = narrow.content.superview?.superview else { return failures + ["inspector, narrow: no column"] }
   for round in 1...2 {

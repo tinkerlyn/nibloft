@@ -329,8 +329,8 @@ at the trailing end of the inspector navigation bar.
   database row (name, value; tap a value to edit it in place or in a popover, as the web's RowProperties); Backlinks
   (count, tap to list); Info (created, last edited by and when, location); page actions that have no other home on
   touch (Lock, Keep Offline). Pages that aren't rows have no properties section.
-- **Comments** shows open threads with the newest activity first. Start thread, the resolved filter and status
-  messages scroll with the list. The pinned reply field scrolls multiline drafts internally. Cancel and Send or Save
+- **Comments** shows the open threads by age, as on the web, so that an answer moves none of them.
+  Start thread, the resolved filter and status messages scroll with the list. The pinned reply field scrolls multiline drafts internally. Cancel and Send or Save
   have 44 pt targets. When height is tight, the field keeps the full recipient label for VoiceOver and uses it as
   the empty reply placeholder. On a Document, tapping a thread scrolls the page to its passage and marks it
   (`commentHighlightActive`); on a canvas, to its pin.
