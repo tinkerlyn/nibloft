@@ -386,6 +386,7 @@ it("Enter on the iPad before a commented passage keeps the comment anchored", as
   const tab = await w.web.open(pageId);
   await tab.comment("quick", "fox", "iPad passage");
   const [thread] = await threadsOf(w, pageId);
+  expect(thread.comments.map(({ body }) => body)).toEqual(["iPad passage"]);
   expect(anchoredText(w.serverDoc(pageId), thread.anchor)).toBe("quick brown fox");
   expect(applied(pane.splitAt("Before"))).toBe(true);
   await ipad.flush();
