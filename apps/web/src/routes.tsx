@@ -16,6 +16,7 @@ import {
   InboxPage,
   TasksPage,
   TrashPage,
+  UnavailablePage,
   WorkspacePage,
   featurePlaces,
   type FeaturePlace,
@@ -36,12 +37,15 @@ function Place() {
   );
 }
 
-/** A place of a feature, in a space where it is on. Elsewhere, or for somebody who isn't in the space, as with a module that is off. */
+/**
+ * A place of a feature, in a space where it is on. Elsewhere, or for somebody who isn't in the space, it says that there is
+ * nothing here: the same as an address that no feature has.
+ */
 function OfFeature({ place: { feature, Screen } }: { place: FeaturePlace }) {
   const { id = "" } = useParams();
   const spaces = useWorkspaces();
   if (spaces.isLoading) return <PageSkeleton />;
-  if (!spaces.data?.find((space) => space.id === id)?.features?.includes(feature)) return <Navigate to="/" replace />;
+  if (!spaces.data?.find((space) => space.id === id)?.features?.includes(feature)) return <UnavailablePage />;
   return <Screen key={id} workspaceId={id} />;
 }
 
@@ -60,6 +64,7 @@ export function placeRoutes(user: Pick<PublicUser, "role">) {
       {featurePlaces.map((place) => (
         <Route key={place.path} path={`/workspace/:id/${place.path}`} element={<OfFeature place={place} />} />
       ))}
+      <Route path="/workspace/:id/*" element={<UnavailablePage />} />
       <Route path="/trash" element={<TrashPage />} />
       <Route path="/pages" element={<LibraryPage />} />
       <Route path="/graph" element={<GraphPage />} />

@@ -18,7 +18,8 @@ const paths = (routes: ReactNode): string[] =>
 it("lets tabs and panes show every place of the app, its settings sections included", () => {
   const places = paths(placeRoutes({ role: "admin" }));
   expect(places).toEqual(expect.arrayContaining(["/", "/page/example", "/account/example", "/admin/example"]));
-  expect(places.filter((path) => !isPlacePath(path))).toEqual([]);
+  // "/*" is what an address with nothing there says, not a place.
+  expect(places.filter((path) => !isPlacePath(path) && !path.endsWith("/*"))).toEqual([]);
   expect(isPlacePath("/admin/sso?from=menu#groups")).toBe(true);
 });
 

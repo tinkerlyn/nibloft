@@ -4,6 +4,7 @@ import { linkedIds } from "@nibloft/shared/link-kinds";
 import { isPropertiesSection, layoutSections, shownTabs } from "@nibloft/shared/page-arrangement";
 import type { PresentationLayout, PresentationSection } from "@nibloft/shared/presentation";
 import { ALL_PROPERTIES, isDrawn, STANDARD_DOCUMENT } from "../components/LayoutSlots";
+import { pluginPrints, type PluginSection } from "../components/PluginSections";
 import { PropertyIcon } from "./icons";
 import { PinnedProperties } from "./PinnedProperties";
 import { HiddenProperties, PropertySections } from "./PropertySections";
@@ -84,7 +85,9 @@ export function useRowContents(row: RowPage, layout: PresentationLayout, locked 
       section.kind === "links" || isPropertiesSection(section) ? known && (has(section) || (hidden.length > 0 && section.id === rest)) : has(section),
     /** The same on paper, where the hidden ones are only when they were opened. */
     prints: (section: PresentationSection) =>
-      (has(section) && (known || isDrawn(section))) || (known && row.opened && hidden.length > 0 && section.id === rest),
+      section.kind === "plugin"
+        ? pluginPrints(section as PluginSection)
+        : (has(section) && (known || isDrawn(section))) || (known && row.opened && hidden.length > 0 && section.id === rest),
   };
 }
 export type RowContents = ReturnType<typeof useRowContents>;

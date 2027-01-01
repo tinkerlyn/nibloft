@@ -4,7 +4,9 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
-import { PluginSections, ViewSections } from "../src/database/ViewSlot";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { PluginSections } from "../src/components/PluginSections";
+import { ViewSections } from "../src/database/ViewSlot";
 import type { RowPage } from "../src/database/rowPage";
 import { ApiError } from "../src/lib/api";
 import type { TinyNode } from "./tinyDom";
@@ -112,8 +114,16 @@ it.each([
 it("names a plugin that isn't there, with its own sentence if it has one", async () => {
   const plugin = (more: object) =>
     ({ id: "p", kind: "plugin", title: "", folded: false, pluginId: "github", name: "pulls", fallback: "", ...more }) as KnownSection;
+  const client = new QueryClient();
+  client.setQueryData(["workspaces"], [{ id: "w" }]);
   const text = async (section: KnownSection) => {
-    await act(() => root.render(<PluginSections sections={[section]} />));
+    await act(() =>
+      root.render(
+        <QueryClientProvider client={client}>
+          <PluginSections sections={[section]} row={row} workspaceId="w" canEdit />
+        </QueryClientProvider>,
+      ),
+    );
     return shown.textContent;
   };
   expect(await text(plugin({ title: "Pull requests" }))).toBe("Pull requests“Pull requests” is not available.");

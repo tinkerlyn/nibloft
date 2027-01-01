@@ -210,8 +210,10 @@ While a feature is off in a space, because of any of the three:
 - Its addresses answer `404 not_found` for everything in that space, as for something that doesn't exist. They give the same
   answer to somebody who isn't allowed to see the thing. If the feature isn't available on the server, they answer so to
   everyone, before anything else of the request is read.
-- Its places are gone from the sidebar and the palette for that space, and their addresses go to Home. Its code isn't
-  downloaded by somebody who has no space where it is on.
+- Its [places](#places-in-the-web-app) are gone for that space: sidebar, palette, groups in Tasks, widget on Home. The address
+  of one of its pages says that there is nothing there, the same as an address that no feature has. Its sections in the page of
+  an item show their title and the sentence the layout has for that. Its code isn't downloaded by somebody who has no space
+  where it is on, and for a shared page not before the server has said that it is on there.
 - Its timers skip the space, and its event handlers aren't asked about changes there. What waited when somebody switched it
   off is dropped and doesn't come back.
 - Web links that it knows are plain links there, and it is asked nothing about them.
@@ -249,8 +251,7 @@ allowed in such a manifest (`server`, `client`, `blocks`, `propertyTypes`, `side
 What it does is listed in three places in the code:
 
 - **On the server**, `SPACE_FEATURES` in `apps/server/src/space-features.ts`: its routes, timers, event handlers and link providers.
-- **In the web app**, `featurePlaces` in `apps/web/src/lib/screens.ts`: its places. Each is at `/workspace/<id>/<path>`, and its
-  link in the sidebar, its command in the palette, its preloading and its use in a pane or a tab come with it.
+- **In the web app**, the lists in `apps/web/src/lib/screens.ts`: its [places](#places-in-the-web-app).
 - **In the settings of a space**, `PARTS` in `apps/web/src/components/SpaceFeatures.tsx`: what its owners set up there beyond the
   `settings` of the manifest. It is loaded when somebody opens the settings of a space where the feature is on.
 
@@ -311,6 +312,41 @@ forget to:
   The feature's own suite does the same with things it finds itself (`routesOf` in `space-feature-fixture.ts`). Its routes also
   get a line in `project-leaks-matrix.ts`; `mobile-route-inventory.test.ts` finds them itself. The tests that try every route with
   every kind of sign-in make all features available first (`offerSpaceFeatures`), and their snapshot gains the new routes.
+
+#### Places in the web app
+
+Each kind of place is a list fixed in code, in `apps/web/src/lib/screens.ts`. A feature adds its entries there. What an entry
+names is loaded with `code()`, so no file of it is downloaded, ahead or otherwise, unless the feature is on somewhere the
+person can see.
+
+```ts
+featurePlaces.push({ feature: "product_management", path: "roadmap", title: () => t("…"), icon: Map, part: roadmap, Screen: screen(roadmap, (m) => m.Roadmap) });
+featureSections.push({ feature: "product_management", name: "sprint", title: () => t("…"), part: code(() => import("../x/SprintSection").then((m) => m.SprintSection)) });
+featureTaskGroups.push({ feature: "product_management", name: "mine", part: code(() => import("../x/TaskGroups").then((m) => m.TaskGroups)) });
+featureWidgets.push({ feature: "product_management", name: "week", part: code(() => import("../x/Week").then((m) => m.Week)) });
+```
+
+| Kind | Where | Drawn with | Who gets it |
+| --- | --- | --- | --- |
+| `featurePlaces` | `/workspace/<id>/<path>`, a link under the space in the sidebar, a command in the palette, panes and tabs | `{ workspaceId }` | members of the space |
+| `featureSections` | a section in the page of an item, where the database's layout has `{ "kind": "plugin", "pluginId": <feature>, "name" }` | `{ pageId, databaseId, workspaceId, canEdit }` | whoever can read the page |
+| `featureTaskGroups` | the Tasks place, above the to-dos, once for each space where it is on (only the one chosen there) | `{ workspaceId, spaceName }` | members of the space |
+| `featureWidgets` | Home, under its title, once for each space where it is on | `{ workspaceId, spaceName }` | members of the space |
+
+- *What a component gets for free.* Its code when it is drawn, the notice when the file doesn't come, a short notice in its
+  own place when it throws, and that it goes away when the feature is switched off, without a reload. A section has its title as
+  heading (the layout's, if it has one). A group and a widget draw their own heading and name the space in it.
+- *What it does itself.* Its data, from its own routes, with its loading and empty states. When one of them answers 404, it shows
+  nothing of what it had. A group or widget with nothing to show returns `null`.
+- *A section on paper and on public pages.* It is left out on both. With `prints: true` it is printed, and marks what it
+  still loads with `data-print-wait`. Public pages never have it: the server doesn't send them such sections.
+- *A section for somebody who has only that page.* The app asks `GET /api/features/<id>/on/<pageId>`, a route that every
+  feature has: `{ "on": true }`, or the 404 of a page that doesn't exist. The feature's own routes on that page take `role` from the
+  page, as all of them do.
+- *A part in the settings of a space* is not in these lists: `PARTS`, above.
+- *Tests.* `apps/web/test/featurePlaces.test.tsx` and `space-features.test.tsx` do each kind with a feature that exists only there.
+
+The iPad app has none of these places yet.
 
 ## Server side (`server.js`)
 
@@ -511,6 +547,24 @@ document.head.appendChild(script);
 ```
 
 The **Map** plugin loads Leaflet this way: [`apps/server/plugins/map`](../apps/server/plugins/map).
+
+### A section in the page of an item
+
+A database's page layout can hold a section of a plugin: `{ "kind": "plugin", "pluginId": <your id>, "name": <which>, "title",
+"fallback" }`, set through the API ([page layouts](API.md)). Register what it shows:
+
+```js
+nibloft.registerPageSection("issues", {
+  title: () => "Issues", // used where the layout gives it none
+  Section: ({ pageId, databaseId, workspaceId, canEdit }) => nibloft.React.createElement("p", null, "…"),
+  prints: false, // left out on paper unless true
+});
+```
+
+It is drawn where the plugin is on and allowed by the policy of who owns the space; elsewhere the layout's `fallback` sentence
+stands there. `title` is asked only where the section is drawn: elsewhere the heading is the layout's title or your plugin's id, and
+so it is when `title` fails. Public pages and row templates never have it, and neither does the iPad app. This is the only place
+of the app a plugin shares with [features for spaces](#places-in-the-web-app).
 
 ### Database column types
 

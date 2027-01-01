@@ -8,5 +8,6 @@ export { GuestHomePage, HomePage } from "./pages/HomePage";
 export { LibraryPage } from "./pages/LibraryPage";
 export { PagePage } from "./pages/PagePage";
 export { TrashPage } from "./pages/TrashPage";
+export { UnavailablePage } from "./pages/UnavailablePage";
 export { WorkspacePage } from "./pages/WorkspacePage";
 export { TasksPage } from "./tasks/TasksPage";

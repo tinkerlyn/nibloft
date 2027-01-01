@@ -1,5 +1,5 @@
 import { pluginManifestSchema, t } from "@nibloft/shared";
-import { and, asc, eq, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { DbLike } from "./db/index.js";
 import { policies, teams, users, workspaceMembers, workspaceOwnership, workspaces } from "./db/schema.js";
@@ -157,13 +157,11 @@ export function effectivePolicy(db: DbLike, scope: PolicyScope): Policy {
   });
 }
 
-/**
- * Uses the explicit owner first. For legacy spaces prefer the creator if still a direct owner,
- * then the oldest direct owner. A space without an identifiable owner gets the instance policy.
- */
-export function workspaceScope(db: DbLike, workspaceId: string): PolicyScope {
-  const owner = db
+/** Each space with each of its direct owners, the one that counts first. */
+const ownersOf = (db: DbLike, workspaceIds: readonly string[]) =>
+  db
     .select({
+      workspaceId: workspaces.id,
       teamId: workspaceOwnership.teamId,
       accountId: workspaceOwnership.accountId,
       directOwnerId: workspaceMembers.userId,
@@ -171,16 +169,33 @@ export function workspaceScope(db: DbLike, workspaceId: string): PolicyScope {
     .from(workspaces)
     .leftJoin(workspaceOwnership, eq(workspaceOwnership.workspaceId, workspaces.id))
     .leftJoin(workspaceMembers, and(eq(workspaceMembers.workspaceId, workspaces.id), eq(workspaceMembers.role, "owner")))
-    .where(eq(workspaces.id, workspaceId))
+    .where(inArray(workspaces.id, [...workspaceIds]))
     .orderBy(
+      workspaces.id,
       sql`CASE WHEN ${workspaceMembers.userId} = ${workspaces.createdBy} THEN 0 ELSE 1 END`,
       asc(workspaceMembers.createdAt),
       asc(workspaceMembers.userId),
-    )
-    .get();
+    );
 
-  if (!owner) throw notFound();
+function scopeOf(owner: { teamId: string | null; accountId: string | null; directOwnerId: string | null }): PolicyScope {
   if (owner.teamId !== null) return { kind: "team", id: owner.teamId };
   const accountId = owner.accountId ?? owner.directOwnerId;
   return accountId === null ? { kind: "instance" } : { kind: "account", id: accountId };
+}
+
+/**
+ * Uses the explicit owner first. For legacy spaces prefer the creator if still a direct owner,
+ * then the oldest direct owner. A space without an identifiable owner gets the instance policy.
+ */
+export function workspaceScope(db: DbLike, workspaceId: string): PolicyScope {
+  const owner = ownersOf(db, [workspaceId]).get();
+  if (!owner) throw notFound();
+  return scopeOf(owner);
+}
+
+/** The same for many spaces, asked once. Those that don't exist are left out. */
+export function workspaceScopes(db: DbLike, workspaceIds: readonly string[]): Map<string, PolicyScope> {
+  const scopes = new Map<string, PolicyScope>();
+  for (const owner of ownersOf(db, workspaceIds).all()) if (!scopes.has(owner.workspaceId)) scopes.set(owner.workspaceId, scopeOf(owner));
+  return scopes;
 }

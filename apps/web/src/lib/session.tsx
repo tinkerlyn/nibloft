@@ -56,6 +56,7 @@ const resourceQueries = new Set([
   "team-directory",
   "team-groups",
   "workspaces",
+  "feature-page",
   "pages",
   "shared",
   "page",

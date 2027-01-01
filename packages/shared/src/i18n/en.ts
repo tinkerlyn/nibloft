@@ -1817,6 +1817,8 @@ export const en = {
   "export.error": "ERROR",
   "export.file": "file",
   "export.filesFolder": "files",
+  "feature.partFailed": "This part can’t be shown because of an error in the app. The rest of the page still works.",
+  "feature.unavailable": "There is nothing here: this page is part of a feature that is switched off in this space, or of a space you aren’t a member of.",
   "favorites.add": "Add to favorites",
   "favorites.remove": "Remove from favorites",
   "favorites.title": "Favorites",

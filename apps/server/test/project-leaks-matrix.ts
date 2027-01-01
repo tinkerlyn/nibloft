@@ -898,6 +898,7 @@ export const aside: Record<string, string[]> = {
     "PUT /api/features/product_management/trackers/:trackerId/columns",
     "GET /api/features/product_management/databases/:databaseId",
   ),
+  "Whether a feature is on for a page, to whoever can read the page (space-features.test.ts)": routes("GET /api/features/product_management/on/:pageId"),
   "The app itself": routes(
     "GET /api/branding",
     "GET /api/branding/logo",

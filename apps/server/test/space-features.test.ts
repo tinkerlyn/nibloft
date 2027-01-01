@@ -95,8 +95,11 @@ vi.setConfig({ testTimeout: 30_000 });
 describe("on in one space, off in the other", () => {
   it("every route works in the one and is not found in the other", async () => {
     const on = await walk(a, inA);
-    expect(on.map((res) => [res.statusCode, res.json().space])).toEqual(on.map(() => [200, a]));
-    expect(calls.routes).toHaveLength(app.spaceFeatures.all[0]!.routes!.length);
+    // One of them is the route every feature has, which asks nothing of it.
+    expect(on.map((res) => [res.statusCode, res.json().space ?? res.json().on])).toEqual(
+      app.spaceFeatures.all[0]!.routes!.map(({ path }) => [200, path === "/on/:pageId" ? true : a]),
+    );
+    expect(calls.routes).toHaveLength(app.spaceFeatures.all[0]!.routes!.length - 1);
     calls.routes.length = 0;
     for (const res of await walk(b, inB)) notFound(res, res.raw.req.url);
     expect(calls.routes).toEqual([]);
@@ -205,17 +208,21 @@ describe("who is told", () => {
       return () => got.splice(0).filter(({ type }) => type === "access").length;
     };
     app.liveEvents.flush();
-    const [member, other] = [await tab(ada), await tab(bea)];
+    const [member, other, shared] = [await tab(ada), await tab(bea), await tab(cleo)];
     const heard = () => (app.liveEvents.flush(), [member(), other()]);
     await turn(a, false);
     expect(heard()).toEqual([1, 0]);
+    // Whoever has a page of the space, and may have a section of the feature on it.
+    expect(shared()).toBe(1);
     await turn(a, true);
     expect(heard()).toEqual([1, 0]);
+    expect(shared()).toBe(1);
     ok(await anna.patch(`/api/workspaces/${a}/features/probe`, { values: { unit: "hours" } }));
     expect(heard()).toEqual([0, 0]);
     // The first time in a space, too.
     await turn(b, true);
     expect(heard()).toEqual([0, 1]);
+    expect(shared()).toBe(0);
     await turn(b, false);
     heard();
     await available(false);
@@ -235,6 +242,117 @@ describe("who is told", () => {
     patchPolicy(app.db, { kind: "team", id: "team_x" }, 1, { pluginAllowlist: ["probe"] }, (id) => app.plugins.isInstalled(id));
     expect(heard()).toEqual([1, 0]);
   });
+
+  it("open tabs hear when a space passes to an owner whose rules are others", async () => {
+    await join(bea, a);
+    patchPolicy(app.db, { kind: "account", id: await bea.id() }, 0, { features: { plugins: false } });
+    app.db.insert(teams).values({ id: "team_y", name: "Team" }).run();
+    patchPolicy(app.db, { kind: "team", id: "team_y" }, 0, { features: { plugins: false } });
+    const got: string[] = [];
+    const res = { write: (chunk: string) => void got.push(JSON.parse(chunk.replace(/^data: /, "")).type), end() {} } as unknown as ServerResponse;
+    app.liveEvents.flush();
+    app.liveEvents.connect(await ada.id(), res);
+    const heard = () => (app.liveEvents.flush(), got.splice(0).filter((type) => type === "access").length);
+    const owns = async () => !!(await featuresFor(ada))[a];
+    heard();
+
+    // Somebody else's role changes nothing for Ada.
+    await join(bea, a, "viewer");
+    expect([heard(), await owns()]).toEqual([0, true]);
+    await join(bea, a, "owner");
+    heard();
+    app.db.$client.prepare("UPDATE workspace_members SET role = 'editor' WHERE workspace_id = ? AND user_id = ?").run(a, await anna.id());
+    expect([heard(), await owns()]).toEqual([1, false]);
+    app.db.$client.prepare("UPDATE workspace_members SET role = 'owner' WHERE workspace_id = ? AND user_id = ?").run(a, await anna.id());
+    expect([heard(), await owns()]).toEqual([1, true]);
+
+    app.db.insert(workspaceOwnership).values({ workspaceId: a, teamId: "team_y" }).run();
+    expect([heard(), await owns()]).toEqual([1, false]);
+    // From one team to another.
+    app.db.insert(teams).values({ id: "team_z", name: "Team" }).run();
+    app.db.update(workspaceOwnership).set({ teamId: "team_z" }).run();
+    expect([heard(), await owns()]).toEqual([1, true]);
+    app.db.delete(workspaceOwnership).run();
+    expect([heard(), await owns()]).toEqual([1, true]);
+
+    // The owner whose rules counted leaves, and comes back.
+    const member = app.db.$client.prepare("SELECT * FROM workspace_members WHERE workspace_id = ? AND user_id = ?").get(a, await anna.id()) as Record<
+      string,
+      unknown
+    >;
+    app.db.$client.prepare("DELETE FROM workspace_members WHERE workspace_id = ? AND user_id = ?").run(a, await anna.id());
+    expect([heard(), await owns()]).toEqual([1, false]);
+    const columns = Object.keys(member);
+    app.db.$client.prepare(`INSERT INTO workspace_members (${columns.join()}) VALUES (${columns.map(() => "?").join()})`).run(...Object.values(member));
+    expect([heard(), await owns()]).toEqual([1, true]);
+  });
+});
+
+describe("whether it is on for a page", () => {
+  const on = (client: Client, page: string, feature = "probe") => client.get(`/api/features/${feature}/on/${page}`);
+  /** The whole answer, which has to be that of something that doesn't exist. */
+  const nothing = async (client: Client, page: string) => {
+    const res = await on(client, page);
+    notFound(res);
+    expect(res.json()).toEqual((await on(client, "no-such-page")).json());
+    expect(res.json()).toEqual((await on(client, page, "no_such_feature")).json());
+  };
+
+  it("is told to whoever can read the page, and about that page only", async () => {
+    for (const client of [anna, ada]) expect(ok(await on(client, inA.row))).toEqual({ on: true });
+    // Cleo has one page of the space.
+    expect(ok(await on(cleo, inA.page))).toEqual({ on: true });
+    await nothing(cleo, inA.row);
+    // Reading is enough.
+    ok(await anna.put(`/api/pages/${inA.page}/shares`, { userId: await cleo.id(), role: "viewer" }));
+    expect(ok(await on(cleo, inA.page))).toEqual({ on: true });
+    for (const client of [bea, boris]) await nothing(client, inA.page);
+    await nothing(ada, inB.page);
+  });
+
+  it("is the same answer whether it is off there, forbidden, not made available or not allowed", async () => {
+    await nothing(anna, inB.page);
+    app.db.insert(teams).values({ id: "team_c", name: "Team" }).run();
+    app.db.insert(workspaceOwnership).values({ workspaceId: a, teamId: "team_c" }).run();
+    patchPolicy(app.db, { kind: "team", id: "team_c" }, 0, { features: { plugins: false } });
+    for (const client of [anna, cleo]) await nothing(client, inA.page);
+    app.db.delete(workspaceOwnership).run();
+    ok(await on(cleo, inA.page));
+    await turn(a, false);
+    for (const client of [anna, cleo]) await nothing(client, inA.page);
+    await turn(a, true);
+    await available(false);
+    for (const client of [anna, cleo]) await nothing(client, inA.page);
+  });
+});
+
+describe("the list of spaces", () => {
+  const statements = async () => {
+    const prepare = vi.spyOn(app.db.$client, "prepare");
+    const ids = app.db.$client.prepare("SELECT id FROM workspaces WHERE kind = 'shared'").pluck().all() as string[];
+    prepare.mockClear();
+    const found = app.spaceFeatures.onIn(app.db, ids);
+    const count = prepare.mock.calls.length;
+    prepare.mockRestore();
+    return { count, found };
+  };
+
+  it("asks no more for many spaces with a feature than for one, and answers each by its owner's policy", async () => {
+    const one = await statements();
+    expect([...one.found]).toEqual([[a, ["probe"]]]);
+    const more: string[] = [];
+    for (let i = 0; i < 8; i++) more.push(await space(`More ${i}`));
+    for (const id of more) await turn(id, true);
+    const many = await statements();
+    expect([...many.found.keys()].sort()).toEqual([a, ...more].sort());
+    expect(many.count).toBe(one.count);
+
+    // Each by the policy of who owns it: a team that forbids plugins, among spaces of an account that doesn't.
+    app.db.insert(teams).values({ id: "team_d", name: "Team" }).run();
+    app.db.insert(workspaceOwnership).values({ workspaceId: more[3]!, teamId: "team_d" }).run();
+    patchPolicy(app.db, { kind: "team", id: "team_d" }, 0, { pluginAllowlist: [] }, (id) => app.plugins.isInstalled(id));
+    expect([...(await statements()).found.keys()].sort()).toEqual([a, ...more.filter((id) => id !== more[3])].sort());
+  });
 });
 
 describe("switched off", () => {
@@ -253,7 +371,7 @@ describe("switched off", () => {
       expect([calls.routes, calls.rounds, calls.asked, calls.delivered]).toEqual([[], [], [], []]);
       await on();
       expect(await featuresFor(anna)).toEqual({ [a]: ["probe"] });
-      for (const res of await walk(a, inA)) expect(ok(res).settings.unit).toBe("hours");
+      for (const res of await walk(a, inA)) if (!ok(res).on) expect(res.json().settings.unit).toBe("hours");
       await round();
       expect(calls.rounds).toEqual([a]);
       calls.routes.length = calls.rounds.length = 0;

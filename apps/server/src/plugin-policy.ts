@@ -11,6 +11,12 @@ export function pluginsAllowed(db: DbLike, scope: PolicyScope, pluginId?: string
   return policyAllowsPlugin(effectivePolicy(db, scope), pluginId);
 }
 
+/** The same for many plugins of one owner, with the policy read once. */
+export function pluginsAllowedIn(db: DbLike, scope: PolicyScope): (pluginId?: string) => boolean {
+  const policy = effectivePolicy(db, scope);
+  return (pluginId) => policyAllowsPlugin(policy, pluginId);
+}
+
 function policyAllowsPlugin({ features, pluginAllowlist }: ReturnType<typeof effectivePolicy>, pluginId?: string): boolean {
   return features.plugins !== false && (pluginId === undefined || pluginAllowlist === undefined || pluginAllowlist.includes(pluginId));
 }

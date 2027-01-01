@@ -45,7 +45,8 @@ import { PinnedProperties } from "../database/PinnedProperties";
 import { usePresentation } from "../database/presentation";
 import { useRowPage } from "../database/rowPage";
 import { RowPropertyList, useRowContents } from "../database/RowProperties";
-import { PluginSections, ViewSections } from "../database/ViewSlot";
+import { PluginSections } from "../components/PluginSections";
+import { ViewSections } from "../database/ViewSlot";
 import { api } from "../lib/api";
 import { useRegisterActions } from "../lib/actions";
 import { useCapabilities } from "../lib/capabilities";
@@ -489,11 +490,13 @@ export function SurfaceFrame({ page, children, toolbar, original, defaultExpande
               <ViewSections sections={sections} row={row} />
             </div>
           ),
-          plugin: (sections) => (
-            <div className={detailsColumn}>
-              <PluginSections sections={sections} />
-            </div>
-          ),
+          plugin: page.template
+            ? undefined
+            : (sections) => (
+                <div className={detailsColumn}>
+                  <PluginSections sections={sections} row={row} workspaceId={page.workspaceId} canEdit={canEdit} />
+                </div>
+              ),
           comments: (_, { text }) => (
             <CommentDraftsContext.Provider value={drafts.current}>
               <div className={text ? "pt-2" : detailsColumn} {...row.watch("comments", false)}>

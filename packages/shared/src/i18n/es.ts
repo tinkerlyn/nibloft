@@ -1843,6 +1843,8 @@ export const es: Catalogue = {
   "export.error": "ERROR",
   "export.file": "archivo",
   "export.filesFolder": "archivos",
+  "feature.partFailed": "Esta parte no se puede mostrar por un error de la aplicación. El resto de la página sigue funcionando.",
+  "feature.unavailable": "Aquí no hay nada: esta página forma parte de una función desactivada en este espacio, o de un espacio del que no eres miembro.",
   "favorites.add": "Añadir a favoritos",
   "favorites.remove": "Quitar de favoritos",
   "favorites.title": "Favoritos",

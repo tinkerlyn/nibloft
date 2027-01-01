@@ -6,7 +6,9 @@ import { formatMentionDate } from "../lib/reminders";
 import { pageIcon } from "../lib/icons";
 import { pageTitle } from "../lib/tree";
 import { useWorkspaces } from "../lib/queries";
+import { SpaceParts } from "../components/FeatureParts";
 import { Select } from "../components/ui";
+import { featureTaskGroups } from "../lib/screens";
 import { taskRepeatLabel } from "../editor/taskRepeat";
 import { taskHref, useCheckTask, useTasks } from "./queries";
 
@@ -171,6 +173,8 @@ export function TasksPage() {
           <CalendarDays size={14} /> {t("tasks.dated")}
         </Toggle>
       </div>
+
+      <SpaceParts parts={featureTaskGroups} workspaceId={workspaceId || undefined} className="mb-6" />
 
       {query.data?.truncated && <p className="mb-4 text-sm text-amber-700 dark:text-amber-400">{t("tasks.truncated", { count: tasks.length })}</p>}
       {query.isSuccess && tasks.length === 0 && (

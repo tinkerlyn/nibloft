@@ -157,6 +157,25 @@ export interface PluginPageInfo {
   databaseId: string | null;
 }
 
+/** What the component of a plugin's section in the page of an item receives. */
+export interface PluginPageSectionProps {
+  pageId: string;
+  /** The database the page is a row of. */
+  databaseId: string;
+  workspaceId: string;
+  /** False when the person may only read the page, or it is locked. */
+  canEdit: boolean;
+}
+
+/** A section that a page layout can put in the page of an item. */
+export interface PluginPageSection {
+  Section: React.ComponentType<PluginPageSectionProps>;
+  /** Its heading where the layout gives it none. */
+  title?: () => string;
+  /** Whether it is printed. Without this it is left out on paper. Public pages never have it. */
+  prints?: boolean;
+}
+
 /** The object given to a plugin's browser code: `export function activate(nibloft) { … }`. */
 export interface ClientPluginApi {
   id: string;
@@ -198,6 +217,8 @@ export interface ClientPluginApi {
   onLive: (handler: (data: unknown) => void) => () => void;
   /** Renders a block declared in the manifest. */
   registerBlock: (blockId: string, component: React.ComponentType<PluginBlockProps>) => void;
+  /** A section that page layouts can ask for by the plugin's id and this name (letters, digits and "_"). */
+  registerPageSection: (name: string, section: PluginPageSection) => void;
   /** Draws and edits the cells of a column type declared in the manifest. */
   registerPropertyType: (typeId: string, spec: { Cell: React.ComponentType<PluginPropertyCellProps> }) => void;
   /** Language of the interface ("en", "fr"…). The page reloads when it changes. */
@@ -272,6 +293,7 @@ let catalogueGeneration = 0;
 const sources = new Map<string, PluginFileSource>();
 const embeds = new Map<string, EmbedProvider[]>();
 const cells = new Map<string, React.ComponentType<PluginPropertyCellProps>>();
+const pageSections = new Map<string, PluginPageSection>();
 const selectionMenuList = new Map<string, PluginSelectionMenu>();
 const pagePanelList = new Map<string, PluginPagePanel>();
 const widgets = new Map<string, React.ComponentType<Record<string, never>>>();
@@ -594,6 +616,13 @@ export const blockRenderer = (pluginId: string, blockId: string, workspaceId: st
 export const blockArriving = (pluginId: string, workspaceId: string | null | undefined, pageId?: string) =>
   arriving.has(pluginId) && drawsIn(pluginId, workspaceId, pageId);
 
+/** A plugin's section of an item's page, when the plugin is on. */
+export const pageSection = (pluginId: string, name: string, workspaceId: string | null | undefined, pageId?: string) =>
+  drawsIn(pluginId, workspaceId, pageId) ? pageSections.get(`${pluginId}.${name}`) : undefined;
+
+/** The same as its plugin declared it, also where it isn't drawn: for whether it is printed. Calls nothing of the plugin's. */
+export const declaredPageSection = (pluginId: string, name: string) => pageSections.get(`${pluginId}.${name}`);
+
 /** Embed providers declared by the plugins that are on and allowed in this space. */
 export const embedProviders = (workspaceId: string | null, pageId?: string) =>
   [...embeds].flatMap(([pluginId, list]) => (pluginAvailableInWorkspace(pluginId, workspaceId, pageId) ? list : []));
@@ -713,6 +742,11 @@ export async function activateClient(p: Pick<ClientPluginInfo, "id">, activate: 
       if (!ownsRegistration()) return;
       renderers.set(`${p.id}.${blockId}`, component);
     },
+    registerPageSection: (name, section) => {
+      if (!ownsRegistration()) return;
+      pageSections.set(`${p.id}.${name}`, section);
+      appPluginsChanged();
+    },
     registerPropertyType: (typeId, spec) => {
       if (!ownsRegistration()) return;
       cells.set(`${p.id}.${typeId}`, spec.Cell);
@@ -746,6 +780,7 @@ export function setEnabledPlugins(ids: readonly string[]) {
       renderers,
       sources,
       cells,
+      pageSections,
       selectionMenuList,
       pagePanelList,
       widgets,
