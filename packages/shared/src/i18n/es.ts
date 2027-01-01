@@ -5804,4 +5804,7 @@ export const es: Catalogue = {
   "newItem.nothing": "Escribe primero un título.",
   "newItem.kept": "Tu elemento sin terminar se conserva y vuelve después de este.",
   "newItem.allFields": "Todos los campos…",
+  "newItem.fromThis": "Crear elemento a partir de esto",
+  "newItem.notLinkedText": "El elemento se ha creado, pero no se pudo poner un enlace a él en la página.",
+  "newItem.notLinkedComment": "El elemento se ha creado, pero no se pudo añadir un enlace a él en el comentario.",
 };

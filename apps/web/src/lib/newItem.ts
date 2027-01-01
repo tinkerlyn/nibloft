@@ -14,6 +14,10 @@ export interface NewItemRequest {
   text?: string;
   /** Cells by property id, as if they had been chosen in the window. */
   values?: Record<string, CellValue>;
+  /** The space it is asked from: where no database was used before, the one of its tracker is offered. */
+  workspaceId?: string;
+  /** Told of the first item made of what the window was asked with, to leave a link at the place it came from. */
+  onCreated?: (item: { id: string }) => unknown;
 }
 
 const EVENT = "nibloft:new-item";

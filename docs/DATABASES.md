@@ -485,6 +485,23 @@ place; where that place is a database, **All fields…** carries the words over 
 - **Nothing is lost by closing.** What is half written is kept in this browser, for each account, until it is saved or
   discarded. Chosen files are kept while the app stays open; after that the window asks for them again.
 
+### Create item from this
+
+Select text in a page, or open the ⋯ menu of a comment, and choose **Create item from this**. With text selected,
+**Ctrl+Shift+Enter** (⌘⇧Enter) does the same. The window opens as above. Where you have not made an item before, it offers
+the work items of the space's [tracker](#trackers), if there is just one.
+
+- **What it starts with.** A selection of one line of up to 200 characters is the title; a longer one, and the text of a
+  comment, is the description. Links to pages stay links; a page you can't read is a lock sign. Pictures and files of a
+  comment stay with the comment.
+- **A link at the place.** In a page, a link to the new item is put right after the selected text, which stays as it is; where
+  somebody else is writing in that paragraph, at its end. From a comment, a reply in your name holds the link, which opens a
+  resolved thread again like any reply. The link stores the id of the item alone: somebody who can't read the item learns
+  nothing of it.
+- **Back to the page.** The new item lists the page under [Links](#links-on-the-page-of-a-row), and the page lists the item.
+- **Who can.** A link is put into the text only by those who can write it, so the entry on selected text is for them, and
+  not on a locked page. Whoever may comment can use the entry of a comment.
+
 ## Customising the page of a row
 
 The page of a row lists its properties in the order of the columns. **⋯ › Customise page** on any row changes that for

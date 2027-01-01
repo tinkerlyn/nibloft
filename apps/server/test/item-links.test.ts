@@ -379,6 +379,18 @@ describe("Markdown", () => {
     expect(await hrefs(`[WEB-1 Fix login](${address(item)})`)).toEqual(["page link"]);
   });
 
+  it("takes the path alone with the key or an escaped title as the link, also as the text of a new row", async () => {
+    // What "Create item from this" starts the description with (apps/web/src/lib/itemFrom.ts).
+    const other = await boris.createPage(team, "Notes_on *this* [draft] ~1~ `a` \\ b");
+    const words = "Notes\\_on \\*this\\* \\[draft\\] \\~1\\~ \\`a\\` \\\\ b";
+    const row = ok(await alice.post(`/api/databases/${open.items}/rows`, { title: "From a page", markdown: `[WEB-1](/page/${item}) and [${words}](/page/${other}), [ACME-1](/page/${secret})`, addText: true })).row.id as string;
+    const text = JSON.stringify(await stored(row));
+    expect(text).toContain(`{"type":"pageLink","attrs":{"pageId":"${item}"`);
+    expect(text).toContain(`{"type":"pageLink","attrs":{"pageId":"${other}"`);
+    // One that the writer can't read stays a link with the words they gave.
+    expect(text).not.toContain(`"pageId":"${secret}"`);
+  });
+
   it("keeps the link in an export and its import", async () => {
     await write(line(text("See "), link(item)));
     const files = await unzip((await boris.get(`/api/pages/${page}/export`)).rawPayload);

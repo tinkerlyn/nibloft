@@ -5750,4 +5750,7 @@ export const en = {
   "newItem.nothing": "Enter a title first.",
   "newItem.kept": "Your unfinished item is kept and comes back after this one.",
   "newItem.allFields": "All fields…",
+  "newItem.fromThis": "Create item from this",
+  "newItem.notLinkedText": "The item was created, but a link to it couldn’t be put in the page.",
+  "newItem.notLinkedComment": "The item was created, but a link to it couldn’t be added to the comment.",
 } as const;

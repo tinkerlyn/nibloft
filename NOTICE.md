@@ -326,3 +326,5 @@ Newest last. Keep this list up to date with each significant change.
   database in a page can be shown without its title.
 - 2027-01-01: an owner can connect a space with repositories on GitHub, with a token that may only read. Links to their pull requests and
   issues then show number, title and state, and follow changes within minutes. Titles can be left out.
+- 2027-01-01: "Create item from this" on selected text of a page and on a comment opens "New item" with that text, and leaves
+  a link to the item at the place, which says nothing of it to who can't read it.

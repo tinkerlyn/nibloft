@@ -1,6 +1,7 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type MutableRefObject } from "react";
 import { Check, MessageSquare, MoreHorizontal, RotateCcw, TextQuote, X } from "lucide-react";
 import type { JSONContent } from "@tiptap/core";
+import { useQueryClient } from "@tanstack/react-query";
 import { intlLocale, t, type CommentFormat, type CommentInfo, type CommentThread, type UserDirectoryEntry } from "@nibloft/shared";
 import { api } from "../lib/api";
 import { useUserDirectory } from "../lib/queries";
@@ -19,6 +20,8 @@ import { MentionedPerson } from "./MentionedPerson";
 import { filesIn } from "./pastedFiles";
 import { AddReaction, Reactions } from "./Reactions";
 
+/** Once somebody makes an item of a comment. */
+const itemFromComment = code(() => import("./itemFromComment"));
 /** With the first comment that has formatting. */
 const formatted = code(() => import("./FormattedComment"));
 /** Once somebody writes: comments are read without the editor. */
@@ -296,6 +299,15 @@ function Comment({
   const begun = useContext(CommentDraftsContext)?.has(draft) ?? false;
   const [editing, setEditing] = useState(begun);
   const mine = canComment && comment.authorId === user?.id;
+  const qc = useQueryClient();
+  const users = useUserDirectory();
+  const createItem = () =>
+    itemFromComment
+      .get()
+      .then((module) =>
+        module.itemFromComment({ qc, pageId, threadId, comment, update, person: (id) => users.data?.find((one) => one.id === id)?.name }),
+      )
+      .catch(toastError);
   return (
     <div className="group text-sm" data-comment={comment.id}>
       <div className="mb-0.5 flex items-center gap-2">
@@ -308,19 +320,17 @@ function Comment({
         {canComment && !editing && (
           <span className="ml-auto flex gap-1">
             <AddReaction comment={comment} pageId={pageId} />
-            {(mine || canDeleteAll) && (
-              <button
-                data-print-hide
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setMenu(e.currentTarget);
-                }}
-                className="rounded p-0.5 text-neutral-400 opacity-0 group-hover:opacity-100 hover:bg-neutral-100 focus:opacity-100 touch:opacity-100 dark:hover:bg-neutral-800"
-                aria-label={t("comments.options")}
-              >
-                <MoreHorizontal size={14} />
-              </button>
-            )}
+            <button
+              data-print-hide
+              onClick={(e) => {
+                e.stopPropagation();
+                setMenu(e.currentTarget);
+              }}
+              className="rounded p-0.5 text-neutral-400 opacity-0 group-hover:opacity-100 hover:bg-neutral-100 focus:opacity-100 touch:opacity-100 dark:hover:bg-neutral-800"
+              aria-label={t("comments.options")}
+            >
+              <MoreHorizontal size={14} />
+            </button>
           </span>
         )}
       </div>
@@ -346,7 +356,22 @@ function Comment({
       )}
       <Reactions comment={comment} pageId={pageId} canReact={canComment} />
       {menu && (
-        <Popover anchor={menu} onClose={() => setMenu(null)} width={180}>
+        <Popover anchor={menu} onClose={() => setMenu(null)} width={240}>
+          <button
+            // The menu stands at the end of the page, where Tab doesn't reach: opening it goes to its first entry.
+            autoFocus
+            className="w-full rounded px-2 py-1.5 text-left outline-none hover:bg-neutral-100 focus-visible:ring-2 focus-visible:ring-blue-400 dark:hover:bg-neutral-800"
+            onClick={() => {
+              // Where the focus returns once the window is closed.
+              menu.focus();
+              setMenu(null);
+              void createItem();
+            }}
+            onKeyDown={(e) => e.key === "Escape" && menu.focus()}
+            data-item-from-comment
+          >
+            {t("newItem.fromThis")}
+          </button>
           {mine && (
             <button
               className="w-full rounded px-2 py-1.5 text-left hover:bg-neutral-100 dark:hover:bg-neutral-800"
@@ -358,16 +383,18 @@ function Comment({
               {t("comments.edit")}
             </button>
           )}
-          <button
-            className="w-full rounded px-2 py-1.5 text-left text-red-600 hover:bg-red-50 dark:hover:bg-red-950"
-            onClick={() => {
-              setMenu(null);
-              if (confirm(t("comments.confirmDelete")))
-                void update(() => api<{ thread: CommentThread | null }>(`/comments/${comment.id}`, { method: "DELETE" }), threadId);
-            }}
-          >
-            {t("comments.delete")}
-          </button>
+          {(mine || canDeleteAll) && (
+            <button
+              className="w-full rounded px-2 py-1.5 text-left text-red-600 hover:bg-red-50 dark:hover:bg-red-950"
+              onClick={() => {
+                setMenu(null);
+                if (confirm(t("comments.confirmDelete")))
+                  void update(() => api<{ thread: CommentThread | null }>(`/comments/${comment.id}`, { method: "DELETE" }), threadId);
+              }}
+            >
+              {t("comments.delete")}
+            </button>
+          )}
         </Popover>
       )}
     </div>
