@@ -1,9 +1,9 @@
-// Makes the database in release-v0.5.0/ with the released server itself, through its own API. Kept to show what is in it and
-// to make the one of a later release. In a checkout of v0.5.0, copy this file to apps/server/test/fixtures/release.test.ts and
-// run `RELEASE_FIXTURE=/path/to/release-v0.5.0 pnpm vitest run fixtures/release.test` in apps/server. Every name and secret is made up.
+// Makes the database in release-v0.6.0/ with the released server itself, through its own API. Kept to show what is in it and
+// to make the one of a later release. In a checkout of v0.6.0, copy this file to apps/server/test/fixtures/release.test.ts and
+// run `RELEASE_FIXTURE=/path/to/release-v0.6.0 pnpm vitest run fixtures/release.test` in apps/server. Every name and secret is made up.
 // Then rename this file after the new release, and keep the older folders: release-upgrade.test.ts upgrades each of them. The scripts
-// that made those are this file as it was in the release after each: release-v0.2.0.ts in v0.3.0, release-v0.3.0.ts in v0.4.0 and
-// release-v0.4.0.ts in v0.5.0.
+// that made those are this file as it was in the release after each: release-v0.2.0.ts in v0.3.0, release-v0.3.0.ts in v0.4.0,
+// release-v0.4.0.ts in v0.5.0 and release-v0.5.0.ts in v0.6.0.
 // Write into texts only what the release's own editors and importers write. Up to v0.4.0 this file linked the pages "Plan" and
 // "Plan details" with a node `pageMention`. Every release reads that name, but none ever wrote it: a link to a page is a `pageLink`.
 // So the editor shows "This version of Nibloft can't show this block" there, in those older databases alone.
@@ -16,7 +16,7 @@ import type { MobileLibraryLinksPage, MobilePersonalPage } from "@nibloft/shared
 import { bytesToBase64, encodeStroke } from "@nibloft/surface";
 import type { FastifyInstance, InjectOptions, LightMyRequestResponse } from "fastify";
 import sharp from "sharp";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import yazl from "yazl";
 import * as Y from "yjs";
 import { bindDocument, type Block, type EditIntent } from "../../../../packages/document-model/src/index.js";
@@ -28,6 +28,7 @@ import { loadConfig } from "../../src/config.js";
 import { openDb } from "../../src/db/index.js";
 import { changesOfDatabase, recordedSince } from "../../src/row-change-log.js";
 import { recordSnapshot } from "../../src/history.js";
+import { NOTICE_WAIT } from "../../src/notices.js";
 import { configuredBackupDestinations } from "../../src/machine/configured-backup-destinations.js";
 import { s256 } from "../../src/oauth.js";
 import { pages } from "../../src/db/schema.js";
@@ -963,6 +964,199 @@ it("writes the release fixture", { timeout: 600_000 }, async () => {
   const timerOutcome = ok(await anon.post(`${mobile}/personal/timer/log`, timerLog, adminAuth));
   expect(timerOutcome.outcomes[0].outcome).toBe("applied");
 
+  // What 0.6.0 stores that 0.5.0 did not: a task list with statuses of all five categories, an item's page with a header, tabs, a side
+  // column and every kind of section, a layout per type, views as sections, files of an item, comments with formatting, links, files and
+  // reactions, who watches what, notices in every state, and choices of what one is told.
+  const efforts = await database("Efforts");
+  const effortKey = await property(efforts, { name: "Key", type: "text" });
+  const effortNote = await property(efforts, { name: "Note", type: "text" });
+  const effort = async (name: string, key: string) =>
+    ok(await admin.post(`/api/databases/${efforts}/rows`, { title: name, values: { [effortKey]: key } })).row.id as string;
+  const [garden, kitchen] = [await effort("Garden", "GRD"), await effort("Kitchen", "KIT")];
+  const tickets = await database("Tickets");
+  const ticketsUrl = `/api/databases/${tickets}`;
+  const nr = await property(tickets, { name: "Nr", type: "unique_id", config: { prefix: "TKT" } });
+  const five = [
+    option("Someday", "backlog"),
+    option("Open", "todo"),
+    option("Doing", "in_progress"),
+    option("Done", "done"),
+    option("Called off", "cancelled"),
+  ];
+  const state = await property(tickets, { name: "State", type: "status", config: { options: five } });
+  const who = await property(tickets, { name: "Responsible", type: "person" });
+  const until = await property(tickets, { name: "Until", type: "date" });
+  const sortOf = await property(tickets, { name: "Kind", type: "select", config: { options: ["Bug", "Feature"].map((name) => option(name)) } });
+  const ofEffort = await property(tickets, { name: "Effort", type: "relation", config: { databaseId: efforts }, twoWay: true });
+  const steps = await property(tickets, { name: "Steps", type: "text" });
+  const proof = await property(tickets, { name: "Proof", type: "file" });
+  ok(await admin.put(`${ticketsUrl}/properties/${nr}/meaning`, { numberBy: { relationPropertyId: ofEffort, keyPropertyId: effortKey, prefix: "TKT" } }));
+  ok(await admin.put(`${ticketsUrl}/structure`, { subItems: true, related: true }));
+  ok(await admin.put(`${ticketsUrl}/task-columns`, { status: state, assignee: who, due: until }));
+
+  const ticketView = async (name: string, type: string, config: object, owner?: object) => {
+    const made = ok(await admin.post(`${ticketsUrl}/views`, { name, type, owner })).view.id as string;
+    ok(await admin.patch(`${ticketsUrl}/views/${made}`, { config }));
+    return made;
+  };
+  const ofEffortPage = { pageId: efforts, blockId: "its-tickets" };
+  const ticketViews = {
+    notClosed: await ticketView("Not closed", "table", { filters: [{ propertyId: state, operator: "is_not", categories: ["done", "cancelled"] }] }),
+    byCategory: await ticketView("By category", "board", { groupBy: state, groupCategories: true }),
+    section: await ticketView("Its tickets", "list", { sorts: [{ propertyId: until, direction: "asc" }] }, ofEffortPage),
+  };
+
+  // The pages: bugs with three tabs, features with two columns, all others in one. Of an effort: its tickets, and all that is open.
+  const part = (kind: string, more: object = {}) => ({ id: kind, kind, title: "", folded: false, ...more });
+  const listed = (sectionId: string, title: string, ...ids: string[]) => ({
+    ...{ id: sectionId, kind: "properties", title, folded: false },
+    items: ids.map((propertyId, index) => ({ propertyId, show: index ? "filled" : "always" })),
+  });
+  const ticketPages = {
+    format: 1,
+    layouts: [
+      {
+        ...{ id: "bugs", name: "Bugs", when: { propertyId: sortOf, isAnyOf: ["bug"] } },
+        header: { icon: "beside", cover: false, pinned: [nr, state, who] },
+        tabs: [
+          {
+            id: "report",
+            name: "Report",
+            main: [listed("facts", "What happens", steps, until), part("text")],
+            side: [part("links", { title: "Belongs together" })],
+          },
+          { id: "work", name: "Work", main: [part("files"), part("activity", { folded: true })], side: [] },
+          { id: "talk", name: "Discussion", main: [part("comments")], side: [part("backlinks")] },
+        ],
+      },
+      {
+        ...{ id: "features", name: "", when: { propertyId: sortOf, isAnyOf: ["feature"] } },
+        header: { icon: "none", cover: true, pinned: [] },
+        tabs: [
+          {
+            ...{ id: "one", name: "" },
+            main: [part("text"), part("files", { when: { propertyId: state, isAnyOf: ["doing", "done"] } })],
+            side: [
+              listed("about", "About", ofEffort, until),
+              { ...part("plugin", { title: "Forecast" }), pluginId: "forecast", name: "chart", fallback: "The plugin Forecast shows a chart here." },
+            ],
+          },
+        ],
+      },
+      { id: "others", name: "", tabs: [{ id: "all", name: "", main: [listed("most", "", state, who), part("text"), part("activity")], side: [] }] },
+    ],
+    properties: { [steps]: { propertyId: sortOf, isAnyOf: ["bug"] } },
+  };
+  ok(await admin.put(`${ticketsUrl}/presentation`, { baseVersion: 0, document: ticketPages }));
+  const shownView = (sectionId: string, title: string, viewId: string, more: object = {}) => ({
+    ...{ id: sectionId, kind: "view", title, folded: false, databaseId: tickets, viewId },
+    ...more,
+  });
+  const effortPages = {
+    format: 1,
+    layouts: [
+      {
+        ...{ id: "every", name: "" },
+        tabs: [
+          { id: "overview", name: "Overview", main: [listed("note", "", effortKey, effortNote), part("text")], side: [] },
+          {
+            ...{ id: "tickets", name: "Tickets" },
+            main: [shownView(ofEffortPage.blockId, "", ticketViews.section, { within: ofEffort }), shownView("open", "Open anywhere", ticketViews.notClosed)],
+            side: [],
+          },
+        ],
+      },
+    ],
+    properties: {},
+  };
+  ok(await admin.put(`/api/databases/${efforts}/presentation`, { baseVersion: 0, document: effortPages }));
+
+  // What people watch and want to be told, before anything happens
+  ok(await alice.put(`/api/views/${ticketViews.notClosed}/watch`, { watching: true }));
+  ok(await editor.put("/api/account/watching", { commented: false, created: false }));
+  ok(await alice.put("/api/account/email", { watched: true, replies: false }));
+
+  const ticket = async (title: string, values: object, client = admin) => ok(await client.post(`${ticketsUrl}/rows`, { title, values })).row.id as string;
+  const editTicket = async (client: Client, row: string, values: object) => ok(await client.patch(`${ticketsUrl}/rows/${row}`, { values }));
+  const leak = await ticket("The tap drips", { [sortOf]: "bug", [state]: "open", [ofEffort]: [kitchen], [steps]: "Turn it off and wait" });
+  const shelf = await ticket("A shelf for spices", { [sortOf]: "feature", [state]: "someday", [ofEffort]: [kitchen], [who]: [id.admin] }, alice);
+  const pond = await ticket("A pond", { [sortOf]: "feature", [state]: "called_off", [ofEffort]: [garden] });
+  const fence = await ticket("Paint the fence", { [state]: "done", [ofEffort]: [garden] }, editor);
+  const ticketIds = { leak, shelf, pond, fence };
+
+  // A key written in a text is kept as a link to its item. The picture is in the text and in the list of files.
+  const send = async (client: Client, url: string, name: string, type: string, bytes: Buffer) => ok(await client.post(url, ...multipart(name, type, bytes)));
+  const attach = async (client: Client, page: string, name: string, type: string, bytes: Buffer) =>
+    (await send(client, `/api/pages/${page}/attachments`, name, type, bytes)).attachment.id as string;
+  const picture = await attach(admin, leak, "drip.png", "image/png", image);
+  const manual = await attach(alice, leak, "manual.txt", "text/plain", Buffer.from("How to change a washer\n"));
+  const mistaken = await attach(alice, leak, "wrong.txt", "text/plain", Buffer.from("Not this one\n"));
+  const receipt = await attach(admin, leak, "washer.txt", "text/plain", Buffer.from("One washer\n"));
+  ok(await alice.patch(`/api/pages/${leak}/attachments/${manual}`, { filename: "Manual of the tap.txt" }));
+  ok(await alice.delete(`/api/pages/${leak}/attachments/${mistaken}`));
+  ok(await admin.patch(`${ticketsUrl}/rows/${leak}`, { values: { [proof]: [{ id: receipt, name: "washer.txt" }] } }));
+  const inText = { type: "image", attrs: { src: `/api/attachments/${picture}` } };
+  await writeContent(app.collab, app.db, leak, doc(paragraph(text("Seen while building "), linkTo(shelf), text(", not "), linkTo(pond)), inText));
+
+  // Comments: marks, a mention, a link to an item, a picture in the words and a file below them, one of files alone, one changed,
+  // one that somebody with full access deleted, and a file whose comment was never sent
+  const talk = `/api/pages/${leak}/comments`;
+  const commentFile = async (client: Client, name: string, type: string, bytes: Buffer) =>
+    (await send(client, `${talk}/files`, name, type, bytes)).file.id as string;
+  const [shot, log, photo] = [
+    await commentFile(alice, "shot.png", "image/png", image),
+    await commentFile(alice, "log.txt", "text/plain", Buffer.from("drip drip\n")),
+    await commentFile(admin, "under-the-sink.png", "image/png", image),
+  ];
+  const said = `**Still** drips, *every* \`2 s\`, <@${id.admin}>:\n\n- see [@](/page/${shelf})\n- and ![@](/api/comments/files/${shot})\n\n> Turn it off`;
+  const { thread: dripping } = ok(await alice.post(talk, { body: said, format: "markdown", files: [shot, log] }));
+  const firstComment = dripping.comments[0].id as string;
+  const reply = (client: Client, body: object) => client.post(`/api/comments/threads/${dripping.id}/replies`, body);
+  ok(await reply(admin, { body: "", files: [photo] }));
+  const { thread: withReply } = ok(await reply(editor, { body: "I have a washer", format: "markdown" }));
+  ok(await editor.patch(`/api/comments/${withReply.comments[2].id}`, { body: "I have **two** washers" }));
+  const { thread: shouted } = ok(await editor.post(talk, { body: "**No marks**, just as it is" }));
+  const { thread: unwanted } = ok(await editor.post(talk, { body: "Posted here by mistake" }));
+  ok(await admin.delete(`/api/comments/${unwanted.comments[0].id}`));
+  const unsent = await commentFile(alice, "unsent.txt", "text/plain", Buffer.from("Never sent\n"));
+  for (const [client, sign] of [
+    [admin, "thumbs_up"],
+    [editor, "thumbs_up"],
+    [editor, "eyes"],
+  ] as const)
+    ok(await client.put(`/api/comments/${firstComment}/reactions/${sign}`, undefined));
+  ok(await admin.put(`/api/comments/${shouted.comments[0].id}/reactions/rocket`, undefined));
+  ok(await admin.delete(`/api/comments/${shouted.comments[0].id}/reactions/rocket`));
+
+  // Who watches: by themselves, added by somebody, and one who stopped. Then what they are told of.
+  ok(await admin.post(`/api/pages/${leak}/watch/people`, { userIds: [id.reader] }));
+  ok(await editor.put(`/api/pages/${fence}/watch`, { watching: true }));
+  ok(await editor.put(`/api/pages/${leak}/watch`, { watching: false }));
+  ok(await alice.put(`/api/pages/${plan}/watch`, { watching: false }));
+  await editTicket(admin, leak, { [who]: [id.alice], [until]: { start: "2030-03-01", end: null } });
+  await editTicket(editor, shelf, { [state]: "doing", [until]: { start: "2030-04-01", end: null } });
+  await editTicket(admin, fence, { [state]: "open" });
+  const csv = "Name,State,Responsible\nBuy soil,Open,Alice\nDig,Open,Alice\nSow,Someday,Alice";
+  ok(await admin.post(`${ticketsUrl}/import`, { csv, createColumns: false }));
+  // The five minutes that a notice waits are over, and for the rest of this file too.
+  await app.eventDelivery.idle();
+  vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + NOTICE_WAIT + 1000, shouldAdvanceTime: true });
+  await app.notices.tick();
+  await app.eventDelivery.idle();
+  await app.mailer.idle();
+  const noticesOf = async (client: Client, list = "open") =>
+    (ok(await client.get(`/api/notices?list=${list}`)).groups as { notices: { id: string; kind: string }[] }[]).flatMap(({ notices }) => notices);
+  const hers = await noticesOf(alice);
+  expect(new Set(hers.map(({ kind }) => kind))).toEqual(new Set(["assigned", "entered", "status", "comment", "reply", "page_mention", "reaction"]));
+  const pick = (kind: string) => hers.find((notice) => notice.kind === kind)!.id;
+  ok(await alice.post("/api/notices/read", { ids: [pick("entered")] }));
+  ok(await alice.post("/api/notices/done", { ids: [pick("status")] }));
+  ok(await alice.post("/api/notices/later", { ids: [pick("reaction")], until: "2030-01-01T09:00:00.000Z" }));
+  // One that still waits when the server is upgraded.
+  await editTicket(editor, leak, { [state]: "doing" });
+  await app.eventDelivery.idle();
+  expect(app.db.$client.prepare("SELECT count(*) FROM notifications WHERE delivered_at IS NULL").pluck().get()).toBeGreaterThan(0);
+
   // Last, the people who are gone
   ok(await leaver.delete(`/api/workspaces/${left}/members/${id.leaver}`));
   ok(await former.request("DELETE", "/api/auth/me", { password: PASSWORD }));
@@ -1105,7 +1299,48 @@ it("writes the release fixture", { timeout: 600_000 }, async () => {
     published: { token: board, properties: published.properties, rows: published.rows },
     ipad: { cursor: workCopy.cursor, frames: copiedItems, command: onIpad, outcomes: ipadOutcomes },
   };
+  // The tickets: their pages, files, comments, watchers and notices
+  const ticketReadings: { reader: string; url: string; answer: object }[] = [];
+  const noteTicket = async (reader: "admin" | "alice" | "editor" | "reader", url: string, pick: (answer: any) => object = (answer) => answer) =>
+    void ticketReadings.push({ reader, url, answer: pick(await read(reader, url)) });
+  for (const made of [tickets, efforts]) {
+    await noteTicket("admin", `/api/databases/${made}`, ({ database: { properties, views, rows, related, people, presentation } }) => ({
+      database: { properties, views, rows, related, people, presentation },
+    }));
+    await noteTicket("admin", `/api/databases/${made}/presentation`);
+  }
+  await noteTicket("admin", `${ticketsUrl}?page=${kitchen}&section=${ofEffortPage.blockId}`, ({ database: { views, rows } }) => ({
+    database: { views, rows },
+  }));
+  await noteTicket("admin", "/api/items/by-keys?keys=KIT-1,KIT-2,GRD-1,TKT-1,NONE-1");
+  for (const made of Object.values(ticketIds)) await noteTicket("admin", `/api/pages/${made}/activity`);
+  for (const about of ["content", "links", "comments", "comments/links", "attachments", "activity", "watch"])
+    for (const reader of ["alice", "reader"] as const) await noteTicket(reader, `/api/pages/${leak}/${about}`);
+  await noteTicket("alice", `/api/pages/${shelf}/backlinks`);
+  for (const reader of ["admin", "alice", "editor", "reader"] as const) {
+    for (const list of ["open", "later", "done"]) await noteTicket(reader, `/api/notices?list=${list}`);
+    for (const url of ["/api/notices/count", "/api/account/watching", "/api/account/watched-views"]) await noteTicket(reader, url);
+    await noteTicket(reader, "/api/account/email", ({ prefs }) => ({ prefs }));
+  }
+  const ticketOrders: Record<string, string[]> = {};
+  reads.cookie = cookies.admin!;
+  for (const [name, viewId] of Object.entries({ notClosed: ticketViews.notClosed, byCategory: ticketViews.byCategory }))
+    ticketOrders[name] = (ok(await reads.post(`${ticketsUrl}/query`, { viewId })).rows as { id: string }[]).map((made) => made.id);
+  const ticketFacts = {
+    tickets,
+    efforts: { id: efforts, garden, kitchen },
+    items: ticketIds,
+    columns: { nr, state, who, until, kind: sortOf, effort: ofEffort, steps, proof },
+    views: ticketViews,
+    section: ofEffortPage,
+    documents: { tickets: ticketPages, efforts: effortPages },
+    files: { picture, manual, receipt },
+    comments: { thread: dripping.id, first: firstComment, files: { shot, log, photo }, unsent },
+    readings: ticketReadings,
+    orders: ticketOrders,
+  };
   const news = {
+    tickets: ticketFacts,
     items: itemFacts,
     imported,
     formatted,
@@ -1196,6 +1431,7 @@ it("writes the release fixture", { timeout: 600_000 }, async () => {
   ).filter((name) => !db.$client.prepare(`SELECT 1 FROM "${name}" LIMIT 1`).get());
   console.info(`Tables without a row: ${empty.join(", ")}`);
   db.$client.close();
+  vi.useRealTimers();
   await idp.close();
   fs.rmSync(path.join(output, "files"), { recursive: true, force: true });
   for (const folder of ["uploads", "avatars", "icons"]) fs.cpSync(path.join(dataDir, folder), path.join(output, "files", folder), { recursive: true });

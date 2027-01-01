@@ -1,6 +1,6 @@
 # iPad Document snapshots and updates
 
-Use a device access token. Discovery advertises `documents.snapshot`, `documents.updates` and `documents.changes` on mobile contract 2, and `documents.strictUpdates` where the update route takes strict batches ([Strict updates](#strict-updates)). Every route uses the fixed `/api/mobile/v1/documents` prefix. Documents include ordinary pages and row bodies.
+Use a device access token. Discovery advertises `documents.snapshot`, `documents.updates` and `documents.changes` on mobile contract 4, and `documents.strictUpdates` where the update route takes strict batches ([Strict updates](#strict-updates)). Every route uses the fixed `/api/mobile/v1/documents` prefix. Documents include ordinary pages and row bodies.
 
 ## Read and catch up
 

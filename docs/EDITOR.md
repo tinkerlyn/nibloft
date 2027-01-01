@@ -272,6 +272,22 @@ for a block of code). After you paste several lines, such as an error message, a
 **Ctrl+Enter** (⌘Enter) sends from anywhere. Comments from before stay as they were written. Notifications and e-mails
 show a comment's text without its formatting.
 
+- **Pictures and files.** Paste a screenshot, drop a file or choose one, up to ten for a comment; it needs no words then. A picture
+  stands in the text where you put it, other files are saved with a click. They belong to the comment: whoever can read it can open
+  them, they aren't in the page's [list of files](DATABASES.md#files), and public links never show them. They count towards the
+  storage of the space.
+- **Reactions.** Whoever may comment can answer a comment with one or more of twelve signs, such as 👍 or ✅, and take them back.
+  Pointing at a sign, or opening it, says who gave it. The author of the comment is told.
+- **Changing and deleting.** Only its author can change a comment. Its author can delete it, and so can everybody with full access to
+  the page; in a space these are its owners and editors. Its files and reactions go with it, and the last comment of a thread takes the
+  thread with it. On an item of a database, the [Activity](DATABASES.md#activity) list then says that somebody else's comment was
+  deleted, and by whom, without its text.
+- **On the iPad** comments look the same, and are written with the same formatting, pictures, files and reactions, also without a
+  connection. Two things are only in the browser: starting a thread about a passage of the text, and deleting a comment of somebody
+  else.
+
+Who is told of comments, and how, is under [Watching items](DATABASES.md#watching-items-and-what-you-are-told).
+
 ## Command palette (Ctrl+K)
 
 **Ctrl+K** (⌘K on a Mac), or *Search* in the sidebar, opens one box for both finding pages and doing things.

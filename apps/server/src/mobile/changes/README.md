@@ -1,6 +1,6 @@
 # iPad catalog changes
 
-`POST /api/mobile/v1/catalog/changes` uses a device access token. Discovery advertises `operations.changes.deltas` under catalog contract version 2. Version 2 changes the S04 page tree sort fields and the watermark. Start with a new snapshot when upgrading a version 1 catalog. The server requires contract 2 and keeps `/api/mobile/v1` as its fixed route prefix. This is a read operation with a JSON request body. S03 classifies POST as a write method, so the route declares the full self-account scope. Guests have that scope on their own account, with the read-only browser database query as the POST guest policy.
+`POST /api/mobile/v1/catalog/changes` uses a device access token. Discovery advertises `operations.changes.deltas` under mobile contract 4. Contract 2 changed the S04 page tree sort fields and the watermark. Start with a new snapshot when upgrading a version 1 catalog. The server requires contract 4 and keeps `/api/mobile/v1` as its fixed route prefix. This is a read operation with a JSON request body. S03 classifies POST as a write method, so the route declares the full self-account scope. Guests have that scope on their own account, with the read-only browser database query as the POST guest policy.
 
 ## Starting and applying a batch
 

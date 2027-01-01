@@ -1,6 +1,6 @@
 # iPad sharing and publishing
 
-Discovery advertises `operations.sharing.grants`, `publicLinks` and `forms` in contract 2. The optional flags `writeReceipts`, `expectedRoles` and `emailLookup` under `operations.sharing` identify the additions in S15. Use the existing browser API paths below with the device bearer. The browser handlers check the target and its current grants. An instance administrator needs a page grant to manage that page.
+Discovery advertises `operations.sharing.grants`, `publicLinks` and `forms` in contract 4. The optional flags `writeReceipts`, `expectedRoles` and `emailLookup` under `operations.sharing` identify the additions in S15. Use the existing browser API paths below with the device bearer. The browser handlers check the target and its current grants. An instance administrator needs a page grant to manage that page.
 
 The registry admits the exact method and checks the signed-in account and guest policy. For page and form sharing, the minimum in the declaration records the handler's required page role. The handler applies that role to the page and binds any recipient, invitation or form block to the request.
 

@@ -1,7 +1,7 @@
 # Mobile assets
 
 Discovery advertises `operations.assets.manifest` for manifests and downloads. It advertises
-`operations.assets.resumableUpload` separately. The negotiated contract stays at 2. Every
+`operations.assets.resumableUpload` separately. The negotiated contract is 4. Every
 route below uses a device bearer token and the fixed prefix `/api/mobile/v1/assets`.
 
 | Method | Route | Input |
