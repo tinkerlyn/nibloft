@@ -91,9 +91,11 @@ it("exports for a page they can't read as for one that isn't there", async () =>
   expect(await asked(t.page.b)).toEqual(await asked(randomUUID()));
 });
 
-it("exports nothing of a part to a device", async () => {
+it("exports a part to a device as to a browser", async () => {
   const answer = await app.inject({ method: "GET", url: `${items()}/export`, headers: await t.device("V") });
-  expect(answer.statusCode).toBe(404);
+  expect(answer.statusCode).toBe(200);
+  expect(answer.body).toBe((await t.client.V.get(`${items()}/export`)).body);
+  withoutTrace(t, answer.body, "export");
 });
 
 it("answers a calendar feed that names a hidden date column like one that names none there is", async () => {
@@ -145,13 +147,19 @@ it("has no calendar of the database for somebody with a single row of it", async
   expect(await events("S", t.page.alone)).toBe(false);
 });
 
-it("tells a device of no groups of a view on a page of theirs", async () => {
+it("tells a device of the groups of a view that they are sent, as a browser, and of no other view", async () => {
   const view = await viewOf("device", { groupBy: t.column.sprint }, "board");
+  const hidden = await viewOf("device", { groupBy: t.column.sprint, simpleFilters: [{ propertyId: t.column.project, operator: "contains", rowIds: [t.page.b] }] }, "board");
+  const headers = await t.device("E");
   const asked = async (viewId: string) => {
-    const query = new URLSearchParams({ databaseId: t.page.items, property: t.column.sprint, viewId });
-    const { statusCode, body } = await app.inject({ method: "GET", url: `/api/mobile/v1/database/groups?${query}`, headers: await t.device("E") });
-    return [statusCode, body];
+    const query = new URLSearchParams({ property: t.column.sprint, viewId });
+    const there = await t.client.E.get(`${items()}/groups?${query}`);
+    const here = await app.inject({ method: "GET", url: `/api/mobile/v1/database/groups?databaseId=${t.page.items}&${query}`, headers });
+    expect([here.statusCode, here.body]).toEqual([there.statusCode, there.body]);
+    return [here.statusCode, here.body];
   };
-  expect(await asked(view)).toEqual(await asked(randomUUID()));
-  expect((await asked(view))[0]).toBe(404);
+  expect((await asked(view))[0]).toBe(200);
+  const invented = await asked(randomUUID());
+  expect(invented[0]).toBe(404);
+  expect(await asked(hidden)).toEqual(invented);
 });

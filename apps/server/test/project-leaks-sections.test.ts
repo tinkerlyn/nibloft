@@ -50,7 +50,7 @@ const query = (given: Record<string, string>) => new URLSearchParams(given).toSt
 it.each([
   ["off", false],
   ["on", true],
-] as const)("a device is told of a section what the browser is, if they read all of the items, and nothing that is hidden, with access to a part switched %s", async (_, on) => {
+] as const)("a device is told of a section what the browser is, and nothing that is hidden, with access to a part switched %s", async (_, on) => {
   usePartialDatabases(on);
   const { client, column, page } = tracker;
   const { items } = page;
@@ -62,8 +62,7 @@ it.each([
       for (const section of ["own", "made", "nothing"]) {
         const here = await onDevice(account, `/api/mobile/v1/database/section?${query({ databaseId: items, page: at, section })}`);
         const there = await client[account].get(`/api/databases/${items}?${query({ page: at, section })}`);
-        // A device has no copy of a part yet: what the browser shows of it is in the test below.
-        if (whole || !on) expect(here.statusCode, `${account}: ${section}`).toBe(there.statusCode);
+        expect(here.statusCode, `${account}: ${section}`).toBe(there.statusCode);
         if (here.statusCode === 200) {
           expect(mobileDatabaseSectionSchema.parse(here.json())).toEqual({ view: (there.json().database as DatabaseData).views[0] });
           told.add(section);
@@ -71,11 +70,11 @@ it.each([
         const shown = { property: column.sprint, viewId: section === "own" ? own : made, page: at, section };
         const groups = await onDevice(account, `/api/mobile/v1/database/groups?${query({ databaseId: items, ...shown })}`);
         const inBrowser = await client[account].get(`/api/databases/${items}/groups?${query(shown)}`);
-        if (whole || !on || section === "nothing") expect([groups.statusCode, groups.body], `${account}: groups of ${section}`).toEqual([inBrowser.statusCode, inBrowser.body]);
+        expect([groups.statusCode, groups.body], `${account}: groups of ${section}`).toEqual([inBrowser.statusCode, inBrowser.body]);
         if (!whole) for (const { headers, body } of [here, groups]) withoutTrace(tracker, `${JSON.stringify(headers)}\n${body}`, `${account}: ${section}`);
       }
-    // With a part of the items there is no section, refused like one that never was.
-    expect([...told], account).toEqual(whole ? ["own", "made"] : []);
+    // With a part of the items there is none until access to a part is switched on, and with a single one never.
+    expect([...told], account).toEqual(whole || (on && account !== "S") ? ["own", "made"] : []);
     expect(refusals.size, account).toBe(1);
   }
 });

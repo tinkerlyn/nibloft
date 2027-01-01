@@ -750,7 +750,7 @@ export function databaseVersion(db: DbLike, page: Pick<PageMeta, "id">, role: Pa
           p.config.databaseId,
           readable,
           some
-            ? rowClocks(db, some)
+            ? listRowPages(db, p.config.databaseId, { ids: some }).map(({ id, title }) => [id, title])
             : readable &&
               db.get(
                 sql`select (select deleted_at from pages where id = ${p.config.databaseId}), count(*), total(sync_clock), max(sync_clock) from pages where parent_id = ${p.config.databaseId}`,
@@ -766,14 +766,23 @@ export function databaseVersion(db: DbLike, page: Pick<PageMeta, "id">, role: Pa
   return `W/"${createHash("sha1").update(JSON.stringify(parts)).digest("base64url").slice(0, 22)}"`;
 }
 
-/** Changes with every change of one of these rows, and with no other. */
-export const rowClocks = (db: DbLike, ids: Iterable<string>) =>
-  db.get(sql`select count(*), total(sync_clock), max(sync_clock), max(updated_at) from pages where id in (select value from json_each(${JSON.stringify([...ids])}))`);
+/**
+ * For a tag: what somebody is sent of their rows before formulas and rollups are worked out, in their order. Their places and
+ * clocks aren't part of it: these also move with changes of rows that are hidden from them.
+ */
+export function rowsAsRead(db: DbLike, properties: DatabaseProperty[], rows: DatabaseRow[], canRead: CanRead): DatabaseRow[] {
+  const copies = rows.map((row) => ({ ...row, values: { ...row.values } }));
+  addKeys(db, properties, copies, canRead);
+  keepReadableRelations(db, properties, copies, canRead);
+  return copies;
+}
 
 /** For `databaseVersion`: what somebody can be sent of a related database that they have a part of. */
 function partStamp(db: DbLike, databaseId: string, properties: DatabaseProperty[], ids: ReadonlySet<string>, canRead: CanRead) {
-  const rows = readableCells(db, databaseId, properties, ids, canRead);
-  return [rowClocks(db, ids), narrowRelated(db, databaseId, properties, rows, canRead), collectPeople(db, properties, rows)];
+  const rows = rowsAsRead(db, properties, listRowPages(db, databaseId, { ids }).map((row) => toRow(row, properties)), canRead);
+  // When they were last edited is sent, or read by a formula, only through a column that says it: among their values then.
+  const read = rows.map(({ updatedAt: _, ...row }) => row);
+  return [read, narrowRelated(db, databaseId, properties, rows, canRead), collectPeople(db, properties, rows)];
 }
 
 function readableCells(db: DbLike, databaseId: string, properties: DatabaseProperty[], ids: ReadonlySet<string>, canRead: CanRead) {
@@ -843,6 +852,8 @@ interface EnrichOptions {
   pass?: Pass;
   /** The formula and rollup columns to compute. Those they read must be among them. */
   columns?: ReadonlySet<string>;
+  /** The rows have their keys: they were added while the cells still named every project (`addKeys`). */
+  keyed?: boolean;
 }
 
 /** Stands for the values of a row, to tell whether what was computed from them still holds. */
@@ -864,10 +875,10 @@ export function enrichRows(
   properties: DatabaseProperty[],
   rows: DatabaseRow[],
   canRead: CanRead,
-  { project, now, relatedEvaluation, pass = "answer", columns: only }: EnrichOptions = {},
+  { project, now, relatedEvaluation, pass = "answer", columns: only, keyed }: EnrichOptions = {},
 ) {
   if (project) for (const row of rows) project(row, properties);
-  addKeys(db, properties, rows, canRead);
+  if (!keyed) addKeys(db, properties, rows, canRead);
   const related: Record<string, RelatedRow> = {};
   const rollupTargets: Record<string, DatabaseProperty | null> = {};
   const nothingComputed = { related, rollupTargets, undecided: () => false, columnsFor: undefined, relatedColumns: undefined };

@@ -2050,15 +2050,23 @@ what is missing.
 
 *The list of pages* (catalog, C28.7) of somebody with a project and no role on the database of its items has:
 
-- the pages below the items they can read, with the role they have there and no parent: the item itself isn't in the list;
+- the shared project, in the sidebar, once. Its items are never there;
+- an item only where the list needs it, as for whoever has the whole database: as a favourite, a recent page, the home page or
+  the destination of captures, and for the links from and to it. It has no parent and no place in the sidebar;
+- the pages below the items they can read, with the role they have there and no parent;
 - the database as a page with `partial: true`, role `viewer`, no parent and no place in the sidebar. `position` and
-  `editVersion` are 0 and it has no dates and no proofs, since those would tell of changes to hidden items. C28.8 keeps it
-  that way;
-- an item or a project that somebody has without its database (shared by itself, whatever `partialDatabases` says) with
-  `position` 0 and an `editVersion` that only its own changes raise. The items of a project get the same once C28.8 opens them;
-- **no item that is reached through a project alone**, also not as a favourite, a recent page, the home page or the
-  destination of captures, and no link from or to one. A device can't open it before it has a copy of a part. `rights.ts`
-  (`withheld`) is the one place where C28.8 opens this.
+  `editVersion` are 0 and it has no dates and no proofs, since those would tell of changes to hidden items;
+- an item or a project that somebody has without its database (shared by itself, whatever `partialDatabases` says, or an item
+  through its project) with `position` 0 and an `editVersion` that only its own changes raise.
+
+*The copy of a database* (C28.8) is made from the answer of the browser's own functions (`readPart`, `viewsOfPart`), so both say
+the same. The row frames hold the rows they may read, each with its `role` where it is more than reading; the schema frame has
+`part` with what the browser is told of writing: `createIn`, `accessPropertyId` and `limits`. The limits of the copy of a part
+count what is in it, so a project opens in a database that is too large for a device. That is said of this copy alone, not
+of the copy of one item, nor of a database read as a whole that links to the items. An item that leaves the project is a
+removed row. A share that starts, changes or ends is `grants_changed`. A copy has the sections of a layout that show a database
+they have a part of, and `/database/section`, `/database/groups` and the export answer for a part as the browser does. Without
+formula texts, and without `propertyRevisions`: these name all columns.
 
 `partial` on a page is a new field of a frame. The version stays as it is, because no server sends the field while
 `partialDatabases` is off. **Whoever switches it on raises the version in the same release**, by C28.11 at the latest: the
@@ -2076,7 +2084,8 @@ answer that takes longer, because of an item they may not know of. Without an ac
 
 - An item that enters or leaves a project changes `updatedAt` of that project, through the relation back, so the project's
   frame is sent again to everybody who has the project in their list.
-- `/catalog/revisions` names the item as the `parentId` of a page below it, where the frame says `null`. The item is readable.
+- `/catalog/revisions` names the item as the `parentId` of a page below it, where the frame says `null`. It is the same for
+  whoever has the whole database, and the item is readable: the list just doesn't hold rows it has no use for.
 - An item in the trash that is moved or deleted for good makes the links of its project's readers check again, without a change.
 - Nothing turns an existing row into a template. If a route ever does, the pages below it disappear for the project's readers,
   and the journal has to tell them: today it doesn't.
@@ -2293,7 +2302,7 @@ what doesn't exist, before anything else is said of the request.
   a single row in the browser: `createIn` and `accessPropertyId`; `limits` (`CellLimits`) with the columns they can't write
   (`fixed`), those that can't lose an entry (`kept`) and whether only readers can be named (`readers`). Templates have their
   `project`. A page has `mayTrash` where the role on it doesn't say it. On the web `rowRights.ts` reads all of it.
-- **Devices** have no copy of a part until C28.8. What makes, places or copies a row there asks for an editor of the whole
+- **Devices** have a copy of a part since C28.8. What makes, places or copies a row there asks for an editor of the whole
   database (`whole`), and answers a partial editor as if there were none. Cells of a row go through `prepareRowEdit` like
   everywhere else.
 - A new way of writing a row gets its lines in `project-leaks-writes.test.ts` (server): in the browser, with an API token, through

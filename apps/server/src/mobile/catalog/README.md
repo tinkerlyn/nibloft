@@ -50,9 +50,9 @@ With access through a project (switched off until the work on it is complete, se
 [TRACKER_CONTRACTS.md](../../../../../docs/TRACKER_CONTRACTS.md)), a person can read some rows of a database without having the
 database. Their catalog has the ordinary pages below those rows, without a parent and outside the sidebar tree, and one page
 entry for the database with `partial: true`. That entry carries no dates, no proofs, and zero for `position` and
-`editVersion`, as a change to a hidden row could show in them. The rows themselves are left out, also as favorites, recents,
-Home and capture destination, until a device can hold a part of a database. `rights.ts` works out both, and the same table
-decides the library links.
+`editVersion`, as a change to a hidden row could show in them. A row itself is in the list where it is for everybody: as a
+favorite, a recent page, Home or the capture destination. It has no place among the others then. `rights.ts` works out both, and
+the same table decides the library links.
 
 ## Watermark and S05
 

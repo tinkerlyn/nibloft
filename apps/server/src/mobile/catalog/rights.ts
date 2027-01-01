@@ -67,12 +67,6 @@ export function pageRights(db: Db) {
 }
 
 /**
- * Rows that somebody reads through a project alone. Until a device has a copy of a part of a database (C28.8) it can't open
- * them, so it isn't told of them either: no frame, star, recent visit or link. What is below them keeps its place.
- */
-const withheld = (wholeDatabase: string) => `id IN (SELECT page_id FROM mobile_page_rights WHERE NOT direct) AND NOT EXISTS (${wholeDatabase})`;
-
-/**
  * Rises with each change of the item itself that moves one of its proofs: its title, icon, cover, database, or its way to
  * the trash and back. It follows the item alone. Each of these times only ever grows.
  */
@@ -85,10 +79,6 @@ export function catalogPages(db: Db, sidebar = false, ancestorBudget?: string, c
   const sql = db.$client;
   const withRights = pageRights(db);
   const stage = sql.prepare(stageCatalogPages(ancestorBudget, candidateBudget, sidebar));
-  const withhold = sql.prepare(`
-    DELETE FROM mobile_catalog_projection AS item
-    WHERE ${withheld("SELECT 1 FROM mobile_catalog_projection whole WHERE whole.id = item.parent_id")}
-  `);
   // Somebody who has an item by itself, without its database, isn't sent its place among the others (`hasItemAlone`).
   const place = sql.prepare(`
     UPDATE mobile_catalog_projection AS item SET position = 0, edit_version = (SELECT ${ownVersion} FROM pages p WHERE p.id = item.id)
@@ -97,12 +87,6 @@ export function catalogPages(db: Db, sidebar = false, ancestorBudget?: string, c
   return (bindings: Bindings & { snapshotId: string }) =>
     withRights(bindings, () => {
       stage.run(bindings);
-      withhold.run();
       place.run();
     });
 }
-
-/** Of the pages in `mobile_library_reach` of one session. */
-export const withholdLibraryRows = `
-  UPDATE mobile_library_reach AS item SET allowed = 0 WHERE session = @session
-    AND ${withheld("SELECT 1 FROM mobile_library_reach whole WHERE whole.session = @session AND whole.id = item.parent AND whole.allowed")}`;

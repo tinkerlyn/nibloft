@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { ActivityPage } from "./activity.js";
-import { OPTION_COLORS, PROPERTY_TYPES, STATUS_GROUPS, type CellValue, type DatabaseProperty, type DatabaseRow, type DatabaseViewInfo, type RelatedRow, type ViewConfig } from "./databases.js";
+import { OPTION_COLORS, PROPERTY_TYPES, STATUS_GROUPS, type CellValue, type DatabaseData, type DatabaseProperty, type DatabaseRow, type DatabaseViewInfo, type RelatedRow, type ViewConfig } from "./databases.js";
 import type { EvaluationInput, EvaluationRelatedDatabase, EvaluationRow } from "./database-evaluation.js";
 import type { Locale } from "./i18n/index.js";
 import type { PageRole } from "./pages.js";
@@ -89,7 +89,8 @@ export const mobileDatabaseSectionSchema = z.object({
   /** Null: it was deleted. */
   view: z
     .object({
-      id: groupId,
+      // Empty: `UNSAVED_VIEW`, for somebody who has only some projects of the database.
+      id: z.string().max(100),
       name: z.string(),
       type: z.enum(VIEW_TYPES),
       config: z.custom<ViewConfig>((value) => !!value && typeof value === "object" && !Array.isArray(value)),
@@ -213,6 +214,11 @@ export type MobileDatabaseFrame =
       role: PageRole;
       database?: { title: string; icon: string | null; locked: boolean };
       linked?: { pageId: string; blockId: string; canEditViews: boolean; inherited: boolean };
+      /**
+       * The reader has only some projects of the database: this copy holds their rows, and the columns, options and views cut
+       * down to these. `role` is "viewer" then, and a row has a `role` where it gives more. The rest as in `DatabaseData`.
+       */
+      part?: Pick<DatabaseData, "accessPropertyId" | "limits"> & { createIn: string[] };
     }
   | { type: "view"; view: DatabaseViewInfo }
   /** Always sent, `document` null for the standard page. `version` null: a part of it, for somebody who can't read the whole database. */

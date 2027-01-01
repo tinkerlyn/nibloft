@@ -228,8 +228,8 @@ it("lists the pages of 50 projects for an iPad in under 150 ms, and looks at few
   };
   // The sidebar's own entry, their projects and their part of the tracker, and the space each account has.
   const alone = list();
-  // The projects, and the one item that was opened above.
-  expect([alone, looked]).toEqual([53, 51]);
+  // The projects, and the one item that was opened above, which is also among their recent pages.
+  expect([alone, looked]).toEqual([55, 51]);
   expect(fastestOf(list)).toBeLessThan(150);
 
   const below = sql.prepare(

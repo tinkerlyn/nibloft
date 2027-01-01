@@ -21,7 +21,7 @@ import { databasePresentations, databaseViews } from "./db/schema.js";
 import { HttpError, notFound } from "./http.js";
 import { limitedKeys, narrowedToRow, searchKeysAgain } from "./narrowing.js";
 import { checkConditionValues } from "./option-conditions.js";
-import { databaseAccess, getPageRole, requirePageRole } from "./permissions.js";
+import { databaseAccess, getPageRole, partialDatabases, requirePageRole } from "./permissions.js";
 import { requireDatabase, requireRow } from "./row-creation.js";
 import { storedPresentation } from "./stored-presentation.js";
 
@@ -43,7 +43,7 @@ const remembered = (ask: (databaseId: string) => boolean) => {
 };
 /** Whether somebody can open the whole of a database: asked once for each. One that is in the trash or gone is open to nobody. */
 const openFor = (db: DbLike, userId: string) => remembered((databaseId) => readsWhole(db, userId, databaseId));
-/** Whether views of a database are shown to somebody: also when they have only a part of it. For the browser: a device has no copy of a part yet. */
+/** Whether views of a database are shown to somebody: also when they have only a part of it. */
 export const opensPart = (db: DbLike, userId: string) =>
   remembered((databaseId) => {
     const access = databaseAccess(db, userId, databaseId);
@@ -313,6 +313,15 @@ export function previewPresentation(db: DbLike, userId: string, databaseId: stri
 /** The databases whose views stand on the pages of the rows, in a document as somebody gets it. */
 export const databasesShownIn = (document: PresentationDocument | null): string[] =>
   sectionsOf(document).flatMap((section) => (section.kind === "view" ? [section.databaseId] : []));
+
+/**
+ * Of the databases that the layout of this one shows views of, those this person opens: that decides which sections they get, and
+ * changes with their rights alone. None while access to a part is switched off.
+ */
+export function openSections(db: DbLike, userId: string, databaseId: string): string[] {
+  if (!partialDatabases.on) return [];
+  return [...new Set(databasesShownIn(storedPresentation(db, databaseId).document))].filter(opensPart(db, userId));
+}
 
 /**
  * The document of a copied database, its ids replaced by `remap`. The copy starts its own versions, and "standard" isn't copied. A

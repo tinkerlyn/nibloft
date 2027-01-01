@@ -18,10 +18,9 @@ import { recheckMobileAccess } from "../access.js";
 import { catalogPublicationError } from "../changes/publication.js";
 import type { MobileArea } from "../index.js";
 import { turnNow } from "../../formula-turns.js";
-import { shownInSection } from "../../presentations.js";
-import { openedDatabase } from "../../database-part.js";
+import { opensPart, shownInSection } from "../../presentations.js";
+import { openedDatabase, readPart, sectionView } from "../../database-part.js";
 import { relationGroups } from "../../relation-groups.js";
-import { requireDatabase } from "../../row-creation.js";
 import { databaseMembership } from "./membership.js";
 import { databasePeople } from "./people.js";
 import { selectionAccess } from "./projection.js";
@@ -166,7 +165,9 @@ export const mobileArea: MobileArea = {
           (access, userId) =>
             app.db.transaction((tx) => {
               recheckMobileAccess(tx, req);
-              return relationGroups(tx, userId, databaseId, access, input, page && section ? shownInSection(tx, userId, databaseId, { page, section }) : undefined);
+              const shown = page && section ? shownInSection(tx, userId, databaseId, { page, section }, opensPart(tx, userId)) : undefined;
+              const part = access.kind === "part" ? readPart(tx, userId, access) : undefined;
+              return relationGroups(tx, userId, databaseId, access, input, shown, part);
             }),
           { without: ["text"] },
         );
@@ -199,11 +200,13 @@ export const mobileArea: MobileArea = {
         const answer = await app.reads.member(
           req,
           (userId) => {
-            requireDatabase(app.db, userId, databaseId, "viewer");
-            return shownInSection(app.db, userId, databaseId, place);
+            const opened = openedDatabase(app.db, userId, databaseId);
+            return { opened, shown: shownInSection(app.db, userId, databaseId, place, opensPart(app.db, userId)) };
           },
-          ({ view }, userId): MobileDatabaseSection => {
+          ({ opened, shown }, userId): MobileDatabaseSection => {
             recheckMobileAccess(app.db, req);
+            if (opened.kind === "part") return { view: sectionView(readPart(app.db, userId, opened), place, shown) };
+            const { view } = shown;
             const views = view ? readableGroups(app.db, databaseId, listProperties(app.db, databaseId), [view], canReadAs(app.db, userId)) : [];
             return { view: views[0] ?? null };
           },

@@ -1,8 +1,9 @@
 import { createHmac } from "node:crypto";
-import type { MobileDatabasePeople } from "@nibloft/shared";
+import { atLeast, type MobileDatabasePeople } from "@nibloft/shared";
+import { openedDatabase } from "../../database-part.js";
 import type { DbLike } from "../../db/index.js";
 import { notFound } from "../../http.js";
-import { requireDatabase, requireRow } from "../../row-creation.js";
+import { requireRow } from "../../row-creation.js";
 import { pickablePeople } from "../../users.js";
 import type { MobilePrincipal } from "../sessions/store.js";
 
@@ -20,7 +21,12 @@ export function databasePeople(
   if (rowId) {
     const { page } = requireRow(tx, user.id, databaseId, rowId, "editor");
     if (page.template) throw notFound();
-  } else requireDatabase(tx, user.id, databaseId, "editor");
+  } else {
+    const opened = openedDatabase(tx, user.id, databaseId);
+    // With a part of it: who may change one of its rows, or make one.
+    const roles = opened.kind === "part" ? [...opened.rows.values(), ...opened.projects.values()] : [opened.role];
+    if (!roles.some((role) => atLeast(role, "editor"))) throw notFound();
+  }
   const people = pickablePeople(tx, user).map(({ id, name }) => ({ id, name }));
   const revision = createHmac("sha256", secret)
     .update(JSON.stringify(["database-people", sessionId, user.id, user.role, databaseId, rowId ?? null, people]))

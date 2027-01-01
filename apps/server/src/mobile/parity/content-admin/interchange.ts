@@ -52,11 +52,13 @@ export function workspaceExportRoots(db: DbLike, workspaceId: string) {
   return sortPages(roots);
 }
 
-export function checkDatabaseExport(db: DbLike, id: string) {
+/** `rows`: of somebody who reads only these. */
+export function checkDatabaseExport(db: DbLike, id: string, rows?: Iterable<string>) {
+  const readable = rows ? sql`AND id IN (SELECT value FROM json_each(${JSON.stringify([...rows])}))` : sql``;
   const size = db.get<{ count: number; bytes: number }>(sql`
     SELECT count(*) AS count, coalesce(sum(bytes), 0) AS bytes FROM (
       SELECT length(cast(props AS blob)) + length(cast(title AS blob)) AS bytes
-      FROM pages WHERE parent_id = ${id} AND kind = 'row' AND deleted_at IS NULL AND template = 0 LIMIT ${exportPages + 1}
+      FROM pages WHERE parent_id = ${id} AND kind = 'row' AND deleted_at IS NULL AND template = 0 ${readable} LIMIT ${exportPages + 1}
     )
   `)!;
   if (size.count > exportPages || size.bytes > exportTextBytes) tooLarge();

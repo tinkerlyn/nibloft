@@ -13,8 +13,10 @@ import {
   type ViewOwner,
 } from "@nibloft/shared";
 import { canReadAs, collectPeople, enrichRows, listProperties, listRowPages, listViews, ordersByFormulas, toRow } from "../../databases.js";
+import { loadPart, readPart } from "../../database-part.js";
 import { formulasWithheld } from "../../formula-turns.js";
 import type { DbLike } from "../../db/index.js";
+import type { PartAccess } from "../../permissions.js";
 import type { MobilePrincipal } from "../sessions/store.js";
 import { MAX_DATABASES, MAX_MEMBERSHIP_ROWS, MAX_PROPERTIES, MAX_RELATION_VALUES, MAX_ROWS, MAX_VIEWS, tooLarge } from "./limits.js";
 import { selectionAccess } from "./projection.js";
@@ -42,8 +44,9 @@ export function databaseMembership(
   const { databaseId, owner } = selection;
   // The same database (and, for a placement, host page) read check as the projection: an unreadable one is a 404.
   const access = selectionAccess(tx, user.id, selection);
+  const part = access.part && contextOfPart(tx, user.id, access.part, owner);
   // A placement shows its own views; one whose views were never saved shows the first source view, as in the projection.
-  let views = listViews(tx, databaseId, owner ?? null, MAX_VIEWS + 1);
+  let views = part ? part.views : listViews(tx, databaseId, owner ?? null, MAX_VIEWS + 1);
   if (owner && views.length === 0) views = listViews(tx, databaseId, null, 1);
   if (views.length > MAX_VIEWS) tooLarge();
   const saved = new Map(views.map((view) => [view.id, view]));
@@ -52,7 +55,7 @@ export function databaseMembership(
   let applied: ((view: DatabaseViewInfo) => string[] | undefined) | undefined;
   if (requested.some(({ view }) => view)) {
     try {
-      const context = evaluationContext(tx, user.id, databaseId, evaluatedAt);
+      const context = part ? part.context() : evaluationContext(tx, user.id, databaseId, evaluatedAt);
       // An answer without its formulas can't say which rows they let through: as over a bound.
       const withheld = (view: DatabaseViewInfo) => formulasWithheld() && ordersByFormulas(context.properties, context.rollupTargets, view.config);
       applied = (view) =>
@@ -83,6 +86,18 @@ class OverBound extends Error {}
 const over = (): never => {
   throw new OverBound();
 };
+
+/** Of somebody's part of the database: the views they are sent, and the same rows and values as in the browser. */
+function contextOfPart(tx: DbLike, userId: string, access: PartAccess, owner: ViewOwner | undefined) {
+  const part = readPart(tx, userId, access);
+  const tooMany = part.rows.length > MAX_MEMBERSHIP_ROWS;
+  const { data, undecided } = loadPart(part, owner && { page: owner.pageId, views: listViews(tx, access.page.id, owner) });
+  return {
+    views: data.views,
+    context: () =>
+      tooMany ? over() : { ...data, me: userId, undecided, locale: currentLocale(), timeZone: new Intl.DateTimeFormat().resolvedOptions().timeZone },
+  };
+}
 
 /**
  * The browser's view input for this account, read within the projection's bounds: at most `MAX_PROPERTIES` columns,
