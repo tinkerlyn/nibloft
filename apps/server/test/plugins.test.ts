@@ -124,6 +124,7 @@ describe("plugins", () => {
       ["google_calendar", false, true],
       ["map", false, true],
       ["nextcloud", false, true],
+      ["product_management", false, true],
       ["qa", false, true],
       ["rating", false, true],
       ["timer", true, true],

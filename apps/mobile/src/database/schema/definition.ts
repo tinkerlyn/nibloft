@@ -97,9 +97,10 @@ export const completeRollup = (config: PropertyConfig) => !!config.relationPrope
 
 /**
  * Settings as sent: an option whose name this iPad wasn't given goes without one, and the server keeps what it has. The same
- * goes for what an option is offered for: only null takes that away.
+ * goes for what an option is offered for: only null takes that away. What the column means for Nibloft isn't sent: an
+ * ordinary change never alters it, and it can be something that only a later version knows.
  */
-export function sentConfig(config: PropertyConfig): PropertyConfig {
+export function sentConfig({ meaning: _meaning, ...config }: PropertyConfig): PropertyConfig {
   if (!config.options) return config;
   return {
     ...config,

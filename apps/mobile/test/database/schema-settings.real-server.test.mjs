@@ -297,6 +297,45 @@ it("keeps a task list declared through every ordinary change of its columns, and
   expect(await list()).toEqual({ status: stage.id, assignee: who.id, due: undefined });
 }, 60_000);
 
+it("keeps what a tracker uses a column for, also a use that this app doesn't know, through every ordinary change of it", async () => {
+  const w = await world();
+  const sprint = await w.column("relation", "Sprint", { databaseId: w.projects });
+  const estimate = await w.column("number", "Estimate");
+  const type = await w.column("select", "Type", { options: [{ id: "bug", name: "Bug", color: "red" }] });
+  const means = async (id, body) => ok(await w.browser.put(`${w.db}/properties/${id}/meaning`, body));
+  await means(sprint.id, { meaning: ["tracker.sprint"], single: true });
+  await means(estimate.id, { meaning: ["tracker.estimate"] });
+  // As a later version of the server could have it.
+  const { $client } = w.f.instance.app.db;
+  $client.prepare("UPDATE database_properties SET config = json_set(config, '$.meaning', json(?)) WHERE id = ?").run('["tracker.later"]', type.id);
+  const ids = [sprint.id, estimate.id, type.id];
+  const uses = [["tracker.sprint"], ["tracker.estimate"], ["tracker.later"]];
+  const stored = () => ids.map((id) => JSON.parse($client.prepare("SELECT config FROM database_properties WHERE id = ?").pluck().get(id)).meaning);
+  const { model } = await w.open();
+  const here = async () => Promise.all(ids.map(async (id) => (await w.read(id)).config.meaning));
+  expect(await here()).toEqual(uses);
+  w.offline();
+  for (const id of ids) await w.change(id, { name: "My " + id.slice(0, 4) });
+  await w.change(estimate.id, { config: { ...(await w.read(estimate.id)).config, decimals: 1 } });
+  const { config } = await w.read(type.id);
+  await w.change(type.id, { config: { ...config, options: [...config.options, newOption("Feature", config.options, randomUUID())] } });
+  expect(await here()).toEqual(uses);
+  await w.online();
+  expect(await w.notSent()).toEqual([]);
+  expect(stored()).toEqual(uses);
+  await model.refresh(w.selection);
+  expect(await here()).toEqual(uses);
+  expect((await w.read(type.id)).config.options.map(({ name }) => name)).toEqual(["Bug", "Feature"]);
+  expect((await w.read(estimate.id)).config.decimals).toBe(1);
+
+  // Another type ends it here as on the web.
+  w.offline();
+  await w.change(estimate.id, { type: "text" });
+  await w.online();
+  expect(await w.notSent()).toEqual([]);
+  expect(stored()).toEqual([["tracker.sprint"], undefined, ["tracker.later"]]);
+}, 60_000);
+
 it("makes a database a task list, changes and switches it off offline, whole or not at all, as the web has it", async () => {
   const w = await world();
   const [stage, phase] = [(await w.column("status", "Stage")).id, (await w.column("status", "Phase")).id];

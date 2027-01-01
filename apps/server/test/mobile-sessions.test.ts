@@ -13,7 +13,7 @@ import { ABSOLUTE_MS, ACCESS_SECONDS, deviceRevocationRecorded, DEVICE_TOMBSTONE
 import { sharingPublicRoutes } from "../src/mobile/parity/sharing/inventory.js";
 import { s256 } from "../src/oauth.js";
 import { getPageRole, getWorkspaceRole } from "../src/permissions.js";
-import { ADMIN, Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
+import { ADMIN, Client, inviteUser, makeApp, offerSpaceFeatures, setupAdmin } from "./helpers.js";
 import { pushInventory } from "./mobile-push-inventory.js";
 import { newSurfaceRoutes } from "./fixtures/mobile-surfaces.js";
 import { approval, approveDevice, bearer, exchangeDevice, ORIGIN, PATH, REDIRECT, signInDevice, VERIFIER, type TokenPair } from "./mobile-session-helpers.js";
@@ -603,6 +603,7 @@ describe("device principal and session revocation", () => {
   });
 
   it("denies every registered route and method outside the mobile allowlist", async () => {
+    await offerSpaceFeatures(app, admin);
     let tokens = await signIn();
     const workspaceId = await admin.personalWorkspace();
     const allowed = new Map([

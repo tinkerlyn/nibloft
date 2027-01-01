@@ -6,7 +6,7 @@ import { writeFileSync } from "node:fs";
 import type { FastifyInstance, HTTPMethods } from "fastify";
 import { afterEach, expect, it, vi } from "vitest";
 import { s256 } from "../src/oauth.js";
-import { ADMIN, Client, makeApp } from "./helpers.js";
+import { ADMIN, Client, makeApp, offerSpaceFeatures } from "./helpers.js";
 import { bearer, signInDevice, VERIFIER } from "./mobile-session-helpers.js";
 import { sharingCompatibility, sharingPublicRoutes } from "../src/mobile/parity/sharing/inventory.js";
 import { newSurfaceRoutes } from "./fixtures/mobile-surfaces.js";
@@ -74,6 +74,7 @@ it("checks device admission alongside the legacy compatibility table", async () 
   app = await makeApp();
   const browser = new Client(app);
   expect((await browser.post("/api/setup", ADMIN)).statusCode).toBe(200);
+  await offerSpaceFeatures(app, browser);
   const anon = new Client(app);
   const space = await browser.personalWorkspace();
   const personal = async (name: string, readOnly: boolean) =>

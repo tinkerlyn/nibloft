@@ -108,3 +108,11 @@ export async function inviteUser(app: FastifyInstance, admin: Client, user: { na
   if (res.statusCode !== 200) throw new Error(res.body);
   return c;
 }
+
+/** An administrator makes every feature for spaces available: its routes then ask who somebody is, instead of not being there. */
+export async function offerSpaceFeatures(app: FastifyInstance, admin: Client) {
+  for (const { id } of app.spaceFeatures.all) {
+    const { statusCode } = await admin.patch(`/api/admin/plugins/${id}`, { enabled: true });
+    if (statusCode !== 200) throw new Error(`${id} isn't available: ${statusCode}`);
+  }
+}

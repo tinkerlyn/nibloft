@@ -1,0 +1,19 @@
+{
+  "id": "product_management",
+  "name": {
+    "en": "Product management",
+    "fr": "Gestion de produit",
+    "de": "Produktmanagement",
+    "es": "Gestión de producto",
+    "it": "Gestione del prodotto"
+  },
+  "version": "1.0.0",
+  "description": {
+    "en": "Makes databases of a space a tracker: Nibloft knows which ones hold the work items, the projects and the sprints, and what their columns mean.",
+    "fr": "Fait de bases de données d'un espace un suivi : Nibloft sait lesquelles contiennent les éléments de travail, les projets et les sprints, et ce que signifient leurs colonnes.",
+    "de": "Macht Datenbanken eines Bereichs zu einem Tracker: Nibloft weiß, welche die Aufgaben, die Projekte und die Sprints enthalten und was ihre Spalten bedeuten.",
+    "es": "Convierte bases de datos de un espacio en un seguimiento: Nibloft sabe cuáles contienen los elementos de trabajo, los proyectos y los sprints, y qué significan sus columnas.",
+    "it": "Trasforma dei database di uno spazio in un tracker: Nibloft sa quali contengono le attività, i progetti e gli sprint, e che cosa significano le loro colonne."
+  },
+  "scope": "space"
+}

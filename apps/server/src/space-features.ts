@@ -10,6 +10,7 @@ import { checkSetting, settingValues, shownSettings, type SettingValue } from ".
 import { pluginsAllowed, requirePlugins } from "./plugin-policy.js";
 import type { PluginManager } from "./plugins.js";
 import { workspaceScope } from "./policy.js";
+import { productManagement } from "./product-management.js";
 import { decryptSecret, encryptSecret, secretKey } from "./secrets.js";
 
 /**
@@ -32,8 +33,8 @@ export interface SpaceFeature {
   handlers?: (app: FastifyInstance) => readonly EventHandler<any>[];
 }
 
-/** The features there are. Empty so far. */
-export const SPACE_FEATURES: readonly SpaceFeature[] = [];
+/** The features there are. */
+export const SPACE_FEATURES: readonly SpaceFeature[] = [productManagement];
 
 /** What a part of an address names: a page (an item, a project, a database), a space, or something of the feature's own, by how its space is found. */
 export type Thing = "page" | "space" | ((db: DbLike, id: string) => string | null | undefined);

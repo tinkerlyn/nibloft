@@ -44,6 +44,7 @@ import { publishesViewsOn } from "./public-views.js";
 import { requireDatabase } from "./row-creation.js";
 import { storedPresentation } from "./stored-presentation.js";
 import { roleTwin } from "./subitems.js";
+import { meaningsEnded } from "./tracker-endings.js";
 
 /**
  * A change of a column can write every row of a large database. Its statement is compiled once for all of them: with the
@@ -304,6 +305,7 @@ export function updateDatabaseProperty(db: DbLike, userId: string, databaseId: s
     }
     if (Object.keys(set).length) writePropertyDefinition(tx, prop.id, set);
     if (set.type && prop.config.numberBy) releaseKeyColumn(tx, prop.config.numberBy);
+    if (set.type) meaningsEnded(tx, databaseId, prop, "retyped");
     if (input.type === "unique_id") settleKeys(tx, databaseId);
     if (set.type || options) settleOptions(tx, databaseId, prop, listProperties(tx, databaseId).find((p) => p.id === prop.id)!);
     if (set.type) settleControlled(tx, userId, databaseId, [prop.id]);
@@ -329,6 +331,7 @@ export function deleteDatabaseProperty(db: DbLike, userId: string, databaseId: s
     }
     tx.delete(databaseProperties).where(eq(databaseProperties.id, prop.id)).run();
     if (prop.config.numberBy) releaseKeyColumn(tx, prop.config.numberBy);
+    meaningsEnded(tx, databaseId, prop, "deleted");
     if (pair) tx.delete(databaseProperties).where(eq(databaseProperties.id, pair.id)).run();
     // The other side of a two-way relation stays, as a one-way relation.
     else if (prop.type === "relation" && prop.config.twinPropertyId) {

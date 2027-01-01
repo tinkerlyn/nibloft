@@ -1,0 +1,119 @@
+import { createTrackerInput, PRODUCT_MANAGEMENT, setTrackerColumnInput, updateTrackerInput, type TrackerDatabases } from "@nibloft/shared/trackers";
+import { eq } from "drizzle-orm";
+import type { FastifyRequest } from "fastify";
+import { audit } from "./audit.js";
+import { requestChange } from "./change-context.js";
+import type { DbLike } from "./db/index.js";
+import { trackers, workspaces } from "./db/schema.js";
+import { notFound, parseBody } from "./http.js";
+import { recordChanges } from "./row-changes.js";
+import type { FeatureUse, SpaceFeature, Thing } from "./space-features.js";
+import {
+  createTracker,
+  removeTracker,
+  resolveTracker,
+  setTrackerColumn,
+  setTrackerDatabases,
+  trackerDatabaseInfo,
+  trackerInfo,
+  trackersIn,
+} from "./trackers.js";
+
+/** The feature "Product management" of a space: so far its trackers (trackers.ts) and their settings. */
+
+const tracker: Thing = (db, id) => db.select({ workspaceId: trackers.workspaceId }).from(trackers).where(eq(trackers.id, id)).get()?.workspaceId;
+
+/** A write of a space's owner: in one transaction, where the question is asked again. Answers with the trackers as they are then. */
+function change(use: FeatureUse, req: FastifyRequest, what: string | null, write: (tx: DbLike) => void) {
+  const { db, spaceFeatures } = req.server;
+  return db.transaction(
+    (tx) => {
+      spaceFeatures.requireSpace(tx, use.userId, PRODUCT_MANAGEMENT, use.workspaceId, "full");
+      write(tx);
+      if (what) {
+        const space = tx.select({ name: workspaces.name }).from(workspaces).where(eq(workspaces.id, use.workspaceId)).get()!;
+        const target = { type: "workspace" as const, id: use.workspaceId, label: space.name };
+        audit(tx, req, { action: "workspace.feature_set", target, details: { feature: PRODUCT_MANAGEMENT, tracker: what } }, { atomic: true });
+      }
+      return list(tx, use);
+    },
+    { behavior: "immediate" },
+  );
+}
+
+const list = (db: DbLike, { userId, workspaceId }: FeatureUse) => ({
+  trackers: trackersIn(db, workspaceId).flatMap((found) => trackerInfo(db, userId, found) ?? []),
+});
+
+/** The tracker of the address, for somebody who has a role on its databases. */
+function theirs(db: DbLike, { userId }: FeatureUse, req: FastifyRequest) {
+  const found = resolveTracker(db, (req.params as { trackerId: string }).trackerId);
+  if (!found || !trackerInfo(db, userId, found)) throw notFound();
+  return found;
+}
+
+/** The databases that a body names: each in this space, with the right to change its columns. */
+function askFor(use: FeatureUse, databases: TrackerDatabases, tx: DbLike) {
+  for (const id of Object.values(databases)) if (id) use.page(id, "editor", tx);
+  return databases;
+}
+
+export const productManagement: SpaceFeature = {
+  id: PRODUCT_MANAGEMENT,
+  routes: [
+    {
+      method: "GET",
+      path: "/spaces/:spaceId/trackers",
+      things: { spaceId: "space" },
+      role: "viewer",
+      handler: (use, req) => list(req.server.db, use),
+    },
+    {
+      method: "POST",
+      path: "/spaces/:spaceId/trackers",
+      things: { spaceId: "space" },
+      role: "full",
+      handler: (use, req) => {
+        const input = parseBody(createTrackerInput, req.body);
+        return change(use, req, "added", (tx) => void createTracker(tx, use.workspaceId, askFor(use, input, tx)));
+      },
+    },
+    {
+      method: "PATCH",
+      path: "/trackers/:trackerId",
+      things: { trackerId: tracker },
+      role: "full",
+      handler: (use, req) => {
+        const input = parseBody(updateTrackerInput, req.body);
+        return change(use, req, "changed", (tx) => setTrackerDatabases(tx, theirs(tx, use, req).id, askFor(use, input, tx)));
+      },
+    },
+    {
+      method: "DELETE",
+      path: "/trackers/:trackerId",
+      things: { trackerId: tracker },
+      role: "full",
+      handler: (use, req) => change(use, req, "removed", (tx) => removeTracker(tx, theirs(tx, use, req).id)),
+    },
+    {
+      // Which column is the sprint, the estimate…
+      method: "PUT",
+      path: "/trackers/:trackerId/columns",
+      things: { trackerId: tracker },
+      role: "full",
+      handler: (use, req) => {
+        const input = parseBody(setTrackerColumnInput, req.body);
+        // "One entry only" can change rows, which their history shows.
+        return change(use, req, null, (tx) => recordChanges(tx, requestChange(req), () => setTrackerColumn(tx, use.userId, theirs(tx, use, req), input)));
+      },
+    },
+    {
+      // For the settings of its columns: what the database is for, and which column has which meaning.
+      method: "GET",
+      path: "/databases/:databaseId",
+      things: { databaseId: "page" },
+      role: "viewer",
+      handler: (use, req) => ({ tracker: trackerDatabaseInfo(req.server.db, use.userId, (req.params as { databaseId: string }).databaseId) }),
+    },
+  ],
+};

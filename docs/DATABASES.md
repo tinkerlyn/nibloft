@@ -203,6 +203,36 @@ the person responsible and the due date. The columns can have any name.
   the iPad doesn't let you change those columns in other ways, such as their names or options.
 - The three columns decide [what people are told](#watching-items-and-what-you-are-told), in the browser and in the iPad app.
 
+## Trackers
+
+A tracker tells Nibloft that some databases of a space belong together: one with the work items, one with the projects, and
+sprints, initiatives and releases if you have them. Nibloft then finds their columns by what they mean, whatever they are
+called. So far a tracker is set up by hand, and nothing builds on it yet. A guided setup and what it is good for, such as
+sprints, come later.
+
+It belongs to the feature **Product management**, which an administrator makes available in **Administration › Plugins** and an
+owner of the space switches on in the space's settings ([more](PLUGINS.md#features-for-spaces)).
+
+- **Add a tracker** is there as well. Choose the databases; work items and projects are needed. Nothing in them changes. A
+  space can have several trackers, for example one for each team, and a database is in one at most.
+- Below each database are the meanings its columns can have: project, type, priority, sprint, estimate and so on. Choose a
+  column for those you want. Only columns that fit are offered: the sprint is a relation to the tracker's own sprints. Project
+  and sprint take one entry only. If rows have several, Nibloft says so and asks before it keeps the first in each.
+- The same choice is in the settings of a column, in the databases of a tracker. Everyone who can change the columns has it there.
+- Names don't matter. Rename columns and databases as you like.
+- **When something is missing**, one line says what, and what is paused until then: "The column “Sprint” was deleted. Choose
+  another. Sprints are paused until then." Before you delete such a column or change its type in the browser, its dialog
+  says so too. The iPad app warns as well, in general words: the column is used for "project tracking".
+- A database in the trash pauses its part until it is restored. One that is moved to another space no longer counts, and counts
+  again when it comes back. One that is deleted for good leaves the tracker.
+- **Remove** takes away only the tracker. The databases, their rows and columns stay, and so does what the columns mean.
+- The status, the person responsible and the due date come from [Use as a task list…](#task-lists). Without it, the tracker
+  says that the work items have no status.
+
+Only the owners of the space change trackers. People who were given single rows get the columns of those rows with what each
+means, for example that one is the sprint, but nothing about the tracker or its other databases. Without the feature, nothing of
+this is shown, and the columns keep their meanings for when it is switched on again. A copy of a database is in no tracker.
+
 ## Watching items, and what you are told
 
 - **Assigned to you.** When somebody puts you into the column that the task list has as its assignee, you find it under

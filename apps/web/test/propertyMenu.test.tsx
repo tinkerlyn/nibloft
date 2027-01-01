@@ -13,12 +13,12 @@ vi.mock("../src/database/hooks", () => ({ useDatabase: () => ({ data: undefined 
 afterEach(() => vi.unstubAllGlobals());
 
 /** The menu as people see it, and its elements: these tests run without a browser. */
-function menu(type: DatabaseProperty["type"], config: PropertyConfig = {}, others: DatabaseProperty[] = []) {
+function menu(type: DatabaseProperty["type"], config: PropertyConfig = {}, others: DatabaseProperty[] = [], inTracker?: string[]) {
   const prop: DatabaseProperty = { id: "p", name: "Assignee", type, config, position: 1 };
   const calls = { onChangeType: vi.fn(), onDelete: vi.fn() };
   const properties = [prop, ...others];
   const data = { id: "db", properties, rows: [], related: {}, people: {} };
-  const props = { prop, properties, data, onRename: vi.fn(), onChangeConfig: vi.fn(), onSetMeaning: vi.fn(async () => {}), ...calls };
+  const props = { prop, properties, data, inTracker, onRename: vi.fn(), onChangeConfig: vi.fn(), onSetMeaning: vi.fn(async () => {}), ...calls };
   let tree: ReactNode;
   function Menu() {
     return (tree = PropertyMenu(props as unknown as Parameters<typeof PropertyMenu>[0]));
@@ -60,6 +60,23 @@ it("says what ends, and which feature uses the column, before its type changes o
   expect(asked({ single: true })).toEqual([2, 1]);
   expect(asked({ single: true, meaning: ["task.assignee"] })).toEqual([3, 2]);
   for (const [question] of confirm.mock.calls as unknown[][]) expect(question).toContain(t("taskList.ends.assignee"));
+});
+
+it("names the tracker that uses the column before it goes, and no tracker where there is none to tell of", () => {
+  const confirm = vi.fn((_question: string) => false);
+  vi.stubGlobal("confirm", confirm);
+  const asked = (inTracker?: string[]) => {
+    confirm.mockClear();
+    const { elements } = menu("number", { meaning: ["tracker.estimate"] }, [], inTracker);
+    (elements.find(({ type }) => type === "select")!.props.onChange as (e: unknown) => void)({ target: { value: "text" } });
+    (elements.filter(({ type, props }) => type === "button" && String(props.className).includes("text-red")).at(-1)!.props.onClick as () => void)();
+    return confirm.mock.calls.map(([question]) => question.split("\n\n").slice(1));
+  };
+  const used = t("trackers.ends", { name: "Web", meaning: t("tracker.estimate") });
+  expect(asked([used])).toEqual([[used], [used]]);
+  expect(asked([])).toEqual([[], []]);
+  const unknown = t("property.usedBy", { features: t("property.usedBy.tracker") });
+  expect(asked()).toEqual([[unknown], [unknown]]);
 });
 
 it("offers numbers per project for an ID column, and says that they pause before its relation goes", () => {

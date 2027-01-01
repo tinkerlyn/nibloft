@@ -1,4 +1,4 @@
-import { useContext, useRef, useState, type ComponentProps } from "react";
+import { useContext, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { ArrowRightLeft, EyeOff, Plus, Trash2, X } from "lucide-react";
 import {
@@ -32,8 +32,11 @@ import {
 } from "@nibloft/shared";
 import { canHoldOne, type SetPropertyMeaning, type SeveralEntries } from "@nibloft/shared/property-meanings";
 import { usesOfColumn } from "@nibloft/shared/task-columns";
+import type { PRODUCT_MANAGEMENT } from "@nibloft/shared/trackers";
 import { ApiError } from "../lib/api";
+import { lazyPart } from "../components/LazyPart";
 import { toastError } from "../components/Toasts";
+import { code } from "../lib/screens";
 import { colorLabel, CURRENCIES, OPTION_CLASSES, typeLabel } from "./format";
 import { useDatabase, type ChangedConfig } from "./hooks";
 import { pageTitle } from "../lib/tree";
@@ -45,12 +48,28 @@ import { capturePluginAccess, pluginAvailableInWorkspace, pluginFormulas, useApp
 import { DatabasePluginWorkspace } from "../plugins/resourceScope";
 import NumberPer from "./NumberPer";
 import { Popover } from "./Popover";
+import { featureOnAnywhere } from "../lib/features";
+
+const TRACKERS_IN: typeof PRODUCT_MANAGEMENT = "product_management";
+/** What the column is in a tracker. Its code is loaded only for somebody who can have one. */
+const ColumnUse = lazyPart(
+  code(() => import("../trackers/ColumnUse")),
+  (m) => m.ColumnUse,
+);
 
 /** The settings of a column under its header. Loaded with the dialogs (dialogs.ts): the code that reads formulas is large. */
 export function ColumnMenu({ anchor, onClose, ...menu }: { anchor: HTMLElement; onClose: () => void } & ComponentProps<typeof PropertyMenu>) {
+  const { data, prop, onSetMeaning } = menu;
+  const tracked = featureOnAnywhere(TRACKERS_IN) || !!prop.config.meaning?.some((meaning) => meaning.startsWith("tracker."));
+  const [inTracker, setInTracker] = useState<string[] | undefined>(tracked ? undefined : []);
   return (
     <Popover anchor={anchor} onClose={onClose} width={menu.prop.type === "formula" ? 420 : 260}>
-      <PropertyMenu key={menu.prop.id} {...menu} />
+      <PropertyMenu
+        key={prop.id}
+        {...menu}
+        inTracker={inTracker}
+        trackerUse={tracked && <ColumnUse databaseId={data.id} prop={prop} onSetMeaning={onSetMeaning} onEnds={setInTracker} />}
+      />
     </Popover>
   );
 }
@@ -60,6 +79,8 @@ export function PropertyMenu({
   prop,
   properties,
   data,
+  inTracker,
+  trackerUse,
   onRename,
   onChangeType,
   onChangeConfig,
@@ -71,6 +92,9 @@ export function PropertyMenu({
   /** Every column of the database (rollups pick one of its relations). */
   properties: DatabaseProperty[];
   data: DatabaseData;
+  /** What ends in its tracker without the column. Undefined: not known (yet). */
+  inTracker?: string[];
+  trackerUse?: ReactNode;
   onRename: (name: string) => void;
   onChangeType: (type: PropertyType) => void;
   onChangeConfig: (config: ChangedConfig) => void;
@@ -90,6 +114,8 @@ export function PropertyMenu({
   // Options that are offered for some values of this column: said before it goes, or can't say so any more.
   const limited = properties.flatMap((p) => (p.id === prop.id ? [] : (p.config.options ?? []))).filter(({ when }) => when?.propertyId === prop.id).length;
   const limitsEnd = limited ? t("option.limitsEnd", { count: limited, name: prop.name }) : "";
+  /** A question about the column, followed by what else ends with it: its settings, and the features that use it. */
+  const withUse = (question: string, ...ends: string[]) => [question, ...ends, ...usesOfColumn(prop, t, inTracker)].filter(Boolean).join("\n\n");
   const commitName = () => name.trim() && name.trim() !== prop.name && onRename(name.trim());
   const isNumeric = prop.type === "number" || prop.type === "currency" || prop.type === "percent" || prop.type === "formula";
   const isCurrency = prop.type === "currency" || (prop.type === "formula" && prop.config.formulaFormat === "currency");
@@ -117,7 +143,7 @@ export function PropertyMenu({
             const next = e.target.value as PropertyType;
             const ends = prop.config.single ? t("property.oneEntryEnds") : "";
             const limits = hasOptions(prop.type) && hasOptions(next) ? "" : limitsEnd;
-            if (confirm(withUse(prop, t("property.confirmType", { name: prop.name, type: typeLabel(next) }), ends, limits))) onChangeType(next);
+            if (confirm(withUse(t("property.confirmType", { name: prop.name, type: typeLabel(next) }), ends, limits))) onChangeType(next);
           }}
         >
           {(prop.type === "title" || STRUCTURAL_TYPES.includes(prop.type) ? [prop.type] : CREATABLE_TYPES.filter((t) => !STRUCTURAL_TYPES.includes(t))).map((t) => (
@@ -219,6 +245,7 @@ export function PropertyMenu({
       )}
       {prop.type === "relation" && <RelationInfo prop={prop} />}
       {canHoldOne(prop) && <OneEntryOnly prop={prop} pauses={pauses} onSetMeaning={onSetMeaning} />}
+      {trackerUse}
       {prop.type === "rollup" && <RollupSettings prop={prop} properties={properties} onChange={onChangeConfig} field={field} />}
       {prop.type === "date" && (
         <label className="flex items-center gap-2 px-1">
@@ -238,7 +265,7 @@ export function PropertyMenu({
           <button
             onClick={() => {
               const ends = otherSide ? t("linkKinds.deletedWith", { name: otherSide.name }) : pauses;
-              if (confirm(withUse(prop, t("property.confirmDelete", { name: prop.name }), ends, limitsEnd))) onDelete();
+              if (confirm(withUse(t("property.confirmDelete", { name: prop.name }), ends, limitsEnd))) onDelete();
             }}
             className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-red-600 hover:bg-red-50 dark:hover:bg-red-950"
           >
@@ -249,9 +276,6 @@ export function PropertyMenu({
     </div>
   );
 }
-
-/** A question about a column, followed by what else ends with it: its settings, and the features that use it. */
-const withUse = (prop: DatabaseProperty, question: string, ...ends: string[]) => [question, ...ends, ...usesOfColumn(prop, t)].filter(Boolean).join("\n\n");
 
 /** "One entry only", for people and relations. Turning it on names the rows that have more, and asks what to do with them. */
 function OneEntryOnly({ prop, pauses, onSetMeaning }: { prop: DatabaseProperty; pauses: string; onSetMeaning: (change: SetPropertyMeaning) => Promise<unknown> }) {
