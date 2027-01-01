@@ -6,7 +6,7 @@ import { HttpError } from "../../http.js";
 import { readablePages } from "../../routes/library.js";
 import { databasesWithProjectsOf } from "../../permissions.js";
 import { catalogBindings, stageLibraryReach } from "../catalog/projection.js";
-import { pageRights, withholdLibraryRows } from "../catalog/rights.js";
+import { pageRights } from "../catalog/rights.js";
 import { streamPositions } from "../changes/cursor.js";
 import { catalogClockQuery, type CatalogClock } from "../changes/generation.js";
 import type { MobilePrincipal } from "../sessions/store.js";
@@ -57,7 +57,6 @@ export function createLibraryLinks(db: Db, secret: string, replayBudget = maxRep
   `);
   const withRights = pageRights(db);
   const stage = sql.prepare(stageLibraryReach);
-  const withhold = sql.prepare(withholdLibraryRows);
   const clearReach = sql.prepare("DELETE FROM mobile_library_reach WHERE session = ?");
   const clearSeen = sql.prepare("DELETE FROM mobile_library_seen WHERE session = ?");
   const clock = sql
@@ -264,7 +263,6 @@ export function createLibraryLinks(db: Db, secret: string, replayBudget = maxRep
       const bindings = { ...catalogBindings(db, user), ...bind, guest: 0, graph, tracked, snapshotId: "" };
       withRights(bindings, () => {
         stage.run(bindings);
-        withhold.run(bind);
       });
       return clock.get(bind)!;
     };

@@ -40,7 +40,7 @@ import {
   namedInFilters,
   optionConditions,
   readableGroups,
-  rowClocks,
+  rowsAsRead,
   storedInputs,
   toRow,
   withProjects,
@@ -80,18 +80,19 @@ export type ReadPart = ReturnType<typeof readPart>;
 
 /**
  * The rows they may read, their cells as they are stored, and the columns cut down to them. `columns` and `document` (the
- * layout): as they were before, instead of as they are.
+ * layout): as they were before, instead of as they are. `rows`: where they are read already. `opens`: of which databases the
+ * layout may show views, for who is sent the layout with the rows.
  */
 export function readPart(
   db: DbLike,
   userId: string,
   access: PartAccess,
   canRead: CanRead = canReadAs(db, userId),
-  { columns, document }: { columns?: DatabaseProperty[]; document?: PresentationDocument | null } = {},
+  { columns, document, rows: given, opens }: { columns?: DatabaseProperty[]; document?: PresentationDocument | null; rows?: DatabaseRow[]; opens?: (databaseId: string) => boolean } = {},
 ) {
   const databaseId = access.page.id;
   const all = columns ?? listProperties(db, databaseId);
-  const rows = listRowPages(db, databaseId, { ids: access.rows.keys() }).map((row) => toRow(row, all));
+  const rows = given ?? listRowPages(db, databaseId, { ids: access.rows.keys() }).map((row) => toRow(row, all));
   const scope = accessColumnOf(db, databaseId);
   const narrowed = narrowedTo(
     db,
@@ -102,7 +103,7 @@ export function readPart(
       // What is offered for a new row of a project they may change is theirs to know, also while it has none.
       ...(scope ? [...access.createIn].map((project) => ({ values: {}, next: { [scope]: [project] }, role: "editor" as const })) : []),
     ],
-    { canRead, properties: all, ...(document !== undefined && { document }) },
+    { canRead, properties: all, opens, ...(document !== undefined && { document }) },
   );
   const properties = withoutFormulas(narrowed.properties);
   const optionsOf = (id: string) => new Set(properties.find((property) => property.id === id)?.config.options?.map((option) => option.id));
@@ -250,6 +251,12 @@ function plainView({ db, scope, properties, conditions }: ReadPart, { page, link
 /** Those of a place that they may know of. Their places are counted anew: a gap would tell of another. */
 const viewsTold = (part: ReadPart, place: PartPlace) => (place.views ?? []).filter((view) => isTold(view, part)).map((view, position) => ({ ...view, position }));
 
+/** The views of a place as they are sent. `context`: of the rows, once they are worked out. */
+export function viewsOfPart(part: ReadPart, place: PartPlace = {}, context: GroupContext): DatabaseViewInfo[] {
+  const told = viewsTold(part, place);
+  return told.length ? told.map((view) => cutView(part, view, context)) : [plainView(part, place)];
+}
+
 /**
  * A view named by its id, where they may know of it: one on a page they can read. The database's own, and one that names
  * something hidden, are answered like a view that doesn't exist. `page`: for "this page".
@@ -290,12 +297,10 @@ export function loadPart(part: ReadPart, place: PartPlace = {}) {
   const rollupTargets = forColumns(properties, targets);
   for (const row of rows) withRole(row, access.rows.get(row.id)!);
   const people = collectPeople(db, properties, rows, rollupTargets);
-  const viewsOfPlace = viewsTold(part, place);
-  const views = viewsOfPlace.length ? viewsOfPlace.map((view) => cutView(part, view, { people, related, rollupTargets })) : [plainView(part, place)];
+  const views = viewsOfPart(part, place, { people, related, rollupTargets });
   if (views.some((view) => view.type === "gallery")) addImagePreviews(db, rows);
   Object.assign(related, namedInFilters(db, properties, views, canRead, related, place.page, optionConditions(properties)));
-  const told = listRowTemplates(db, page.id).filter(({ id }) => access.rows.has(id));
-  const templates = access.createIn.size && part.scope ? withProjects(db, told, part.scope) : told;
+  const templates = templatesOf(part);
   const data: DatabaseData = {
     id: page.id,
     title: page.title,
@@ -319,6 +324,12 @@ export function loadPart(part: ReadPart, place: PartPlace = {}) {
   return { data, undecided };
 }
 
+/** The row templates they read. */
+function templatesOf({ db, access, scope }: ReadPart) {
+  const told = listRowTemplates(db, access.page.id).filter(({ id }) => access.rows.has(id));
+  return access.createIn.size && scope ? withProjects(db, told, scope) : told;
+}
+
 /** Says what somebody may do with a row, where that is more than reading it. */
 function withRole(row: DatabaseRow, role: NonNullable<DatabaseRow["role"]>) {
   if (role !== "viewer") row.role = role;
@@ -332,6 +343,16 @@ const groupsAreWorkedOut = ({ all }: ReadPart, { config }: DatabaseViewInfo) =>
     return !!(config[order]?.length || config[collapsed]?.length) && all.some(({ id, type }) => id === config[axis] && (type === "formula" || type === "rollup"));
   });
 
+/** The views of a place as they are sent, where nothing else has worked out the rows. */
+const viewsAsSent = (part: ReadPart, place: PartPlace) => {
+  const told = viewsTold(part, place);
+  return told.length ? viewsSent(part, told) : [plainView(part, place)];
+};
+
+/** What a section on the page of a row shows, without the rows. */
+export const sectionView = (part: ReadPart, at: { page: string; section: string }, shown: ShownView): DatabaseViewInfo =>
+  viewsAsSent(part, { ...sectionPlace(at.page, shown), linked: { pageId: at.page, blockId: at.section, canEditViews: false, section: { shared: false } } })[0]!;
+
 const viewsSent = (part: ReadPart, told: DatabaseViewInfo[]) =>
   told.map((view) => (groupsAreWorkedOut(part, view) ? asSent(part, view) : cutView(part, view, NO_CONTEXT)));
 
@@ -343,20 +364,20 @@ export const viewsDiffer = (part: ReadPart, before: DatabaseViewInfo[], now: Dat
 
 /**
  * The tag of the answer. It is made from what they are sent: a change of a row, view, option or project that is hidden from
- * them doesn't change it. For the rows, their clocks stand for the cells. Before `loadPart`, which fills in the rows.
+ * them doesn't change it. Before `loadPart`, which fills in the rows.
  */
 export function partVersion(part: ReadPart, place: PartPlace = {}): string {
-  const { db, access, canRead, properties, rows } = part;
+  const { db, access, canRead, all, properties, rows } = part;
   const { page } = access;
-  const told = viewsTold(part, place);
   return databaseVersion(db, page, "viewer", canRead, [
     access.grants,
     [...access.createIn],
     [...access.rows].sort(([a], [b]) => (a < b ? -1 : 1)),
     [page.title, page.icon, page.locked, access.rows.has(page.defaultTemplateId ?? "") && page.defaultTemplateId],
-    rowClocks(db, access.rows.keys()),
+    rowsAsRead(db, all, rows, canRead),
+    templatesOf(part),
     properties,
-    told.length ? viewsSent(part, told) : [plainView(part, place)],
+    viewsAsSent(part, place),
     place.linked,
     collectPeople(db, properties, rows),
   ]);

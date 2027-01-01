@@ -16,6 +16,7 @@ import { startedOver, turnNow } from "../../formula-turns.js";
 import { HttpError } from "../../http.js";
 import { catalogCursors } from "../changes/cursor.js";
 import { observeMobileWatermark } from "../changes/generation.js";
+import { openSections } from "../../presentations.js";
 import type { MobilePrincipal } from "../sessions/store.js";
 import { databaseCheckpoints } from "./checkpoints.js";
 import { canSlice, databaseDeltaProjection, eventFrameKeys, frameDelta, frameDigest } from "./delta.js";
@@ -24,7 +25,7 @@ import { propertyRevisions } from "../commands/database.js";
 import { createRevisions } from "../commands/revisions.js";
 import { databaseFrameIndex, type DeltaHead, type FrameDelta, type IndexedFrame } from "./frame-index.js";
 import { MAX_BYTES, MAX_DATABASES, PAGE_BYTES, tooLarge } from "./limits.js";
-import { projectDatabase, selectionAccess, selectionLayout, type DatabaseSelection } from "./projection.js";
+import { projectDatabase, selectionAccess, selectionLayout, type DatabaseSelection, type SelectionAccess } from "./projection.js";
 import { databaseDeltaJournal, databaseRevisions } from "./revisions.js";
 
 const ACTIVE_TTL = 60_000;
@@ -43,7 +44,11 @@ const CHECKPOINT_BYTES = 64 * 1024;
 type Mode = "projection" | "changes";
 type Projection = ReturnType<typeof projectDatabase>;
 type PageOperation = { change: MobileDatabaseChange; size: number };
-type Scope = Pick<ReturnType<typeof selectionAccess>, "role" | "canEditViews">;
+type Scope = Pick<SelectionAccess, "role" | "canEditViews"> & {
+  /** Of a copy of a part: what `PartAccess.grants` said. */
+  grants?: string;
+};
+const scopeOf = ({ role, canEditViews, part }: SelectionAccess): Scope => ({ role, canEditViews, ...(part && { grants: part.grants }) });
 type Environment = Pick<Projection, "locale" | "timeZone" | "evaluatedAt">;
 type Revisions = {
   source: string;
@@ -52,6 +57,8 @@ type Revisions = {
   plugins: string;
   /** Of a row's copy: which rows its columns and its presentation document name depends on more pages than the dependencies. */
   layout?: string;
+  /** Of the databases that sections of the page of an item show, those that are open to them. */
+  sections?: string;
 };
 
 /** Of what a device has. Raised when frames change their form: every device then loads its copies again completely. */
@@ -230,12 +237,14 @@ export function createDatabaseStore(db: Db, secret: string, options: StoreOption
     permissions: Checkpoint["permissions"],
     position: ReturnType<typeof versions.position>,
   ): Revisions {
+    const sections = selection.rowId ? [] : openSections(tx, userId, selection.databaseId);
     return {
       source: versions.version(selection.databaseId),
       dependencies: Object.fromEntries(permissions.flatMap(([id, allowed]) => (allowed ? [[id, versions.version(id)]] : []))),
       people: position.people,
       plugins: position.plugins,
       ...(selection.rowId && { layout: createHash("sha256").update(JSON.stringify(selectionLayout(tx, userId, selection, role))).digest("base64url") }),
+      ...(sections.length && { sections: sections.join() }),
     };
   }
 
@@ -260,7 +269,7 @@ export function createDatabaseStore(db: Db, secret: string, options: StoreOption
     tx: DbLike,
     principal: MobilePrincipal,
     selection: DatabaseSelection,
-    scope: ReturnType<typeof selectionAccess>,
+    scope: SelectionAccess,
     generation: string,
     position: ReturnType<typeof versions.position>,
     now: number,
@@ -342,7 +351,7 @@ export function createDatabaseStore(db: Db, secret: string, options: StoreOption
       ];
       const delta = baseline
         ? { ...baseline.delta, journal: journalAt, wireBytes: snapshotBytes, parentBytes }
-        : canSlice(selection, projection) && projection.bounded && !projection.tiedOrder
+        : canSlice(selection, { ...projection, scope: scopeOf(scope) }) && projection.bounded && !projection.tiedOrder
           ? {
               journal: journalAt,
               inputBytes: projection.inputBytes,
@@ -404,7 +413,7 @@ export function createDatabaseStore(db: Db, secret: string, options: StoreOption
       evaluatorRevision: DATABASE_EVALUATOR_REVISION,
       digestAt,
       mode,
-      scope: { role: scope.role, canEditViews: scope.canEditViews },
+      scope: scopeOf(scope),
       // A device orders its copies of the same rows by this number. Without operations nothing is sent, and it stays.
       watermark: previous && !operations.length ? previous.checkpoint.watermark : { incarnation: generation, seq: versions.nextCopy(principal.user.id) },
       seq: position.seq,
@@ -496,7 +505,7 @@ export function createDatabaseStore(db: Db, secret: string, options: StoreOption
         if (BigInt(readAt(checkpoint)) > BigInt(position.seq)) throw reset("cursor_ahead", generation);
       }
 
-      let scope: ReturnType<typeof selectionAccess>;
+      let scope: SelectionAccess;
       try {
         scope = selectionAccess(tx, principal.user.id, selection);
       } catch (error) {
@@ -509,13 +518,15 @@ export function createDatabaseStore(db: Db, secret: string, options: StoreOption
         if (moved.length > MAX_DATABASES || moved.some(({ parentId }) => !parentId || canRead.grants(parentId) !== true)) throw reset("grants_changed", generation);
       }
       // The rows of a batch, where a row can be hidden while its database stays readable in part.
-      function checkRows(permissions: Checkpoint["permissions"], rowsOf: () => [rowId: string, parentId: string][]) {
+      function checkRows({ permissions }: Checkpoint, rowsOf: () => [rowId: string, parentId: string][]) {
         const partly = new Set(permissions.flatMap(([id, grants]) => (typeof grants === "string" ? [id] : [])));
+        if (scope.part) partly.add(selection.databaseId);
         if (partly.size && rowsOf().some(([rowId, parentId]) => partly.has(parentId) && !canRead.row(parentId, rowId))) throw reset("grants_changed", generation);
       }
 
       function validate(saved: Checkpoint, cached?: Batch, applied?: string) {
-        if (scope.role !== saved.scope.role || scope.canEditViews !== saved.scope.canEditViews) throw reset("grants_changed", generation);
+        const { role, canEditViews, grants } = scopeOf(scope);
+        if (role !== saved.scope.role || canEditViews !== saved.scope.canEditViews || grants !== saved.scope.grants) throw reset("grants_changed", generation);
         for (const [id, grants] of saved.permissions) if (canRead.grants(id) !== grants) throw reset("grants_changed", generation);
         if (saved.projects?.some((id) => !canRead.page(id))) throw reset("grants_changed", generation);
         const live = revisionStamp(tx, principal.user.id, selection, scope, saved.permissions, position);
@@ -524,7 +535,7 @@ export function createDatabaseStore(db: Db, secret: string, options: StoreOption
           if (cached?.pending) {
             checkMoves(movedRows.all(cached.pending.rowParents));
             const { rowParents } = cached.pending;
-            checkRows(saved.permissions, () => JSON.parse(rowParents));
+            checkRows(saved, () => JSON.parse(rowParents));
           }
           if (applied && index.head(key) === applied) {
             const events =
@@ -552,8 +563,8 @@ export function createDatabaseStore(db: Db, secret: string, options: StoreOption
         if (canSlice(selection, saved)) return false;
         if (saved.evaluatorRevision !== DATABASE_EVALUATOR_REVISION || saved.locale !== currentLocale()) return false;
         if (saved.timeZone !== new Intl.DateTimeFormat().resolvedOptions().timeZone) return false;
-        const { people, plugins, layout, dependencies } = saved.revisions;
-        if (live.people !== people || live.plugins !== plugins || live.layout !== layout) return false;
+        const { people, plugins, layout, sections, dependencies } = saved.revisions;
+        if (live.people !== people || live.plugins !== plugins || live.layout !== layout || live.sections !== sections) return false;
         const databases = [...new Set([selection.databaseId, ...Object.keys(dependencies)])];
         const events = journal.since(saved.journal, databases);
         if (!events?.length || events.some(({ databaseId, rowId }) => rowId === null || canRead.row(databaseId, rowId))) return false;
@@ -675,7 +686,7 @@ export function createDatabaseStore(db: Db, secret: string, options: StoreOption
       } else {
         if (selected.last?.offset !== after || index.head(key) !== id) throw reset("projection_unavailable", generation);
         // The last part, once more: it is applied already, and a row in it can have been hidden since.
-        checkRows(selected.checkpoint.permissions, () => index.parents(key).map(({ rowId, parentId }) => [rowId, parentId]));
+        checkRows(selected.checkpoint, () => index.parents(key).map(({ rowId, parentId }) => [rowId, parentId]));
         changes = selected.last.changes;
         after = selected.checkpoint.count;
       }

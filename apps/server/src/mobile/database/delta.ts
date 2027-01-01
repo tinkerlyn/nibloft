@@ -7,7 +7,7 @@ import { HttpError } from "../../http.js";
 import { storedPresentation } from "../../stored-presentation.js";
 import type { databaseFrameIndex, DeltaHead, FrameDelta, IndexedFrame } from "./frame-index.js";
 import { MAX_BYTES, MAX_RELATION_VALUES, MAX_ROWS } from "./limits.js";
-import { NEEDS_LENGTH, projectDatabase, type DatabaseSelection, type FrameDetails, type selectionAccess } from "./projection.js";
+import { NEEDS_LENGTH, projectDatabase, type DatabaseSelection, type FrameDetails, type SelectionAccess } from "./projection.js";
 import { MAX_DELTA_ROWS, type DatabaseEvent, type databaseDeltaJournal } from "./revisions.js";
 
 export const rowKey = (id: string) => JSON.stringify(["row", id]);
@@ -63,7 +63,7 @@ export function databaseDeltaProjection(sqlite: Db["$client"], journal: ReturnTy
     tx: DbLike,
     user: string,
     selection: DatabaseSelection,
-    scope: ReturnType<typeof selectionAccess>,
+    scope: SelectionAccess,
     key: [string, string],
     baseline: DeltaHead,
     databases: string[],
@@ -276,8 +276,12 @@ export function databaseDeltaProjection(sqlite: Db["$client"], journal: ReturnTy
   };
 }
 
-/** Not with a part of a related database: which of its columns' settings are sent then depends on all rows that are named. */
-export function canSlice(selection: DatabaseSelection, saved: { locale: string; timeZone: string; permissions: Iterable<[string, boolean | string]> }) {
+/** Not with a part of the database or of a related one: which columns and settings are sent then depends on all rows they read. */
+export function canSlice(
+  selection: DatabaseSelection,
+  saved: { locale: string; timeZone: string; permissions: Iterable<[string, boolean | string]>; scope?: { grants?: string } },
+) {
+  if (saved.scope?.grants !== undefined) return false;
   if ([...saved.permissions].some(([, grants]) => typeof grants === "string")) return false;
   return !selection.rowId && saved.locale === currentLocale() && saved.timeZone === new Intl.DateTimeFormat().resolvedOptions().timeZone;
 }

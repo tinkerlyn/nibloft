@@ -126,6 +126,8 @@ it("leaves access to a part of a database switched off, but for the tests that a
     "src/access-columns.ts": 5,
     // Also the names of tokens, and that others have access from above: what is told of a page shared by itself stays as it is; and of which databases somebody has a part.
     "src/permissions.ts": 7,
+    // Which sections of a layout come with the first project: for devices, to start over then.
+    "src/presentations.ts": 2,
     // Writing with rights on a part: nowhere else is asked whether they count.
     "src/row-rights.ts": 10,
   });

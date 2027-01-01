@@ -36,8 +36,8 @@ export interface Line {
   expected: Partial<Record<keyof typeof columns, string | 404>>;
   /** Absent, and without a `suite`: `project-leaks.test.ts` has the tests of this line, under the same name. */
   pending?: Package;
-  /** "writes": `project-leaks-writes.test.ts` has them; "past": `project-leaks-past.test.ts`; "finds": `project-leaks-finds.test.ts`; "live": `project-leaks-live.test.ts`; "device": `project-leaks-device.test.ts`. */
-  suite?: "writes" | "past" | "finds" | "live" | "device";
+  /** "writes": `project-leaks-writes.test.ts` has them; "past": `project-leaks-past.test.ts`; "finds": `project-leaks-finds.test.ts`; "live": `project-leaks-live.test.ts`; "device": `project-leaks-device.test.ts`; "copy": `project-leaks-copy.test.ts`. */
+  suite?: "writes" | "past" | "finds" | "live" | "device" | "copy";
   routes?: string[];
 }
 
@@ -87,10 +87,9 @@ export const matrix: Line[] = [
     routes: ["GET /api/databases/:id"],
   },
   {
-    // A device has no copy of a part yet: a section with one is not there for it (`project-leaks-sections.test.ts`).
     place: "A section with items on a page, and a copy of a part, on the iPad",
     expected: { ...hidden, points: "cell without it", moved: "no", ended: 404, counts: "readable only" },
-    pending: "C28.8",
+    suite: "copy",
     routes: ["GET /api/mobile/v1/database/section"],
   },
   {
@@ -552,7 +551,7 @@ export const matrix: Line[] = [
     // places among all. They come with a copy of the whole database alone: they must never go to somebody with a part of it.
     place: "The iPad's copy of a database",
     expected: { ...hidden, points: 'cell without it, not "unavailable"', moved: "removed", ended: "reset", counts: "limits and positions: readable only" },
-    pending: "C28.8",
+    suite: "copy",
     routes: ["GET /api/mobile/v1/database/projection", "GET /api/mobile/v1/database/changes", "GET /api/mobile/v1/database/membership"],
   },
   {

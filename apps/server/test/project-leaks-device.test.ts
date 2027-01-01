@@ -119,6 +119,7 @@ async function stored(account: Account, form: Form = "new") {
   let { entries, watermark } = await snapshot(account, form);
   return {
     ids: () => idsIn(entries),
+    entries: () => entries as Json[],
     async sync() {
       wait(CATALOG_DIGEST_INTERVAL_MS);
       const changes: MobileCatalogChange[] = [];
@@ -262,39 +263,41 @@ describe(line("The iPad's list of pages, with subpages of items, and its library
     expect([page.items, page.below, page.belowB].map((id) => ofT.find((entry) => entry.id === id)?.role)).toEqual(["viewer", "editor", "viewer"]);
   });
 
-  it("holds no item they starred, opened or chose as their home", async () => {
+  it("holds the items of their project that they starred, opened or chose as their home, until these leave it", async () => {
     const { page, client, ids } = tracker;
-    const [starred, plain] = [await item(page.a), await item(page.a, "Plain", null)];
-    const mine = await client.E.createPage(ok(await client.E.get("/api/workspaces")).workspaces[0].id, "Mine");
-    const before = await snapshot("E");
-    for (const id of [starred.id, plain.id]) {
-      ok(await client.E.put(`/api/favorites/${id}`, {}));
-      app.db.insert(pageVisits).values({ userId: ids.E, pageId: id, visitedAt: new Date() }).run();
-    }
-    run("UPDATE users SET home_page_id = ?, capture_target = ? WHERE id = ?", plain.id, JSON.stringify({ pageId: starred.id }), ids.E);
-    const { entries } = await snapshot("E");
-    expect(ordered(entries)).toEqual(ordered(before.entries));
-    expect(JSON.stringify(entries)).not.toContain(starred.id);
-    // Twelve recent pages without them: a row of a database of theirs, which is there for that visit alone, is told of.
-    const home = ok(await client.E.get("/api/workspaces")).workspaces[0].id as string;
-    const database = ok(await client.E.post("/api/databases", { workspaceId: home, title: "Mine too" })).database.id as string;
-    const row = ok(await client.E.post(`/api/databases/${database}/rows`, { title: "Seen last" })).row.id as string;
-    const visited = [row];
-    for (let i = 1; i < 12; i++) visited.push(await client.E.createPage(home, `Visited ${i}`));
-    run("DELETE FROM page_visits WHERE user_id = ? AND page_id NOT IN (?, ?)", ids.E, starred.id, plain.id);
-    for (const [i, pageId] of visited.entries())
-      app.db
-        .insert(pageVisits)
-        .values({ userId: ids.E, pageId, visitedAt: new Date(1000 + i) })
-        .run();
+    const [starred, plain, opened] = [await item(page.a), await item(page.a, "Plain", null), await item(page.a, "Opened", null)];
     const list = await stored("E");
-    expect(list.ids()).toContain(row);
-    ok(await client.E.patch(`/api/pages/${row}`, { title: "Renamed" }));
-    expect((await list.sync()).changes).toBeGreaterThan(0);
+    for (const id of [starred.id, plain.id, opened.id]) expect(list.ids()).not.toContain(id);
+    ok(await client.E.put(`/api/favorites/${starred.id}`, {}));
+    app.db.insert(pageVisits).values({ userId: ids.E, pageId: opened.id, visitedAt: new Date() }).run();
+    run("UPDATE users SET home_page_id = ?, capture_target = ? WHERE id = ?", plain.id, JSON.stringify({ pageId: starred.id }), ids.E);
+    expect((await list.sync()).came.sort()).toEqual([starred.id, plain.id, opened.id].sort());
+    const entries = list.entries();
+    for (const { id } of [starred, plain, opened])
+      expect(entries.find((entry) => entry.type === "page" && entry.id === id)).toMatchObject({
+        kind: "row",
+        role: "editor",
+        parentId: null,
+        position: 0,
+        // Not in the sidebar: only the project itself is there.
+        tree: null,
+      });
+    expect(entries.find((entry) => entry.type === "page" && entry.id === starred.below)).toMatchObject({ parentId: starred.id, tree: null });
+    expect(entries.find(({ type }) => type === "sidebar")).toMatchObject({ homePageId: plain.id, captureTargetPageId: starred.id });
+    const named = (type: string) => entries.filter((entry) => entry.type === type).map(({ pageId }) => pageId);
+    expect([named("favorite"), named("recent")]).toEqual([[starred.id], [opened.id]]);
+
+    for (const { id } of [starred, plain, opened]) await move(id, page.b);
+    expect((await list.sync()).gone.sort()).toEqual([starred.id, starred.below, plain.id, opened.id].sort());
+    const without = list.entries();
+    expect(without.find(({ type }) => type === "sidebar")).toMatchObject({ homePageId: null, captureTargetPageId: null });
+    expect(without.filter(({ type }) => type === "favorite" || type === "recent")).toEqual([]);
+    await move(starred.id, page.a);
+    expect((await list.sync()).came.sort()).toEqual([starred.id, starred.below].sort());
     run("UPDATE users SET home_page_id = NULL, capture_target = NULL WHERE id = ?", ids.E);
     run("DELETE FROM favorites WHERE user_id = ?", ids.E);
     run("DELETE FROM page_visits WHERE user_id = ?", ids.E);
-    for (const id of [mine, database, ...visited.slice(1)]) ok(await client.E.delete(`/api/pages/${id}`));
+    for (const { id } of [starred, plain, opened]) await trash(id);
   });
 
   it("gives somebody who reads the whole tracker the items they starred, and no others", async () => {
@@ -466,7 +469,7 @@ describe(line("The iPad's list of pages, with subpages of items, and its library
     expect(await list.sync()).toEqual(nothing);
   });
 
-  it("gives links between the pages they have on the iPad only", async () => {
+  it("gives links between the pages they can read only", async () => {
     const { page } = tracker;
     const [one, two, other] = [await item(page.a), await item(page.a), await item(page.b, SECRET, SECRET)];
     const to = (...ids: string[]) => body(paragraph(text("See "), ...ids.map((id) => titled(id, `${SECRET} link`))));
@@ -480,7 +483,9 @@ describe(line("The iPad's list of pages, with subpages of items, and its library
         .get(account)!
         .all()
         .filter((pair) => [one.id, one.below, two.id, two.below, other.id, other.below].some((id) => pair.includes(id)));
-      expect(mine, account).toEqual([`${one.below} ${two.below}`, `${one.below} ${page.a}`].sort());
+      expect(mine, account).toEqual(
+        [...[two.below, two.id, page.a].map((id) => `${one.below} ${id}`), `${one.id} ${two.below}`, `${two.id} ${two.below}`].sort(),
+      );
     }
     expect(lists.get("S")!.all().join()).not.toContain(one.below);
     for (const account of ["T", "O"] as const) expect(lists.get(account)!.has(one.id, two.below) && lists.get(account)!.has(other.below, one.below)).toBe(true);

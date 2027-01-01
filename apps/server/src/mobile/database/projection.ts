@@ -11,6 +11,7 @@ import {
   type CellValue,
   type DatabaseProperty,
   type DatabaseRow,
+  type DatabaseViewInfo,
   type EvaluationRow,
   type MobileDatabaseFrame,
   type PageRole,
@@ -24,6 +25,7 @@ import {
   type CanRead,
   collectPeople,
   enrichRows,
+  keepReadableRelations,
   listProperties,
   listRowPages,
   listViews,
@@ -36,18 +38,22 @@ import {
   readableColumns,
   readableGroups,
   toRow,
+  withoutFormula,
   type RecomputeDatabaseClock,
 } from "../../databases.js";
+import { mayEditViews } from "../../database-mutations.js";
+import { openedDatabase, readPart, viewsOfPart, type ReadPart } from "../../database-part.js";
 import { computedCells, stampOf } from "../../formula-turns.js";
 import type { DbLike } from "../../db/index.js";
 import { pages } from "../../db/schema.js";
 import { notFound } from "../../http.js";
-import { formerKeys, onlyKeys } from "../../item-keys.js";
-import { keysFor, knownTo, namedTargets, narrowedToRow } from "../../narrowing.js";
+import { addKeys, formerKeys, onlyKeys } from "../../item-keys.js";
+import { keysFor, knownTo, namedTargets, narrowedToRow, withoutFormulas } from "../../narrowing.js";
 import { pageFileStamps } from "../../page-files.js";
-import { requirePageRole } from "../../permissions.js";
-import { presentationFor, readsWhole } from "../../presentations.js";
-import { requireDatabase, requireRow } from "../../row-creation.js";
+import { requirePageRole, type PartAccess } from "../../permissions.js";
+import { opensPart, presentationFor, readsWhole } from "../../presentations.js";
+import { cellLimits } from "../../row-rights.js";
+import { requireRow } from "../../row-creation.js";
 import { clockProperties } from "./formula-clock.js";
 import { MAX_BYTES, MAX_DATABASES, MAX_FORMER_PROJECTS, MAX_PROPERTIES, MAX_RELATION_VALUES, MAX_ROWS, MAX_VIEWS, tooLarge } from "./limits.js";
 
@@ -57,14 +63,26 @@ export interface DatabaseSelection {
   owner?: ViewOwner;
 }
 
-export function selectionAccess(db: DbLike, userId: string, selection: DatabaseSelection) {
+export interface SelectionAccess {
+  role: PageRole;
+  database?: { title: string; icon: string | null; locked: boolean };
+  canEditViews?: boolean;
+  /** Of somebody who has only some projects of the database: the copy is made from their rows. */
+  part?: PartAccess;
+}
+
+export function selectionAccess(db: DbLike, userId: string, selection: DatabaseSelection): SelectionAccess {
   const { databaseId, rowId, owner } = selection;
   if (rowId) return { role: requireRow(db, userId, databaseId, rowId, "viewer").role };
-  const { page, role } = requireDatabase(db, userId, databaseId, "viewer");
+  const opened = openedDatabase(db, userId, databaseId);
   const host = owner && requirePageRole(db, userId, owner.pageId, "viewer");
+  const { title, icon, locked } = opened.page;
+  const database = { title, icon, locked };
+  if (opened.kind === "part") return { role: "viewer", database, canEditViews: owner && mayEditViews(db, userId, databaseId, owner), part: opened };
+  const { role } = opened;
   return {
     role,
-    database: { title: page.title, icon: page.icon, locked: page.locked },
+    database,
     canEditViews: host && (atLeast(role, "editor") || atLeast(host.role, "editor")) && !host.page.locked,
   };
 }
@@ -81,10 +99,17 @@ export function selectionLayout(
   properties = listProperties(db, databaseId),
   canRead = canReadAs(db, userId),
 ): { part: boolean; properties: DatabaseProperty[]; presentation: PresentationState } {
+  const opens = opensPart(db, userId);
   if (!rowId || readsWhole(db, userId, databaseId))
-    return { part: false, properties: readableColumns(db, databaseId, properties, canRead), presentation: presentationFor(db, userId, databaseId, null) };
-  const narrowed = narrowedToRow(db, userId, databaseId, rowId, role, { properties, canRead });
-  return { part: true, properties: narrowed.properties, presentation: { version: null, document: narrowed.document } };
+    return {
+      part: false,
+      properties: readableColumns(db, databaseId, properties, canRead),
+      presentation: presentationFor(db, userId, databaseId, null, undefined, opens),
+    };
+  const narrowed = narrowedToRow(db, userId, databaseId, rowId, role, { properties, canRead, opens });
+  // As in the copy of their part of the database.
+  const columns = canRead.part(databaseId) ? withoutFormulas(narrowed.properties) : narrowed.properties;
+  return { part: true, properties: columns, presentation: { version: null, document: narrowed.document } };
 }
 
 interface Target {
@@ -178,6 +203,15 @@ function usesPlugin(properties: DatabaseProperty[]) {
   });
 }
 
+/** What somebody may do in their part of a database, beside the role that each row has. */
+function rightsInPart(db: DbLike, { userId, databaseId, scope, rows, access: { createIn, roleOf } }: ReadPart, properties: DatabaseProperty[]) {
+  return {
+    createIn: [...createIn],
+    ...(createIn.size && scope && { accessPropertyId: scope }),
+    ...(rows.some(({ id }) => atLeast(roleOf(id), "editor")) && cellLimits(db, userId, databaseId, properties)),
+  };
+}
+
 const shapeOf = (fields: Iterable<string>) => JSON.stringify([...fields].sort());
 
 /** The length of what `needs` has for each link. */
@@ -208,7 +242,7 @@ export function projectDatabase(
   db: DbLike,
   userId: string,
   selection: DatabaseSelection,
-  access: ReturnType<typeof selectionAccess>,
+  access: SelectionAccess,
   evaluatedAt: number,
   digestAt = evaluatedAt,
   slice?: ProjectionSlice,
@@ -234,48 +268,26 @@ export function projectDatabase(
       .from(sampled)
       .get()!;
     inputBytes += bytes;
-    if (count === limit || inputBytes > MAX_BYTES) tooLarge();
+    // What is stored also names what somebody with a part isn't sent. For them, the limit counts what is sent (`store.ts`).
+    if (count === limit || (!access.part && inputBytes > MAX_BYTES)) tooLarge();
     return listRowPages(db, id, { limit, ids, includeTemplates });
   }
-  const properties = listProperties(db, databaseId, MAX_PROPERTIES + 1);
-  if (properties.length > MAX_PROPERTIES) tooLarge();
+  const reader = canReadAs(db, userId);
+  const properties = listProperties(db, databaseId, access.part ? undefined : MAX_PROPERTIES + 1);
+  if (!access.part && properties.length > MAX_PROPERTIES) tooLarge();
   const relations = properties.filter((p) => p.type === "relation" && p.config.databaseId);
   const dependencies = [...new Set(relations.map((p) => p.config.databaseId!))];
-  if (dependencies.length > MAX_DATABASES) tooLarge();
+  if (!access.part && dependencies.length > MAX_DATABASES) tooLarge();
 
-  const ids = slice && [...slice.after.keys()];
+  const ids = slice ? [...slice.after.keys()] : access.part && [...access.part.rows.keys()];
   const records = ids?.length === 0 ? [] : readRows(databaseId, rowId ? 2 : MAX_ROWS + 1, rowId ? [rowId] : ids, !!rowId);
   const tiedOrder = records.some((row, i) => i > 0 && row.position === records[i - 1]!.position && +row.createdAt === +records[i - 1]!.createdAt);
   if (rowId && !records.length) throw notFound();
   const rows = records.map((r) => toRow(r, properties));
-  let relationValues = 0;
-  let peopleRefs = 0;
-  const personRefsOf = (properties: DatabaseProperty[]) => {
-    const columns = properties.filter((p) => PEOPLE_TYPES.includes(p.type));
-    return (row: DatabaseRow) => columns.reduce((count, p) => count + ((row.values[p.id] as string[] | null)?.length ?? 0), 0);
-  };
-  function peopleFor(properties: DatabaseProperty[], rows: DatabaseRow[], details: Map<string, FrameDetails>) {
-    const refsOf = personRefsOf(properties);
-    for (const row of rows) {
-      const personRefs = refsOf(row);
-      peopleRefs += personRefs;
-      if (peopleRefs > MAX_RELATION_VALUES) tooLarge();
-      if (personRefs) details.set(row.id, { ...details.get(row.id), personRefs });
-    }
-    return collectPeople(db, properties, rows);
-  }
-  const sourceDetails = new Map<string, FrameDetails>();
-  const relatedDetails = new Map<string, FrameDetails>();
-  /** Of a slice: the fields that its own rows request, where the copy has more. */
-  const requested = new Map<string, string>();
-  for (const row of rows) {
-    const references = relations.reduce((count, p) => count + ((row.values[p.id] as string[] | null)?.length ?? 0), 0);
-    relationValues += references;
-    if (relationValues > MAX_RELATION_VALUES) tooLarge();
-    sourceDetails.set(row.id, references ? { references } : {});
-  }
-
-  const reader = canReadAs(db, userId);
+  const part = access.part && readPart(db, userId, access.part, reader, { columns: properties, rows, opens: opensPart(db, userId) });
+  /** The limits count what is sent. */
+  const counted = part?.properties ?? properties;
+  const countedRelations = counted.filter((p) => p.type === "relation" && p.config.databaseId);
   // The former projects whose keys this copy gets because its reader may read them, and those that conditions of options name
   // whose column is gone. The store checks them again, so that a key goes when the project does; for more of them than it can
   // keep, nothing is sent.
@@ -293,8 +305,42 @@ export function projectDatabase(
       return true;
     },
   });
+  if (part) {
+    if (counted.length > MAX_PROPERTIES || new Set(countedRelations.map((p) => p.config.databaseId)).size > MAX_DATABASES) tooLarge();
+    // While the cells still name their project, as in the browser: an item shared alone has its key also where its reader can't
+    // open that project.
+    addKeys(db, properties, rows, canRead);
+    keepReadableRelations(db, properties, rows, reader);
+  }
+  let relationValues = 0;
+  let peopleRefs = 0;
+  const personRefsOf = (properties: DatabaseProperty[]) => {
+    const columns = properties.filter((p) => PEOPLE_TYPES.includes(p.type));
+    return (row: DatabaseRow) => columns.reduce((count, p) => count + ((row.values[p.id] as string[] | null)?.length ?? 0), 0);
+  };
+  function peopleFor(properties: DatabaseProperty[], rows: DatabaseRow[], details: Map<string, FrameDetails>, counted = properties) {
+    const refsOf = personRefsOf(counted);
+    for (const row of rows) {
+      const personRefs = refsOf(row);
+      peopleRefs += personRefs;
+      if (peopleRefs > MAX_RELATION_VALUES) tooLarge();
+      if (personRefs) details.set(row.id, { ...details.get(row.id), personRefs });
+    }
+    return collectPeople(db, properties, rows);
+  }
+  const sourceDetails = new Map<string, FrameDetails>();
+  const relatedDetails = new Map<string, FrameDetails>();
+  /** Of a slice: the fields that its own rows request, where the copy has more. */
+  const requested = new Map<string, string>();
+  for (const row of rows) {
+    const references = countedRelations.reduce((count, p) => count + ((row.values[p.id] as string[] | null)?.length ?? 0), 0);
+    relationValues += references;
+    if (relationValues > MAX_RELATION_VALUES) tooLarge();
+    sourceDetails.set(row.id, references ? { references } : {});
+  }
+
   const permissions = new Map(dependencies.map((id) => [id, canRead.grants(id)]));
-  const names = new Map(Object.entries(peopleFor(properties, rows, sourceDetails)));
+  const names = new Map(Object.entries(peopleFor(properties, rows, sourceDetails, counted)));
   const targets = new Map<string, Target>();
   /** What the formulas of each row read of related ones, by the related row. */
   const needs = new Map<string, Target["required"]>();
@@ -328,10 +374,13 @@ export function projectDatabase(
     ),
     {
       now: () => evaluatedAt,
+      keyed: !!part,
       relatedEvaluation: {
         load: (id, ids) => {
-          const properties = listProperties(db, id, MAX_PROPERTIES + 1);
-          if (properties.length > MAX_PROPERTIES) tooLarge();
+          // How many columns there are is told to who reads all of it. Of the others, only those are sent that are worked with.
+          const whole = canRead.grants(id) === true;
+          const properties = listProperties(db, id, whole ? MAX_PROPERTIES + 1 : undefined);
+          if (whole && properties.length > MAX_PROPERTIES) tooLarge();
           const records = ids.length ? readRows(id, MAX_ROWS - relatedCount + 1, ids) : [];
           relatedCount += records.length;
           relatedOrderTied ||= records.some((row, i) => i > 0 && row.position === records[i - 1]!.position && +row.createdAt === +records[i - 1]!.createdAt);
@@ -359,7 +408,9 @@ export function projectDatabase(
     },
   );
   // Computed with all columns, whatever is sent of them. A slice only sends rows and people: when anything else has changed, the whole copy is compared.
-  const layout = selectionLayout(db, userId, selection, access.role, properties, canRead);
+  const layout = part
+    ? { part: true, properties: part.properties, presentation: { version: null, document: part.document } }
+    : selectionLayout(db, userId, selection, access.role, properties, canRead);
   const published = layout.part ? namedTargets(properties, layout.properties, result.rollupTargets) : layout.properties;
   // Which options are sent depends on the cells of all rows then, and a slice has only some.
   let withheld = layout.properties !== properties;
@@ -393,9 +444,16 @@ export function projectDatabase(
   }
 
   const collected: MobileDatabaseFrame[] = [];
-  let views = rowId ? [] : listViews(db, databaseId, owner, MAX_VIEWS + 1);
-  const inherited = !!owner && views.length === 0;
-  if (inherited) views = listViews(db, databaseId, null, 1);
+  let views: DatabaseViewInfo[];
+  let inherited = false;
+  if (part) {
+    const place = owner && { page: owner.pageId, views: listViews(db, databaseId, owner) };
+    views = viewsOfPart(part, place, { people: collectPeople(db, published, rows, result.rollupTargets), related: result.related, rollupTargets: result.rollupTargets });
+  } else {
+    views = rowId ? [] : listViews(db, databaseId, owner, MAX_VIEWS + 1);
+    inherited = !!owner && views.length === 0;
+    if (inherited) views = listViews(db, databaseId, null, 1);
+  }
   if (views.length > MAX_VIEWS) tooLarge();
   collected.push({
     type: "schema",
@@ -404,8 +462,9 @@ export function projectDatabase(
     role: access.role,
     ...(access.database ? { database: access.database } : {}),
     ...(owner ? { linked: { ...owner, canEditViews: !!access.canEditViews, inherited } } : {}),
+    ...(part && { part: rightsInPart(db, part, published) }),
   });
-  for (const view of readableGroups(db, databaseId, properties, views, canRead)) collected.push({ type: "view", view });
+  for (const view of part ? views : readableGroups(db, databaseId, properties, views, canRead)) collected.push({ type: "view", view });
   collected.push({ type: "presentation", databaseId, ...layout.presentation });
 
   // For the names in the editors of the arrangement and of options, and beside options that a row isn't offered. One row's
@@ -455,7 +514,11 @@ export function projectDatabase(
       collected.push({ type: "relatedRow", databaseId: id, label, raw });
       rawRows.push({ ...row, values: { ...raw.values } });
     }
-    const selected = [...columns.values()].filter((p) => target.schema.has(p.id)).map((p) => (p.type === "relation" ? { ...p, config: {} } : p));
+    // A formula comes without its text from a database they have a part of, as in the browser.
+    const inPartOf = canRead.part(id) !== null;
+    const selected = [...columns.values()]
+      .filter((p) => target.schema.has(p.id))
+      .map((p) => (p.type === "relation" ? { ...p, config: {} } : inPartOf ? withoutFormula(p) : p));
     nestedRelation ||= selected.some((p) => p.type === "relation");
     if (rawRows.length || selected.length) relatedSchemas[id] = selected.map((p) => p.id);
     // Keep the entire previously published schema in the local evaluator. A
@@ -483,11 +546,13 @@ export function projectDatabase(
   if (!slice) {
     const numbers = new Map<string, { column: DatabaseProperty; number: CellValue }>();
     const keepNumber = (id: string, column: DatabaseProperty, number: CellValue) => numbers.set(id, { column, number });
-    const byFilters = namedInFilters(db, properties, views, canRead, result.related, owner?.pageId, [], keepNumber);
+    // Nobody is told by the name of a row that there is a column for it which they aren't sent.
+    const naming = part ? published : properties;
+    const byFilters = namedInFilters(db, naming, views, canRead, result.related, owner?.pageId, [], keepNumber);
     const named = Object.entries(byFilters);
     if (relatedCount + named.length > MAX_ROWS) tooLarge();
     // The conditions hold by the ids alone: where there is no room for the titles, the copy goes without them.
-    const byConditions = Object.entries(namedInFilters(db, properties, [], canRead, { ...result.related, ...byFilters }, undefined, conditions, keepNumber));
+    const byConditions = Object.entries(namedInFilters(db, naming, [], canRead, { ...result.related, ...byFilters }, undefined, conditions, keepNumber));
     if (relatedCount + named.length + byConditions.length <= MAX_ROWS) named.push(...byConditions);
     for (const [id, { keys, ...label }] of named) {
       relatedDetails.set(id, { shape: "[]" });
@@ -517,7 +582,8 @@ export function projectDatabase(
     }
     const { keys: all, ...rest } = row;
     const keys = keysFor(published, all);
-    return { ...rest, values, ...(keys && { keys }) };
+    const role = part?.access.roleOf(row.id);
+    return { ...rest, values, ...(keys && { keys }), ...(role && role !== "viewer" && { role }) };
   });
   // As the device will compute them, from what is sent to it.
   const inputs = mobileDatabaseInputs(collected);

@@ -691,11 +691,6 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
 
   // --- Export / import ---
 
-  const wholeDatabase = (userId: string, databaseId: string) => {
-    const { page, role } = requireDatabase(db, userId, databaseId, "viewer");
-    return { kind: "whole" as const, page, role };
-  };
-
   /** The rows of somebody's part of a database, as a view on a page they can read shows them. `page` and `block` without a view: as the page shows it before one is stored. */
   const exportOfPart = (part: ReadPart, { viewId, page, block }: { viewId?: string; page?: string; block?: string }, place?: z.infer<typeof sectionInput>) => {
     const { userId, databaseId } = part;
@@ -720,16 +715,15 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
     const mobile = mobileExport(req, reply);
     const { data, rows } = await app.reads.member(
       req,
-      // A device has no copy of a part yet, and exports none.
-      (userId) => (mobile ? wholeDatabase(userId, req.params.id) : openedDatabase(db, userId, req.params.id)),
+      (userId) => openedDatabase(db, userId, req.params.id),
       (opened, userId) => {
         const { page } = opened;
-        if (mobile) checkDatabaseExport(db, page.id);
+        if (mobile) checkDatabaseExport(db, page.id, opened.kind === "part" ? opened.rows.keys() : undefined);
         if (opened.kind === "part") return exportOfPart(readPart(db, userId, opened), req.query, place);
         const { data, undecided } = loadDecided(db, page, opened.role, canReadAs(db, userId));
         // A linked view's view is exported as well. A view that isn't there, or that one can't read, is not found.
         let owner: string | null = null;
-        const shown = place && shownInSection(db, userId, page.id, place, mobile ? undefined : opensPart(db, userId));
+        const shown = place && shownInSection(db, userId, page.id, place, opensPart(db, userId));
         if (place && shown) {
           if (!shown.view || shown.view.id !== req.query.viewId) throw notFound();
           data.views = readableGroups(db, page.id, listProperties(db, page.id), [shown.view], canReadAs(db, userId));

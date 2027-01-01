@@ -2132,6 +2132,9 @@ describe.each([
       const hiddenView = await viewOn(page.b, "elsewhere", {}, "board", `${SECRET} view`);
       ok(await client.O.patch(`/api/databases/${page.items}/views/${await ownView()}`, { name: `${SECRET} own view` }));
       const project = ok(await client.O.post(`/api/databases/${page.projects}/rows`, { title: `${SECRET} new project` })).row.id;
+      // An item of B dragged to the front, and all the others counted anew.
+      ok(await client.O.post(`${rows}/${added}/move`, { before: page.inA }));
+      app.db.$client.prepare("UPDATE pages SET position = position * 2 + 1 WHERE parent_id IN (?, ?)").run(page.items, page.projects);
       expect(await Promise.all(opening.map(tags))).toEqual(before);
       for (const url of urls) {
         const etag = before[0]![urls.indexOf(url)] as string;
@@ -2973,7 +2976,8 @@ describe.each([
     });
 
     it("answers the iPad's copy of the database the same way", async () => {
-      for (const account of partial) {
+      // What is in the copy of somebody with a project is in project-leaks-copy.test.ts.
+      for (const account of on ? (["S"] as const) : partial) {
         const read = deviceDatabase(app, await tracker.device(account));
         const [answer, unknown] = [await read("projection", { databaseId: tracker.page.items }), await read("projection", { databaseId: randomUUID() })];
         expect([answer.statusCode, answer.json().error, answer.json().message]).toEqual([404, unknown.json().error, unknown.json().message]);
