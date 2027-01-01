@@ -48,6 +48,7 @@ vi.mock("../src/database/ProjectionAction", () => ({
   useProjection: () => ({ message: "common.loading" }),
 }));
 vi.mock("../src/database/page/BacklinksSection", () => ({ BacklinksSection: "Backlinks" }));
+vi.mock("../src/pageLinks/host", () => ({ useLinks: () => undefined }));
 vi.mock("../src/database/page/ViewSection", () => ({ ViewSection: "ShownView" }));
 vi.mock("../src/database/page/FilesSection", () => ({ FilesSection: "Files" }));
 vi.mock("../src/database/files/useFileCells", () => ({ usePageFilesSupported: () => false }));

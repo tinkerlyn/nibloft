@@ -4093,6 +4093,8 @@ export const de: Catalogue = {
   "links.webNotShown": "Der Link ist gespeichert, aber diese Seite zeigt ihren Abschnitt „Verknüpfungen“ nicht: Er ist ausgeblendet oder wurde von der Seite genommen.",
   "links.arranged": "{names}: im Abschnitt „Verknüpfungen“.",
   "links.addLink": "Verknüpfung hinzufügen",
+  "mobileLinks.asOf": "Stand: {time}",
+  "mobileLinks.notRead": "Die Seiten und Weblinks dieser Seite erscheinen hier, sobald eine Verbindung besteht.",
   "links.page": "Seite",
   "links.pageGroup": "Seiten",
   "links.pull": "Pull Request",

@@ -1,6 +1,7 @@
 import { z } from "zod";
+import { selectOptionSchema } from "./databases.js";
 import type { ItemMark } from "./link-kinds.js";
-import type { PageKind } from "./pages.js";
+import { PAGE_KINDS, type PageKind } from "./pages.js";
 
 /** A page at the other end of a link that somebody added in the section "Links" (table `page_links`), as this reader gets it. */
 export interface PageLinkEntry {
@@ -25,6 +26,21 @@ export interface PageLinks {
    */
   canEdit: boolean;
 }
+
+export const pageLinkEntrySchema: z.ZodType<PageLinkEntry> = z.object({
+  id: z.string().min(1),
+  title: z.string(),
+  icon: z.string().nullable(),
+  kind: z.enum(PAGE_KINDS),
+  pageType: z.string().nullable(),
+  item: z.object({ key: z.string(), status: selectOptionSchema.optional().catch(undefined) }).optional(),
+});
+/** The answer, for a reader that checks what it gets and keeps it (the iPad). */
+export const pageLinksSchema: z.ZodType<PageLinks> = z.object({
+  links: z.array(pageLinkEntrySchema),
+  linkedFrom: z.array(pageLinkEntrySchema),
+  canEdit: z.boolean(),
+});
 
 /** The most pages that a page can have under "Links", of those that whoever adds one can read. */
 export const PAGE_LINKS_MAX = 100;

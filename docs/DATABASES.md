@@ -53,7 +53,7 @@ themselves aren't listed among the properties; tables show them as before.
   aren't shown, and nothing says that there are any.
 - **Page** and **Web link**, last in the list of *Link item*, take a page of Nibloft, such as a specification, or an address on the
   web: a ticket, a pull request, a source. See [Pages](#pages) and [Web links](#web-links).
-- **On the iPad** the section is the same, without pages and web links so far, in the place that the
+- **On the iPad** the section is the same, with pages and web links ([on the iPad](#links-on-the-ipad)), in the place that the
   [arrangement of the page](#customising-the-page-of-a-row) gives it, and all of it works without a connection: links
   are added and removed, new items are made with their link, and both rows show it at once. A new item gets its key when it
   is sent. Without a connection, **Link item** finds the rows that are on the iPad and says so if there may be others. If the
@@ -75,7 +75,7 @@ link its items as well as an item its specification. The pages of a database and
   access later sees the link then, and who loses it no longer. A page in the trash is not shown until it is restored; deleting it
   for good removes its links.
 - Copies of a page, a database or a template don't take these links along, nor do exports. Public pages never show them. They
-  aren't in the item's activity, in search, or on the iPad yet.
+  aren't in the item's activity or in search.
 - On a locked page nobody adds or removes them. The page of a row template takes none.
 
 ### Web links
@@ -102,12 +102,27 @@ and the site it is on, in the section **Links**. It opens in a new tab. What is 
   difference; `http` and `https`, `www.`, and what follows a `?` or a `#` do. Only `http` and `https` addresses are taken, and
   100 for a row at most. A name and password in a pasted address are left out.
 - Copies of a row, a database or a template don't take web links along, nor do exports. A row in the trash keeps them.
-- Public pages never show them. They aren't on the page of a row template, in the row's activity, or on the iPad yet.
+- Public pages never show them. They aren't on the page of a row template or in the row's activity.
 - In databases with a kind of link the section is always there for who can edit the row, and *Link item* offers pages and web
   links too. In other databases, and on ordinary pages, it comes with the first page or web link, then has *Add link* for the next
   ones, and goes with the last. The menu is the way to the first one.
 - If the section was taken off the page in *Customise page*, or the row hides its properties, a link added from the menu is kept and
   a message says that the page doesn't show it. It is there once the section is.
+
+### Links on the iPad
+
+Items and ordinary pages have pages and web links on the iPad too, and **Linked from** stands with the backlinks.
+
+- An item has the section **Links**, with *Add link*, also in a database without a kind of link. An ordinary page gets it with
+  the first one: **Add link to a page** and **Add web link** are in the menu under the page's title.
+- They aren't part of the iPad's copy of a database. It asks the server when you open the page and keeps the last answer,
+  which it shows without a connection with its date ("As of …"). What you may no longer see goes from the iPad.
+- Adding, renaming and removing work without a connection and are sent later. Until then a new web link shows its address;
+  its title comes from the server, as does the state of a pull request or an issue. If the server refuses a change, it is
+  under "Changes not sent" with the reason.
+- If you lose the right to edit the page while changes of its links wait, they wait locked, like other edits, and are sent
+  once the right is back. After a space's offline limit has passed, the iPad shows and takes no links of its pages until it
+  has reached the server.
 
 ## Sub-items
 
@@ -463,7 +478,8 @@ of such a project is then linked with the item by itself, within a few minutes:
   locked item stays as it is.
 - What happened before the repository was connected or the project listed changes no status, and neither does what Nibloft only hears of more than a week later.
 
-A renamed repository stays connected. 30 repositories at most can be connected with a space. The iPad app shows no web links yet.
+A renamed repository stays connected. 30 repositories at most can be connected with a space. The iPad app shows the title and state
+of such links; connecting a space, the list of the last pull requests and "Copy branch name" are in the browser.
 
 ## Watching items, and what you are told
 

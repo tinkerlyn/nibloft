@@ -32,6 +32,8 @@ Discovery advertises `operations.contentAdmin.history`, `templates`, `import` an
 | GET /api/items/by-key/:key | Same | Viewer of each result | Online | Items with a key | — |
 | GET /api/pages/:id/links | Same | Page viewer and viewer of each result | Online | What the links of a Document show | — |
 | GET /api/pages/:id/activity | Same | Row viewer; what the reader may see of each entry | Online | Activity of a database row | — |
+| GET /api/pages/:id/web-links | Same | Page viewer | Online | Web links of the section "Links" | Kept on the device with its date; changed by commands |
+| GET /api/pages/:id/page-links | Same | Page viewer and viewer of each linked page | Online | Pages of the section "Links", and "Linked from" | Kept on the device with its date; changed by commands |
 | GET /api/pages/:id/attachments | Same | Page viewer | Online | The section "Files" of an item | — |
 | PATCH /api/pages/:id/attachments/:fileId | Same | Unlocked page editor | Online | The section "Files" of an item | — |
 | DELETE /api/pages/:id/attachments/:fileId | Same | Unlocked page editor | Online | The section "Files" of an item | — |

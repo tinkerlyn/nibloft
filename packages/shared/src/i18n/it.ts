@@ -4084,6 +4084,8 @@ export const it: Catalogue = {
   "links.webNotShown": "Il link è salvato, ma questa pagina non mostra la sezione «Collegamenti»: è nascosta o è stata tolta dalla pagina.",
   "links.arranged": "{names}: nella sezione «Collegamenti».",
   "links.addLink": "Aggiungi collegamento",
+  "mobileLinks.asOf": "Aggiornato al {time}",
+  "mobileLinks.notRead": "Le pagine e i link web di questa pagina compariranno qui appena ci sarà una connessione.",
   "links.page": "Pagina",
   "links.pageGroup": "Pagine",
   "links.pull": "Pull request",

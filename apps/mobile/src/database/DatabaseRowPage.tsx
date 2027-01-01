@@ -2,6 +2,7 @@ import { Fragment, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useS
 import { usePageInset } from "../shell/GutterFrame";
 import { Alert, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import { NativeMenuButton } from "../../modules/popover";
+import { useLinks } from "../pageLinks/host";
 import { PROPERTIES_VIEWS, spokenKey, type CellValue, type DatabaseProperty, type LinkChange } from "../reuse/database";
 import { useAccountPresentation } from "../account/preferences/AccountProvider";
 import type { AccountIdentity } from "../connection/types";
@@ -33,7 +34,7 @@ import { offerMark, offersIn } from "./offers";
 import { useDatabase, useDatabaseRow } from "./useDatabase";
 import { canConfigureProperties } from "./schema/choices";
 import { HiddenPropertiesLine, SectionHeading } from "./PropertySections";
-import { LinksSection } from "./links/LinksSection";
+import { hasAdded, LinksSection } from "./links/LinksSection";
 import { isLinkColumn } from "../reuse/links";
 import { rowSections, type EditedProperty, type RowSection } from "./rowSections";
 import { GalleryIcon } from "./gallery/GalleryPreview";
@@ -104,6 +105,8 @@ export function DatabaseRowPage(props: Props) {
   const throughDatabase = useMemo(() => (listed ? rowFrame(databaseId, pages, listed.pageType) : undefined), [listed, databaseId, pages]);
   // A full row whose body opens in the native editor: its title and properties stay above the editor.
   const editable = useDocumentEditable(rowId, pages, throughDatabase);
+  // Its pages and web links: asked of the server, also where the database has no kind of link.
+  const pageLinks = useLinks(rowId);
   const fromSource = !!origin && !origin.individual;
   // Asked for once, whatever the page draws meanwhile.
   const narrow = useProjection({ model, selection: single, online, follow: !fromSource });
@@ -387,11 +390,19 @@ export function DatabaseRowPage(props: Props) {
       {showing && hidden.map((prop) => line(prop, "hidden"))}
     </Fragment>
   );
-  const linksSection = links && (
+  const writes = !writeReason(window.info, canEdit);
+  const linksEditable = !!links && fromSource && !scoped && writes;
+  const linksShown = !!links?.some(({ rows }) => rows.length > 0) || linksEditable || hasAdded(pageLinks) || (writes && !!pageLinks);
+  const linksSection = (!!links || !!pageLinks) && (
     <View key="links" style={propertyInset}>
       <LinksSection
-        item={{ model, selection, properties: schema.properties, row: row.row, groups: links }}
-        editable={fromSource && !scoped && !writeReason(window.info, canEdit)}
+        pageId={rowId}
+        item={links ? { model, selection, properties: schema.properties, row: row.row, groups: links } : undefined}
+        links={pageLinks}
+        edits={writes}
+        adds={writes}
+        offerEmpty
+        editable={linksEditable}
         online={online}
         inspector={!!openFull}
         openRow={openRow}
@@ -519,7 +530,7 @@ export function DatabaseRowPage(props: Props) {
     sections,
     hidden: hidden.length,
     // Whoever puts the properties away puts the links away with them.
-    links: !off && !!links && (links.some(({ rows }) => rows.length > 0) || (fromSource && !scoped && !writeReason(window.info, canEdit))),
+    links: !off && linksShown,
     draws: (kind) =>
       ({ text: !!text, comments: !!comments, backlinks: !!discovery, activity: model.activity.supported(), files: filesSupported, view: !!shownRows })[kind],
     folds,

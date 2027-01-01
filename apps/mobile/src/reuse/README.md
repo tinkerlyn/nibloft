@@ -20,6 +20,7 @@ Import workspace APIs through these entry points. Add a named export when a new 
 | `capture` | `@nibloft/shared` capture input validation | Quick capture (R05) |
 | `search` | `@nibloft/shared` search result contracts, the search rule shared with `/api/search` (FTS5 query, tokenizer, BM25 weights, extract) the document text it indexes (`prosemirrorToText`) and folded case and accents (`normalizeSearchText`) | Offline search (R05), the Document editor's "@" list |
 | `icons` | `@nibloft/shared` emoji groups, search with folded case and accents, random choice, recent icons, custom icon references and the device custom icon library | Icon picker, custom icon cache |
+| `pageLinks` | `@nibloft/shared` web links and page links of a page: the answers' schemas, the link commands, limits, and how an address is read and shown | The section "Links" of a page and of an item, "Linked from" |
 | `document` | Reserved for `@nibloft/document-model` | Native Document binding (C04) |
 
 When `@nibloft/document-model` lands on `main`, add `"@nibloft/document-model": "workspace:*"` to the mobile dependencies and replace `export {}` in `document.ts` with `export * from "@nibloft/document-model"`. Register the model's portable corpus and run `ios:runtime-tests`. Metro needs the same raw TypeScript `.js` fallback as shared only if that package uses `.js` specifiers in its TypeScript source.

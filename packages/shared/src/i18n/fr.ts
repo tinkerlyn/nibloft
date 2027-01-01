@@ -4089,6 +4089,8 @@ export const fr: Messages = {
   "links.webNotShown": "Le lien est enregistré, mais cette page n'affiche pas sa section « Liens » : elle est masquée ou a été retirée de la page.",
   "links.arranged": "{names} : dans la section « Liens ».",
   "links.addLink": "Ajouter un lien",
+  "mobileLinks.asOf": "Au {time}",
+  "mobileLinks.notRead": "Les pages et les liens web de cette page apparaîtront ici dès qu’une connexion sera établie.",
   "links.page": "Page",
   "links.pageGroup": "Pages",
   "links.pull": "Pull request",

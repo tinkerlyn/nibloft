@@ -313,6 +313,8 @@ async function mount(frames: Parameters<typeof catalog>[1], offline = false, gal
   });
   native.engine.mockResolvedValue({
     reviewGallery,
+    // A server without web links and page links: nothing of them is on any screen.
+    supportsPageLinks: () => false,
     readSidebarSnapshot: () => {
       const read = (async () => {
         const snapshot = await readSidebarSnapshot(f.replica);

@@ -4,6 +4,8 @@ import { NativeShellSymbol } from "../../../modules/shell";
 import { useAccountPresentation } from "../../account/preferences/AccountProvider";
 import { InspectorHeader } from "../../design/InspectorSection";
 import { colors, hitTarget, optionChip, radius, space, typeScale, typography, waitingNotice } from "../../design/tokens";
+import { useLinks, type Links } from "../../pageLinks/host";
+import { LinkGroups } from "../../pageLinks/LinkGroups";
 import type { DatabaseRow } from "../../reuse/database";
 import { linkProgress, type LinkedRow, type LinkGroup, type LinkRole } from "../../reuse/links";
 import { GalleryIcon } from "../gallery/GalleryPreview";
@@ -12,6 +14,7 @@ import { unlinkItem, type LinkedItem } from "./actions";
 import { groupName, itemName, refusalText } from "./kinds";
 
 const LinkItemSheet = lazy(async () => ({ default: (await import("./LinkItemSheet")).LinkItemSheet }));
+const AddLinkSheet = lazy(async () => ({ default: (await import("../../pageLinks/AddLinks")).AddLinkSheet }));
 
 /** Drawn with the page. A longer list has the rest right after it, so that the page itself never waits for them. */
 const drawnAtOnce = 40;
@@ -25,11 +28,18 @@ export const stacksEntries = (width: number, fontScale: number) => fontScale >= 
 const waitingNamed = 5;
 
 /**
- * The section "Links" of an item, as on the web (`RowLinks` there): what it waits for, then a group for each kind of link
- * that has some, and "Link item". Everything in it comes from the copy on this iPad and is changed in the account's queue.
+ * The section "Links" of a page, as on the web (`RowLinks` and `PageSectionLinks` there): what an item waits for, then a
+ * group for each kind of link between items that has some, the pages and the web links added to it, and the way to add
+ * one. Kinds of links come from the copy on this iPad; pages and web links are read from the server and kept (pageLinks/).
+ * All of it is changed in the account's queue.
  */
 export function LinksSection({
+  pageId,
   item,
+  links,
+  edits,
+  adds,
+  offerEmpty = false,
   editable,
   online,
   inspector,
@@ -37,7 +47,17 @@ export function LinksSection({
   send,
   onBusy,
 }: {
-  item: LinkedItem;
+  pageId: string;
+  /** Of an item in a database where a kind of link is switched on. */
+  item?: LinkedItem;
+  /** Its pages and web links (`useLinks`). Undefined: this server doesn't offer them. */
+  links: Links | undefined;
+  /** Whether this person may change the page's own pages and web links, and add to them. */
+  edits: boolean;
+  adds: boolean;
+  /** Stands also with nothing in it, as the way to the first link. Else the page's menu is that way. */
+  offerEmpty?: boolean;
+  /** Whether items can be linked and unlinked here. */
   editable: boolean;
   online: boolean;
   /** Beside the page instead of on it: the headings are those of the inspector. */
@@ -50,13 +70,15 @@ export function LinksSection({
   const { t, scheme } = useAccountPresentation();
   /** "Link item", with the kind it begins with or, with null, the choice of one. */
   const [linking, setLinking] = useState<{ role: LinkRole | null }>();
-  const busy = !!linking;
+  /** "Add link", where no item can be linked. */
+  const [adding, setAdding] = useState(false);
+  const busy = !!linking || adding;
   useEffect(() => {
     if (!busy) return;
     onBusy?.(true);
     return () => onBusy?.(false);
   }, [busy, onBusy]);
-  const { groups } = item;
+  const groups = item?.groups ?? [];
   const shown = groups.filter(({ rows }) => rows.length);
   const total = shown.reduce((count, { rows }) => count + rows.length, 0);
   // Known before it is first drawn: the entries would change their shape on screen else.
@@ -81,6 +103,7 @@ export function LinksSection({
   const remove = useCallback(
     (role: LinkRole, target: LinkedRow) => {
       const { item, send } = latest.current;
+      if (!item) return;
       void unlinkItem(item, role, target.id).then(
         () => {
           AccessibilityInfo.announceForAccessibility(t("links.removed", { name: itemName(target, t).spoken, kind: t(`links.${role}`) }));
@@ -91,7 +114,9 @@ export function LinksSection({
     },
     [t],
   );
-  if (!shown.length && !editable) return null;
+  // Only where the page's lists can be shown: not past its offline limit, say.
+  const addsOwn = adds && !!links?.shown;
+  if (!shown.length && !hasAdded(links) && !editable && !(addsOwn && offerEmpty)) return null;
   const waiting = groups.find(({ role }) => role === "blockedBy")?.rows.filter(({ holdsUp }) => holdsUp) ?? [];
   let left = limit;
   return (
@@ -105,7 +130,13 @@ export function LinksSection({
             {t("links.title")}
           </Text>
         )}
-        {editable && <TextButton label={t("links.add")} symbol="plus" press={() => setLinking({ role: null })} />}
+        {(editable || addsOwn) && (
+          <TextButton
+            label={t(editable ? "links.add" : "links.addLink")}
+            symbol="plus"
+            press={() => (editable ? setLinking({ role: null }) : setAdding(true))}
+          />
+        )}
       </View>
       {shown.map((group) => {
         const rows = group.rows.slice(0, Math.max(0, left));
@@ -127,13 +158,35 @@ export function LinksSection({
           </View>
         );
       })}
-      {linking && (
+      {links && <LinkGroups pageId={pageId} links={links} edits={edits} />}
+      {linking && item && (
         <Suspense fallback={null}>
-          <LinkItemSheet item={item} first={linking.role} online={online} send={send} close={() => setLinking(undefined)} />
+          <LinkItemSheet
+            item={item}
+            first={linking.role}
+            online={online}
+            send={send}
+            added={addsOwn ? links : undefined}
+            close={() => setLinking(undefined)}
+          />
+        </Suspense>
+      )}
+      {adding && links && (
+        <Suspense fallback={null}>
+          <AddLinkSheet pageId={pageId} links={links} close={() => setAdding(false)} />
         </Suspense>
       )}
     </View>
   );
+}
+
+/** Whether pages or web links were added to the page. */
+export const hasAdded = (links: Links | undefined) => !!links?.shown && links.shown.web.length + links.shown.links.length > 0;
+
+/** The section of a page that isn't an item: its pages and web links. */
+export function PageLinksSection({ pageId, edits, ...props }: { pageId: string; edits: boolean } & Pick<Parameters<typeof LinksSection>[0], "online" | "inspector" | "send">) {
+  const links = useLinks(pageId);
+  return <LinksSection pageId={pageId} links={links} edits={edits} adds={edits} editable={false} {...props} />;
 }
 
 /** What the item waits for, above everything else in the section. Each one named can be opened. */

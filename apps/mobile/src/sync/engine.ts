@@ -50,6 +50,9 @@ import { readDiscussion } from "./personal/discussion";
 import { isInboxCommand } from "../reminders/model";
 import { dismissReminder, readDownloadedReminders } from "../reminders/replica";
 import { isNoticeCommand } from "../notices/commands";
+import { isLinkCommand } from "../pageLinks/commands";
+import { askLinks, queueLinkChangeIn, readShownLinks, type LinkChange } from "../pageLinks/replica";
+import { pageLinksTable, type LinkLists } from "../pageLinks/store";
 import { emptyInbox, type Inbox } from "../notices/model";
 import { queueNoticesIn, readInbox, type NoticeAction } from "../notices/replica";
 import { askWatching, queueWatchingIn, readShownWatching } from "../notices/watching/replica";
@@ -518,6 +521,39 @@ export class SyncEngine {
       if (changes.some(({ table }) => table === watchingTable || table === watchedViewsTable || table === "sync_outbox" || table === "sync_frames" || table === "sync_recovery")) listener();
     });
 
+  /** Whether this server says what a page has under "Links" and takes changes of it. */
+  supportsPageLinks = () => this.services.transport.supportsLinkCommands?.() === true;
+
+  readPageLinks = async (pageId: string) => {
+    await this.checkPolicyDeadlines();
+    if (!this.personalDataAvailable()) return;
+    const shown = await this.replica.readSnapshot((tx) => readShownLinks(tx, this.replica, pageId));
+    return this.personalDataAvailable() ? shown : undefined;
+  };
+
+  queuePageLink(change: LinkChange) {
+    if (!this.personalDataAvailable()) return Promise.reject(new Error("Finish account recovery before editing."));
+    return this.replica.write((tx) => queueLinkChangeIn(tx, this.replica, this.services, change));
+  }
+
+  private readonly askingLinks = new Map<string, Promise<void>>();
+
+  /** One request at a time for a page, however many places show its links. */
+  askPageLinks = (pageId: string, ask: (pageId: string) => Promise<LinkLists>) => {
+    let asking = this.askingLinks.get(pageId);
+    if (!asking) {
+      asking = askLinks(this.replica, { active: this.personalDataAvailable, context: this.onlineWriteContext, ask, now: () => this.now() }, pageId)
+        .finally(() => this.askingLinks.delete(pageId));
+      this.askingLinks.set(pageId, asking);
+    }
+    return asking;
+  };
+
+  subscribePageLinks = (listener: () => void) =>
+    this.replica.subscribe(({ changes }) => {
+      if (changes.some(({ table }) => table === pageLinksTable || table === "sync_outbox" || table === "sync_frames" || table === "sync_catalog" || table === "database_frames" || table === "sync_recovery")) listener();
+    });
+
   readDownloadedReminders = () => readDownloadedReminders(this.replica, () => !this.frozen && !this.replica.restoredFromBackup, this.now());
 
   supportsCommentWrites = () => this.services.transport.personal?.support().commentWrites === true;
@@ -783,6 +819,11 @@ export class SyncEngine {
     if ((isInboxCommand(command) || isNoticeCommand(command)) && entry.reason === "inbox_unavailable") {
       // Automatic replay will use its original command once discovery permits it.
       await this.sync();
+      return null;
+    }
+    if (isLinkCommand(command)) {
+      const { type, payload } = command;
+      await this.replica.write((tx) => queueLinkChangeIn(tx, this.replica, this.services, { type, payload, target: entry.effect.link?.target }, id));
       return null;
     }
     if (isNoticeCommand(command)) {
@@ -1981,6 +2022,8 @@ export class SyncEngine {
          SELECT command->>'$.payload.id' AS id, command->>'$.payload.databaseId' AS database_id,
            command->>'type' = 'row.setCells' AS editor FROM sync_outbox
          WHERE command->>'type' IN ('row.setCells', 'row.duplicate') AND state <> 'applied' AND NOT (${visibleCommand})
+         UNION SELECT command->>'$.payload.id', effect->>'$.linkDatabase', 1 FROM sync_outbox
+         WHERE (command->>'type' GLOB 'webLink.*' OR command->>'type' GLOB 'pageLink.*') AND state <> 'applied' AND NOT (${visibleCommand})
          UNION SELECT row_id, database_id, 1 FROM database_file_uploads
          WHERE ${unappliedFileCell} AND NOT (${visibleFileCell("database_file_uploads")})
          UNION SELECT row_id, database_id, 1 FROM database_file_changes WHERE NOT (${visibleFileChange})

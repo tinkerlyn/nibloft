@@ -4,6 +4,8 @@ import { NativeShellSymbol } from "../../../modules/shell";
 import { linkEntries } from "../model/overlay";
 import { useAccountPresentation } from "../../account/preferences/AccountProvider";
 import { colors, hitTarget, optionChip, radius, space, typography } from "../../design/tokens";
+import { KindRow, PageLinkForm, WebLinkForm, type LinkKindChoice } from "../../pageLinks/AddLinks";
+import type { Links } from "../../pageLinks/host";
 import { filterText, holdsOne, statusGroupOf, type FoundRow } from "../../reuse/database";
 import { closingOptions, isClosedCategory, MAX_LINKED_ROWS, statusColumn, type LinkedRow, type LinkGroup, type LinkRole } from "../../reuse/links";
 import { nativePageId } from "../../sync/native";
@@ -21,28 +23,49 @@ type Props = {
   online: boolean;
   send: () => void;
   close: () => void;
+  /** Where a page or a web link can be added to this item as well. */
+  added?: Links;
 };
 /** Among the choices, beside the ids of the rows. */
 const newItem = "new";
 
-/** "Link item": a kind, then an item found by its key or title, or a new one. Works without a connection too. */
-export function LinkItemSheet({ item, first, online, send, close }: Props) {
+/**
+ * "Link item": a kind, then an item found by its key or title, or a new one. Or a page, or the address of a web link. Works
+ * without a connection too.
+ */
+export function LinkItemSheet({ item, first, online, send, close, added }: Props) {
   const { t } = useAccountPresentation();
   const [role, setRole] = useState(first);
+  const [other, setOther] = useState<LinkKindChoice>();
   const group = item.groups.find((group) => group.role === role);
+  const pageId = item.row.id;
   return (
     <PickingSheet
-      heading={group ? t("links.addKind", { kind: t(`links.${group.role}`) }) : t("links.add")}
-      back={role && !first ? () => setRole(null) : undefined}
+      heading={
+        other ? t(other === "page" ? "links.pageAdd" : "links.webAdd") : group ? t("links.addKind", { kind: t(`links.${group.role}`) }) : t("links.add")
+      }
+      back={other ? () => setOther(undefined) : role && !first ? () => setRole(null) : undefined}
       close={close}
       dismiss="common.cancel"
     >
-      {(open) => (group ? <Target key={group.role} {...{ item, group, online, send, close, open }} /> : <Kinds groups={item.groups} choose={setRole} />)}
+      {(open) =>
+        other && added ? (
+          other === "page" ? (
+            <PageLinkForm pageId={pageId} links={added} close={close} />
+          ) : (
+            <WebLinkForm pageId={pageId} links={added} close={close} />
+          )
+        ) : group ? (
+          <Target key={group.role} {...{ item, group, online, send, close, open }} />
+        ) : (
+          <Kinds groups={item.groups} choose={setRole} other={added && setOther} />
+        )
+      }
     </PickingSheet>
   );
 }
 
-function Kinds({ groups, choose }: { groups: readonly LinkGroup[]; choose: (role: LinkRole) => void }) {
+function Kinds({ groups, choose, other }: { groups: readonly LinkGroup[]; choose: (role: LinkRole) => void; other?: (kind: LinkKindChoice) => void }) {
   const { t, scheme } = useAccountPresentation();
   return (
     <ScrollView contentContainerStyle={own.list}>
@@ -59,6 +82,12 @@ function Kinds({ groups, choose }: { groups: readonly LinkGroup[]; choose: (role
           <NativeShellSymbol name="chevron.right" color={colors.labelTertiary[scheme]} style={own.chevron} />
         </Pressable>
       ))}
+      {other && (
+        <>
+          <KindRow kind="page" choose={other} />
+          <KindRow kind="web" choose={other} />
+        </>
+      )}
     </ScrollView>
   );
 }

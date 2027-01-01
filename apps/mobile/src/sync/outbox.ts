@@ -24,6 +24,10 @@ import { differentTaskOccurrence, isTaskCommand, isTaskEdit } from "../tasks/mod
 import { hasDocumentBody } from "../reuse/sidebar";
 import { isInboxCommand } from "../reminders/model";
 import { isNoticeCommand, isWatchCommand } from "../notices/commands";
+import { isLinkCommand } from "../pageLinks/commands";
+import { receiveLinkChange } from "../pageLinks/replica";
+import { forgetPageLinks } from "../pageLinks/store";
+import { mobileLinkCommandSchema } from "../reuse/pageLinks";
 import { forgetWatching, receiveWatching } from "../notices/watching/store";
 import { receiveViewWatching } from "../notices/watching/views/store";
 import type { PersonalTransport } from "./personal/wire";
@@ -343,6 +347,8 @@ export function* enqueueIn(
           ? mobilePageCommandSchema.parse(candidate)
           : candidate.type === "gallery.create"
             ? mobileGalleryCommandSchema.parse(candidate)
+            : isLinkCommand(candidate)
+              ? mobileLinkCommandSchema.parse(candidate)
             : isViewCommand(candidate) || isPresentationCommand(candidate) || isPropertyCommand(candidate)
               ? parseDatabaseEdit(candidate, context?.generation)
               : mobileCommandSchema.parse(candidate);
@@ -1166,6 +1172,25 @@ export async function planBatch(
     if (deferred.has(id) || skipRoute?.(command)) continue;
     const span = spans.get(id);
     if (span && batch.length && (preparesFiles || (span <= limit && batch.length + span > limit))) break;
+    if (isLinkCommand(command)) {
+      if (batch.length && isPersonalCommand(batch[0]!.command)) break;
+      // A server without these commands would refuse the whole batch: they wait for one that has them.
+      if (services.transport?.supportsLinkCommands?.() !== true) continue;
+      // What it waits for and the server doesn't have yet. The rest has taken effect.
+      const waiting = command.dependsOn.filter((dependency) => !proofs.has(dependency) && byId.has(dependency) && byId.get(dependency)!.state !== "applied");
+      if (expired) rejected.set(id, "expired");
+      else if (waiting.some((dependency) => rejected.has(dependency) || byId.get(dependency)!.state === "not_sent")) rejected.set(id, "dependency_failed");
+      else if (waiting.every((dependency) => selected.has(dependency))) {
+        // Without a base, and the same again changes nothing: it goes whatever sign-in it was made under.
+        const wire = entry.wire_command && sameContext(entry, context) ? entry.wire_command : { ...command, dependsOn: waiting };
+        if (batchBytes(context.generation, [...batch.map((next) => next.command), wire]) > maxPayload) break;
+        const dispatch = { entry, command: wire };
+        batch.push(dispatch);
+        selected.set(id, dispatch);
+        if (batch.length === limit) break;
+      }
+      continue;
+    }
     // A later tap waits while its earlier wire envelope is still in flight.
     if (isTaskCommand(command) && supported && (entry.effect.task?.after || !sameContext(entry, context) || !readyTasks?.has(id))) continue;
     const commentWrite = isCommentWrite(command);
@@ -2133,6 +2158,20 @@ export async function acknowledge(
           );
           continue;
         }
+      }
+      if (isLinkCommand(dispatch.command)) {
+        const { type, payload } = dispatch.command;
+        if (outcome.outcome === "applied") {
+          yield* receiveLinkChange(tx, { type, payload, link: dispatch.entry.effect.link });
+          yield* tx.run(change, "DELETE FROM sync_outbox WHERE id = ?", [id]);
+        } else {
+          const refusal = "reason" in outcome ? outcome.reason : "conflicted";
+          if (refusal === "no_permission") yield* forgetPageLinks(tx, payload.id);
+          // Nothing of the other page stays with what wasn't accepted.
+          yield* tx.run(change, "UPDATE sync_outbox SET effect = json_remove(effect, '$.link'), receipt = ? WHERE id = ?", [JSON.stringify(outcome), id]);
+          yield* report(tx, id, refusal, dispatch.command);
+        }
+        continue;
       }
       if (isWatchCommand(dispatch.command)) {
         // Whether somebody watches comes with no list. What was kept of it here changes with the answer.

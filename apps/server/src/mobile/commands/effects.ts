@@ -13,6 +13,7 @@ import { releaseCoverFile } from "../../covers.js";
 import type { Actor } from "./revisions.js";
 import { deliverPersonalEffect, type PersonalEffect } from "../personal/effects.js";
 import { deliverAction, type ActionEffect } from "../parity/actions/effects.js";
+import { findTitle } from "../../web-links.js";
 
 type Effect =
   | ActionEffect
@@ -21,6 +22,8 @@ type Effect =
   | { type: "page_deleted"; pageIds: string[] }
   | { type: "cover_replaced"; pageId: string; previous: string }
   | { type: "row_copy_files" }
+  /** What the browser's route does after it added a web link: the provider that knows it is asked, else the page for its title. */
+  | { type: "web_link_added"; userId: string; linkId: string; url: string; provider: string | null }
   | { type: "sidebar_duplicate"; pageId: string; parentId: string | null; sourceId: string; filesCopied: boolean; hasTypedRows: boolean }
   | { type: "capture_content"; pageId: string }
   | {
@@ -78,6 +81,16 @@ export function commandEffects(app: FastifyInstance) {
     }
     if (effect.type === "cover_replaced") return releaseCoverFile(db, app.config.dataDir, effect.pageId, effect.previous, null);
     if (effect.type === "row_copy_files") return app.extractor.wake();
+    if (effect.type === "web_link_added") {
+      const url = new URL(effect.url);
+      if (effect.provider) app.linkProviders.added(effect.provider);
+      // Nibloft's own pages say nothing without a session. Beyond the limit on pages read for a person, the address stays as the
+      // title: the link was added while the device was offline, and refusing it now would take it away.
+      else if (url.origin !== new URL(app.config.appUrl).origin && app.pageReadAllowed(effect.userId))
+        // Not waited for: a slow site must not hold up the other effects or the device's answer.
+        void findTitle(db, effect.linkId, url).catch((error: unknown) => app.log.debug({ err: error }, "title of a web link"));
+      return;
+    }
     if (effect.type === "capture_content") {
       const body = db.select({ json: pages.contentJson }).from(pages).where(eq(pages.id, effect.pageId)).get()?.json;
       if (body) collab.storeHooks.onStored?.(effect.pageId, body as ProseMirrorNode);
