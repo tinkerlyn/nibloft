@@ -194,6 +194,104 @@ Whiteboards, notebooks and file pages are page types that hold people's content;
 and the reader are woven into pages and databases. They are deliberately not modules. Modules don't depend on each other
 and have no settings.
 
+## Features for spaces
+
+A **feature for spaces** is a part of Nibloft itself that is off until somebody wants it, and that each space has or doesn't
+have. **There is none yet**: this is the ground they are built on. An administrator makes one available in **Administration ›
+Plugins**, under "For spaces". From then on the owners of each space find a switch for it in that space's settings, with the
+settings it has there. While no feature is available, those settings don't mention features at all.
+
+Three things decide, and any of them can say no: the administrator's switch, the owner's switch, and the
+[plugin policy](#team-plugin-policy) of who owns the space (`features.plugins` and the allowlist, which takes the ids of
+features too). A policy wins over the owner's switch; the switch then says that the feature isn't allowed in this space.
+
+While a feature is off in a space, because of any of the three:
+
+- Its addresses answer `404 not_found` for everything in that space, as for something that doesn't exist. They give the same
+  answer to somebody who isn't allowed to see the thing. If the feature isn't available on the server, they answer so to
+  everyone, before anything else of the request is read.
+- Its places are gone from the sidebar and the palette for that space, and their addresses go to Home. Its code isn't
+  downloaded by somebody who has no space where it is on.
+- Its timers skip the space, and its event handlers aren't asked about changes there. What waited when somebody switched it
+  off is dropped and doesn't come back.
+- Its data and its settings in the space stay. Switched on again, everything is back.
+
+Only the members of a space are told which features are on in it (`features` in `GET /api/workspaces`). Somebody with a single
+shared page or project can use what the feature offers on that page, and hears nothing about the space.
+
+### Making a feature for spaces
+
+Like a module, it has a folder in `apps/server/plugins/` with only a `manifest.json`, here with `"scope": "space"`:
+
+```json
+{
+  "id": "product_management",
+  "name": { "en": "…", "fr": "…", "de": "…", "es": "…", "it": "…" },
+  "version": "1.0.0",
+  "description": { "en": "…", "fr": "…", "de": "…", "es": "…", "it": "…" },
+  "scope": "space",
+  "settings": [{ "key": "unit", "label": "Unit", "type": "select", "default": "points", "options": ["…"] }]
+}
+```
+
+`settings` are those of each space; passwords are encrypted and never sent back. What would work for the whole server isn't
+allowed in such a manifest (`server`, `client`, `blocks`, `propertyTypes`, `sidebarItem`, `connectOrigins`, `embeds`,
+`embedSites`, `module`). A manifest with such a part is refused, and so is a `scope` in a plugin that somebody installs.
+
+What it does is listed in two places in the code:
+
+- **On the server**, `SPACE_FEATURES` in `apps/server/src/space-features.ts`: its routes, timers and event handlers.
+- **In the web app**, `featurePlaces` in `apps/web/src/lib/screens.ts`: its places. Each is at `/workspace/<id>/<path>`, and its
+  link in the sidebar, its command in the palette, its preloading and its use in a pane or a tab come with it.
+
+**One question** comes before everything it does: may this person use this feature for this thing? The thing gives the space;
+then the three switches above are asked, and the person's role on the thing. A feature doesn't ask it itself, so it can't
+forget to:
+
+```ts
+{
+  id: "product_management",
+  routes: [
+    {
+      method: "PUT",
+      path: "/items/:itemId/project/:projectId", // at /api/features/product_management/items/…
+      things: { itemId: "page", projectId: "page" }, // what each part of the address names
+      role: "editor", // on each of them
+      handler: (use, req) => {
+        const { sprintId } = parseBody(input, req.body);
+        use.page(sprintId, "viewer"); // what the body names: the same question
+        …
+      },
+    },
+  ],
+  timers: [{ every: 60_000, run: async (space) => { … } }],
+  handlers: (app) => [ … ],
+}
+```
+
+- *Routes.* Each parameter says what it names: a `"page"` (an item, a project, a database), a `"space"`, or something of the
+  feature's own, with a function that finds its space. The role on a page can come from a share; the other two are for members
+  of the space. `"full"` on those two means the owners of the space. On a page it means what it always does, and the editors
+  of the space have it there, too. A route without a declaration, and any other route under `/api/features/`, stops the server from starting.
+- *One space.* All that a request names has to be in the same space, so that an item of one can't be used to reach a project
+  in another. Whatever the body, a query or a stored cell names has to go through `use.page(id, role)` or, for something of
+  the feature's own, `use.inSpace(workspaceId)`. That is the one thing a handler has to remember: a review looks for it.
+- *A route that waits for something* (a request to another service, a file) must ask the question again before it writes, in the
+  transaction that writes: the feature can be off by then, or the person gone. For a page that is `use.page(id, role, tx)`, for a
+  space `app.spaceFeatures.requireSpace(tx, use.userId, "<feature>", use.workspaceId, role)`. `use.on(tx)` alone only says whether the
+  feature is on, and nothing about the person.
+- *Timers* run once per round for each space where the feature is on, one after the other. After waiting for anything, ask
+  `space.on()` before the next step, in the transaction that writes (`space.on(tx)`).
+- *Event handlers* are ordinary ones ([how to write one](TRACKER_CONTRACTS.md#writing-a-handler)); more under
+  [Handlers of a feature](TRACKER_CONTRACTS.md#handlers-of-a-feature-for-spaces).
+- *Anything else* (a job of its own, a part inside another route) asks `app.spaceFeatures`: `requirePage` or `requireSpace` for
+  a person, `isOn` for what the server does by itself, each time it runs and not only when it is planned.
+- *Access tokens* are refused on these routes, as on every route that isn't in the list of `api-tokens.ts`. The iPad app
+  doesn't know features yet.
+- *Tests.* `apps/server/test/space-features.test.ts` walks through all routes of all features in a space where they are off.
+  The feature's own suite does the same with things it finds itself (`routesOf` in `space-feature-fixture.ts`). Its routes also
+  get a line in `project-leaks-matrix.ts` and in `mobile-route-inventory.test.ts`.
+
 ## Server side (`server.js`)
 
 ```js

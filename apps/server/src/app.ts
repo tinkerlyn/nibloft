@@ -87,6 +87,8 @@ import { taskRoutes } from "./routes/tasks.js";
 import { createLinkCleaner } from "./page-links.js";
 import { createTaskIndexer } from "./tasks.js";
 import { builtinPluginsDir, PluginManager } from "./plugins.js";
+import { guardFeatureRoutes, SPACE_FEATURES, SpaceFeatures, type SpaceFeature } from "./space-features.js";
+import { spaceFeatureRoutes } from "./routes/space-features.js";
 import { requirePluginRequestRoute, withPluginRequest } from "./plugin-policy.js";
 import { createExtractor, type Extractor } from "./extract.js";
 import { minuteLimiter, toolCall } from "./rate-limit.js";
@@ -138,6 +140,7 @@ declare module "fastify" {
     config: Config;
     collab: Collab;
     plugins: PluginManager;
+    spaceFeatures: SpaceFeatures;
     extractor: Extractor;
     notifier: Notifier;
     mobilePush: MobilePush;
@@ -272,6 +275,8 @@ export async function buildApp(opts: {
   aiTransport?: AiTransport;
   aiClock?: () => number;
   machineBackups?: (app: FastifyInstance) => MachineBackupSource;
+  /** Instead of those of this version, in tests. */
+  spaceFeatures?: readonly SpaceFeature[];
 }): Promise<FastifyInstance> {
   const app = Fastify({
     logger: opts.logger ?? false,
@@ -287,7 +292,10 @@ export async function buildApp(opts: {
     trustProxy: opts.config.trustProxy ?? DEFAULT_TRUST_PROXY,
     bodyLimit: 5 * 1024 * 1024,
   });
+  guardFeatureRoutes(app);
   app.decorate("db", opts.db);
+  const spaceFeatures = new SpaceFeatures(opts.db, opts.spaceFeatures ?? SPACE_FEATURES, () => app.plugins, opts.config.appSecret);
+  app.decorate("spaceFeatures", spaceFeatures);
   // Texts say the name administrators gave the app ("Administration › Branding").
   loadAppName(opts.db);
   // Bring legacy Home pages into account spaces, then retire the legacy capture pages.
@@ -393,6 +401,9 @@ export async function buildApp(opts: {
   if (!eventDelivery.handlers.has(noticeHandler.name)) eventDelivery.register(noticeHandler);
   if (!eventDelivery.handlers.has("notice-mail")) eventDelivery.register(noticeMailHandler(opts.db, mailer));
   if (!eventDelivery.handlers.has("notice-push")) eventDelivery.register(noticePushHandler(opts.db));
+  spaceFeatures.registerHandlers(app);
+  app.addHook("onReady", async () => spaceFeatures.startTimers(app));
+  app.addHook("onClose", async () => spaceFeatures.stop());
   const notices = createNotices(opts.db, app.log);
   app.decorate("notices", notices);
   app.addHook("onReady", async () => notices.start());
@@ -470,6 +481,9 @@ export async function buildApp(opts: {
     const route = matchedRoute(req);
     // A module that is off: its routes don't exist, for anyone and before anything else of the request is read.
     if (route && !app.plugins.moduleOn(route)) throw withLocale(requestLocale(req), () => notFound());
+    // The same for a feature for spaces that isn't available on this server. Where it is, its routes ask for the space.
+    const { spaceFeature } = req.routeOptions.config;
+    if (spaceFeature && !app.plugins.spaceFeatureAvailable(spaceFeature)) throw withLocale(requestLocale(req), () => notFound());
     // CSRF: browsers always send Origin on cross-site mutations; reject those not coming from the app itself.
     const origin = req.headers.origin;
     const badOrigin = !!origin && !SAFE_METHODS.has(req.method) && route?.startsWith("/api/") === true && !APP_ENDPOINTS.test(route)
@@ -694,6 +708,7 @@ export async function buildApp(opts: {
   }
   await app.register(invitationRoutes, { prefix: "/api/invitations" });
   await app.register(workspaceRoutes, { prefix: "/api/workspaces" });
+  await app.register(spaceFeatureRoutes, { prefix: "/api/workspaces" });
   await app.register(teamWorkspaceRoutes, { prefix: "/api/teams" });
   await app.register(browserTeamGroupRoutes, { prefix: "/api/teams" });
   await app.register(galleryRoutes, { prefix: "/api" });
@@ -749,6 +764,8 @@ export async function buildApp(opts: {
       { path: builtinPluginsDir(), builtin: true },
       { path: path.join(opts.config.dataDir, "plugins"), builtin: false },
     ],
+    spaceFeatures: new Set(spaceFeatures.all.map(({ id }) => id)),
+    onSpaceFeatureOff: (tx, id) => spaceFeatures.dropWaiting(tx, id),
     dataDir: opts.config.dataDir,
     appSecret: opts.config.appSecret,
     log: app.log,
@@ -780,6 +797,7 @@ export async function buildApp(opts: {
   await app.register(pluginAdminRoutes, { prefix: "/api/admin/plugins" });
   await registerCollabRoute(app, collab);
   await pluginManager.start();
+  spaceFeatures.registerRoutes(app);
 
   const webDir = opts.config.webDir;
   if (webDir && fs.existsSync(path.join(webDir, "index.html"))) {

@@ -39,11 +39,12 @@ import type { Db, DbLike } from "./db/index.js";
 import { pluginUserData, pluginUserStore, plugins, users } from "./db/schema.js";
 import { columnsAsSent, listProperties, optionValueById, validateValues } from "./databases.js";
 import type { LiveEvents } from "./events.js";
-import { readModule, type ModuleParts } from "./modules.js";
+import { readModule, readScope, type ModuleParts } from "./modules.js";
 import { fileStore, streamToTemp } from "./files.js";
 import { HttpError, notFound, unauthorized } from "./http.js";
 import { workspaceScope, type PolicyScope } from "./policy.js";
 import { formulaPluginAllowed, pluginsAllowed, requirePlugins } from "./plugin-policy.js";
+import { checkSetting, settingValues, shownSettings } from "./plugin-settings.js";
 import { policyMessage } from "./policy-messages.js";
 import { assertAccountStorageCapacity, pageStorageWorkspace, writeStoredAttachment } from "./storage-quota.js";
 import { minuteLimiter } from "./rate-limit.js";
@@ -301,6 +302,8 @@ interface Installed {
   embedSites?: string;
   /** Set for a feature of Nibloft itself, which has a switch but no code here. */
   module?: ModuleParts;
+  /** A feature that the owner of each space switches on (space-features.ts). On here means: they may. */
+  space: boolean;
   dir: string;
   builtin: boolean;
   runtime: Runtime | null;
@@ -322,6 +325,10 @@ export class PluginManager {
     private db: Db,
     private opts: {
       dirs: { path: string; builtin: boolean }[];
+      /** The features for spaces that this version has (space-features.ts), by id. */
+      spaceFeatures: ReadonlySet<string>;
+      /** Called in the transaction in which one is switched off for the whole server. */
+      onSpaceFeatureOff?: (tx: DbLike, id: string) => void;
       dataDir: string;
       appSecret: string;
       log: FastifyBaseLogger;
@@ -358,11 +365,12 @@ export class PluginManager {
           const manifest = pluginManifestSchema.parse(raw);
           if (this.installed.has(manifest.id)) throw new Error(`plugin "${manifest.id}" is already installed elsewhere`);
           for (const f of [manifest.server, manifest.client]) if (f) this.resolveFile(dir, f);
+          const space = readScope(raw, manifest, builtin && this.opts.spaceFeatures.has(manifest.id));
           const warn = (message: string) => this.opts.log.warn(`Plugin ${manifest.id}: ${message}`);
           const embeds = readEmbeds(raw.embeds, warn);
           const module = builtin ? readModule(raw.module, warn) : undefined;
           const embedSites = manifest.settings.find((s) => s.type === "text" && s.key === raw.embedSites)?.key;
-          this.installed.set(manifest.id, { manifest, embeds, embedSites, module, dir, builtin, runtime: null, error: null });
+          this.installed.set(manifest.id, { manifest, embeds, embedSites, module, space, dir, builtin, runtime: null, error: null });
         } catch (e) {
           const error = e instanceof Error ? e.message : String(e);
           this.broken.push({ dir, error });
@@ -370,6 +378,7 @@ export class PluginManager {
         }
       }
     }
+    for (const id of this.opts.spaceFeatures) if (!this.installed.get(id)?.space) this.opts.log.error(`The feature ${id} has no manifest: nobody can switch it on`);
     for (const p of this.installed.values()) if (this.isEnabled(p)) await this.activate(p);
     this.sidebarReady = true;
     this.publishSidebarItems();
@@ -388,12 +397,12 @@ export class PluginManager {
     return full;
   }
 
-  private row(id: string) {
-    return this.db.select().from(plugins).where(eq(plugins.id, id)).get();
+  private row(id: string, db: DbLike = this.db) {
+    return db.select().from(plugins).where(eq(plugins.id, id)).get();
   }
 
-  private isEnabled(p: Installed): boolean {
-    const row = this.row(p.manifest.id);
+  private isEnabled(p: Installed, db?: DbLike): boolean {
+    const row = this.row(p.manifest.id, db);
     return row ? row.enabled : p.builtin && p.manifest.enabledByDefault;
   }
 
@@ -414,6 +423,18 @@ export class PluginManager {
   /** Whether a module is on, by its id or by a route: false for the routes it declares and those under them. */
   moduleOn(name: string): boolean {
     return !this.modulesOff().some((off) => name === off || name.startsWith(`${off}/`));
+  }
+
+  /** Whether administrators have made a feature for spaces available. Asked of the database, so the same inside a transaction. */
+  spaceFeatureAvailable(id: string, db: DbLike = this.db): boolean {
+    const p = this.installed.get(id);
+    return !!p?.space && this.isEnabled(p, db);
+  }
+
+  /** Name, description and settings of a feature for spaces. */
+  spaceFeatureManifest(id: string): PluginManifest | undefined {
+    const p = this.installed.get(id);
+    return p?.space ? p.manifest : undefined;
   }
 
   // --- Settings ---------------------------------------------------------------------------------
@@ -437,39 +458,15 @@ export class PluginManager {
     return p && this.usesProvider(p) ? this.opts.aiProvider!.host : undefined;
   }
 
-  /** The settings in force: all of them, but for those the server's AI provider replaces. */
+  /** The settings in force here: all of them, but for those the server's AI provider replaces. Those of a feature for spaces belong to each space. */
   private activeSettings(p: Installed) {
+    if (p.space) return [];
     return this.usesProvider(p) ? p.manifest.settings.filter((s) => !PROVIDER_MANAGED.has(s.key)) : p.manifest.settings;
   }
 
   /** Setting values with defaults filled in and passwords decrypted. */
   private settingsOf(p: Installed): Record<string, unknown> {
-    const stored = this.row(p.manifest.id)?.settings ?? {};
-    const out: Record<string, unknown> = {};
-    for (const s of this.activeSettings(p)) {
-      const v = stored[s.key];
-      if (s.type === "password") out[s.key] = typeof v === "string" ? this.decrypt(v) : null;
-      else out[s.key] = v ?? s.default ?? (s.type === "boolean" ? false : null);
-    }
-    return out;
-  }
-
-  private checkValue(s: PluginManifest["settings"][number], v: string | number | boolean): string | number | boolean {
-    const bad = () => new HttpError(400, "invalid_setting", t("error.invalidValue", { name: localized(s.label) }));
-    switch (s.type) {
-      case "boolean":
-        if (typeof v !== "boolean") throw bad();
-        return v;
-      case "number":
-        if (typeof v !== "number" || !Number.isFinite(v)) throw bad();
-        return v;
-      case "select":
-        if (typeof v !== "string" || !s.options?.some((o) => o.value === v)) throw bad();
-        return v;
-      default:
-        if (typeof v !== "string") throw bad();
-        return v;
-    }
+    return settingValues(this.activeSettings(p), this.row(p.manifest.id)?.settings ?? {}, (value) => this.decrypt(value));
   }
 
   // --- Lifecycle --------------------------------------------------------------------------------
@@ -789,15 +786,9 @@ export class PluginManager {
 
   // --- Admin ------------------------------------------------------------------------------------
 
-  adminList(): (AdminPluginInfo & { module: boolean })[] {
+  adminList(): (AdminPluginInfo & { module: boolean; space: boolean })[] {
     return [...this.installed.values()].map((p) => {
-      const stored = this.row(p.manifest.id)?.settings ?? {};
-      const values: AdminPluginInfo["values"] = {};
-      const current = this.settingsOf(p);
       const settings = this.activeSettings(p);
-      for (const s of settings) {
-        values[s.key] = s.type === "password" ? { set: typeof stored[s.key] === "string" } : (current[s.key] as string | number | boolean);
-      }
       return {
         id: p.manifest.id,
         name: localized(p.manifest.name),
@@ -807,11 +798,12 @@ export class PluginManager {
         homepage: p.manifest.homepage ?? null,
         builtin: p.builtin,
         module: !!p.module,
+        space: p.space,
         enabled: this.isEnabled(p),
         error: p.error,
         // A list of sites is typed one per line.
         settings: settings.map((s) => ({ ...localizeSetting(s), multiline: s.key === p.embedSites })),
-        values,
+        values: shownSettings(settings, this.row(p.manifest.id)?.settings ?? {}),
       };
     });
   }
@@ -822,26 +814,31 @@ export class PluginManager {
     if (!p) throw notFound();
     const settings = { ...(this.row(id)?.settings ?? {}) };
     for (const [key, v] of Object.entries(input.values ?? {})) {
-      const s = p.manifest.settings.find((x) => x.key === key);
+      const s = p.space ? undefined : p.manifest.settings.find((x) => x.key === key);
       if (!s) throw new HttpError(400, "invalid_setting", t("error.unknownSetting", { key }));
       if (!this.activeSettings(p).includes(s)) {
         throw new HttpError(409, "setting_managed", t("plugins.settingManaged", { name: localized(s.label) }));
       }
       if (v === null) delete settings[key];
-      else if (s.type === "password") settings[key] = this.encrypt(String(this.checkValue(s, v)));
+      else if (s.type === "password") settings[key] = this.encrypt(String(checkSetting(s, v)));
       else if (key === p.embedSites) {
-        const sites = readSites(String(this.checkValue(s, v)), this.opts.appUrl);
+        const sites = readSites(String(checkSetting(s, v)), this.opts.appUrl);
         if (sites.includes(null)) throw new HttpError(400, "invalid_setting", t("error.invalidValue", { name: localized(s.label) }));
         settings[key] = sites.join("\n");
       }
-      else settings[key] = this.checkValue(s, v);
+      else settings[key] = checkSetting(s, v);
     }
     const enabled = input.enabled ?? this.isEnabled(p);
-    this.db
-      .insert(plugins)
-      .values({ id, enabled, settings, updatedAt: new Date() })
-      .onConflictDoUpdate({ target: plugins.id, set: { enabled, settings, updatedAt: new Date() } })
-      .run();
+    this.db.transaction(
+      (tx) => {
+        tx.insert(plugins)
+          .values({ id, enabled, settings, updatedAt: new Date() })
+          .onConflictDoUpdate({ target: plugins.id, set: { enabled, settings, updatedAt: new Date() } })
+          .run();
+        if (p.space && !enabled) this.opts.onSpaceFeatureOff?.(tx, id);
+      },
+      { behavior: "immediate" },
+    );
     await this.deactivate(p);
     p.error = null;
     if (enabled) await this.activate(p);
@@ -908,11 +905,12 @@ export class PluginManager {
 
   /**
    * Every installed plugin's blocks (so pages keep them even when a plugin is off), and the enabled ones' code. Embed
-   * providers only for people signed in: see publishedEmbeds. Without the modules: see modulesOff.
+   * providers only for people signed in: see publishedEmbeds. Without the modules: see modulesOff. Without the features for
+   * spaces: only the members of a space are told what is on there.
    */
   clientList(userId?: string): (ClientPluginInfo & { embeds: EmbedProvider[] })[] {
     const allowed = pluginsAllowed(this.db, pluginAccountScope(userId));
-    const list = [...this.installed.values()].filter((p) => !p.module);
+    const list = [...this.installed.values()].filter((p) => !p.module && !p.space);
     return list.map((p) => {
       const enabled = allowed && !!p.runtime;
       return {

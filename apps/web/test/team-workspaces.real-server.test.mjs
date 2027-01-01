@@ -26,6 +26,7 @@ it("joins only granted workspace IDs, scopes directory and writes, and reconcile
   const db = openDb(":memory:");
   app.decorate("db", db);
   app.decorate("config", {});
+  app.decorate("spaceFeatures", { onIn: () => new Map() });
   app.addHook("onRequest", async (req) => {
     const token = req.headers.cookie;
     req.cookies = { [SESSION_COOKIE]: token };

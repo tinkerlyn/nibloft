@@ -63,7 +63,7 @@ export const AUDIT_CATEGORIES = {
     "workspace.history_retention_applied",
   ],
   export: ["export.page", "export.workspace", "export.backup", "backup.run"],
-  settings: ["settings.changed", "settings.device_sessions_revoked", "sso.scim_token_created", "sso.scim_token_removed"],
+  settings: ["settings.changed", "settings.device_sessions_revoked", "workspace.feature_set", "sso.scim_token_created", "sso.scim_token_removed"],
 } as const;
 
 export type AuditCategory = keyof typeof AUDIT_CATEGORIES;

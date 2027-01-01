@@ -54,6 +54,9 @@ conditions would ask about columns that an import doesn't have. A backup of the 
 Which relation gives access to the rows of a database (`access_columns`, not in use yet) is a right, so it is not in the
 archive either: an imported database, like a copied one, gives access through none.
 
+Which [features](PLUGINS.md#features-for-spaces) are on in a space, and their settings there, are not in the archive: an
+imported space starts without any. A backup of the instance has them.
+
 The record of who changed which cell of a database row, and when, is not in the archive: it names people and rows of
 other spaces. Nor are the events made from it for whatever reacts to a change. Rows made by an import start with a record of
 their own. A backup of the instance has both.

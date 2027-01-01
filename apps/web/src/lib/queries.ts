@@ -19,6 +19,7 @@ import { keepWithPage } from "../database/presentation";
 import { LINK_LOOKUP_MAX } from "@nibloft/shared";
 import type { ItemMark } from "@nibloft/shared/link-kinds";
 import { api, ApiError, apiWithSource, isOfflineError } from "./api";
+import { setSpaceFeatures } from "./features";
 import { liveStream } from "./live-stream";
 import { canCacheSavedPage, isQueuedAccessRefusal, observeQueuedPageAccess, useOfflineQueue, withQueuedPage, withQueuedPages } from "./offline";
 import { noteRead, readSince } from "./reads";
@@ -50,7 +51,11 @@ const listFreshness = ({ state }: { state: { dataUpdatedAt: number } }) =>
 export function useWorkspaces() {
   return useQuery({
     queryKey: keys.workspaces,
-    queryFn: async () => (await api<{ workspaces: WorkspaceSummary[] }>("/workspaces")).workspaces,
+    queryFn: async () => {
+      const { workspaces } = await api<{ workspaces: WorkspaceSummary[] }>("/workspaces");
+      setSpaceFeatures(workspaces);
+      return workspaces;
+    },
     // An event tells about access and names, not about an icon or the order chosen on another device.
     staleTime: MINUTE,
   });

@@ -1056,6 +1056,25 @@ export const plugins = sqliteTable("plugins", {
     .$defaultFn(() => new Date()),
 });
 
+/** Features of Nibloft that the owner of a space switches on there (space-features.ts). Off keeps the line with its settings. */
+export const spaceFeatures = sqliteTable(
+  "space_features",
+  {
+    workspaceId: text("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    /** Its id, as in the manifest. */
+    feature: text("feature").notNull(),
+    enabled: integer("enabled", { mode: "boolean" }).notNull().default(false),
+    /** Setting values by key; passwords are encrypted. */
+    settings: text("settings", { mode: "json" }).$type<Record<string, unknown>>().notNull().default({}),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (t) => [primaryKey({ columns: [t.workspaceId, t.feature] })],
+);
+
 /** What a plugin keeps for one user (e.g. their account on another service), encrypted. */
 export const pluginUserData = sqliteTable(
   "plugin_user_data",

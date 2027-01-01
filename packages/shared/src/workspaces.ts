@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { AdminPluginInfo } from "./plugins.js";
 
 /**
  * "shared": an ordinary space, which its owners rename, share and delete; the only kind the space lists show.
@@ -18,6 +19,14 @@ export interface WorkspaceSummary {
   role: WorkspaceRole;
   /** An emoji, or "custom:<id>" for an uploaded image (like a page icon); shared by everyone in the space. */
   icon: string | null;
+  /** Ids of the features that are on in it, if any ("Features for spaces" in docs/PLUGINS.md). */
+  features?: string[];
+}
+
+/** A feature that the owner of a space can switch on there. */
+export interface SpaceFeatureInfo extends Pick<AdminPluginInfo, "id" | "name" | "description" | "enabled" | "settings" | "values"> {
+  /** False: the policy of who owns the space says no, whatever the switch says. */
+  allowed: boolean;
 }
 
 export interface WorkspaceMember {

@@ -1,5 +1,7 @@
 import { createElement, lazy, useEffect, useState, type ComponentType } from "react";
+import type { LucideIcon } from "lucide-react";
 import type { PublicUser } from "@nibloft/shared";
+import { featureOn, featureOnAnywhere } from "./features";
 import { moduleOn } from "./modules";
 
 /** A part of the app's code that is loaded when it is needed, or ahead (`preload`). */
@@ -89,6 +91,8 @@ export const notionImport = code(() => import("../components/NotionImport"));
 export const activityList = code(() => import("../components/ActivityList"));
 /** The same for its section "Files" (components/Files.tsx). */
 export const filesList = code(() => import("../components/FilesList"));
+/** What an owner can switch on in the settings of a space, if this server has any of it. */
+export const spaceFeatures = code(() => import("../components/SpaceFeatures"));
 /** Drawn by components/LateDialogs.tsx, not as screens: one that isn't there yet must not hide what is open. */
 export const dialogs = code(() => import("../dialogs"));
 const admin = code(() => Promise.all([import("../pages/AdminPage"), import("../pages/SetupAssistant")]));
@@ -113,6 +117,28 @@ export const ItemPage = screen(item, (m) => m.ItemPage);
 export const AdminPage = screen(admin, ([m]) => m.AdminPage);
 export const SetupAssistantPage = screen(admin, ([, m]) => m.SetupAssistantPage);
 
+/** A place that a feature has in each space where it is on, at /workspace/<id>/<path>. */
+export interface FeaturePlace {
+  /** The feature's id, as on the server (apps/server/src/space-features.ts). */
+  feature: string;
+  path: string;
+  title: () => string;
+  icon: LucideIcon;
+  /** Its code, loaded only where the feature is on. */
+  part: { loaded: () => unknown; preload: () => Promise<void> };
+  Screen: ComponentType<{ workspaceId: string }>;
+}
+
+/** The places of all features. They show in the sidebar under their space and in the command palette. None so far. */
+export const featurePlaces: FeaturePlace[] = [];
+
+/** The place of a feature at this path, and whether the feature is on in the space it names (undefined: not known yet). */
+export function featurePlaceAt(path: string) {
+  const [, workspaceId, name] = /^\/workspace\/([^/?#]+)\/([^/?#]+)\/?(?:[?#]|$)/i.exec(path) ?? [];
+  const place = workspaceId && featurePlaces.find((place) => place.path === name!.toLowerCase());
+  return place ? { place, on: featureOn(place.feature, workspaceId) } : undefined;
+}
+
 /** The places with code of their own, by the first part of their path (routes.tsx). The others are in places.ts. */
 const OWN_CODE = new Map<string, { loaded: () => unknown; preload: () => Promise<void> }>([
   ["account", account],
@@ -121,7 +147,11 @@ const OWN_CODE = new Map<string, { loaded: () => unknown; preload: () => Promise
   ["admin", admin],
   ["item", item],
 ]);
-const ownCode = (path: string) => (moduleOn(path) ? OWN_CODE.get(path.split(/[/?#]/)[1] ?? "") : undefined);
+const ownCode = (path: string) => {
+  const ofFeature = featurePlaceAt(path);
+  if (ofFeature) return ofFeature.on ? ofFeature.place.part : undefined;
+  return moduleOn(path) ? OWN_CODE.get(path.split(/[/?#]/)[1] ?? "") : undefined;
+};
 
 /** Whether the app's frame and the place at this path can be drawn at once. */
 export const placeLoaded = (path: string) => [places, ownCode(path)].every((part) => !part || !!part.loaded());
@@ -151,6 +181,10 @@ export function preloadRest(user: Pick<PublicUser, "role">): () => void {
     for (const [place, part] of OWN_CODE) {
       await idle();
       if (place !== "item" && (place !== "admin" || user.role === "admin") && moduleOn(`/${place}`)) await part.preload();
+    }
+    for (const { feature, part } of featurePlaces) {
+      await idle();
+      if (featureOnAnywhere(feature)) await part.preload();
     }
   }, 1_500);
   return () => clearTimeout(timer);

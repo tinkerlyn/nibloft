@@ -13,6 +13,7 @@ import { captureContentAccess, contentLinkEvents } from "../lib/content-access";
 import { keys, useFavorites, useRefreshPages, useSharedPages, useWorkspacePages, useWorkspaces } from "../lib/queries";
 import { useSession } from "../lib/session";
 import { pageTitle } from "../lib/tree";
+import { FeatureLinks } from "./FeatureLinks";
 import { DRAG_TYPE, FAVORITE_TYPE, PageTree } from "./PageTree";
 import { TabBar, useTabsSync } from "./TabBar";
 import { PendingSpaceMoveDialog, readDraggedSpace, type PendingSpaceMove } from "./SpaceMove";
@@ -439,6 +440,7 @@ function WorkspaceSection({ workspace, reorderable, label }: { workspace: Worksp
       {pending && <PendingSpaceMoveDialog move={pending} onClose={() => setPending(null)} />}
       {importing && createPortal(<FileImportDialog workspaceId={workspace.id} onClose={() => setImporting(false)} />, document.body)}
       <div hidden={collapsed} className="pl-3">
+        <FeatureLinks workspace={workspace} />
         {pages.data && <PageTree pages={pages.data} workspaceId={workspace.id} editable={canEdit} />}
       </div>
     </div>

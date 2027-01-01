@@ -649,7 +649,8 @@ To report a vulnerability, see [SECURITY.md](../SECURITY.md).
 - **Deletions and spaces**: pages moved to the trash, restored or deleted for good, spaces created, emptied or deleted.
 - **Exports and backups**: pages and spaces exported, the full backup downloaded, a backup started by hand.
 - **Settings**: changes in Security, E-mail, SSO, automatic backups and plugins (the names of the settings changed,
-  never the passwords or keys), SCIM tokens made or removed.
+  never the passwords or keys), [features of a space](PLUGINS.md#features-for-spaces) switched on or off there, SCIM tokens made
+  or removed.
 
 Each line has the person (their name is kept after their account is deleted), what the action was about (a page's
 title, a person, a space), a few facts (the role given, the settings changed) and the visitor's address (see
