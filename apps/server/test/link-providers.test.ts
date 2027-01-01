@@ -126,14 +126,15 @@ async function tab(who: Client) {
   return take;
 }
 
-beforeEach(async () => {
+beforeEach(() => begin());
+async function begin(more: Record<string, Forge> = {}) {
   vi.useFakeTimers({ toFake: ["Date"], now: new Date("2027-01-10T10:00:00Z") });
   web.asked = [];
   web.answer = async () => "<title>The page</title>";
   free = forge("free");
   owned = forge("owned");
   calls = { routes: [], rounds: [], delivered: [], linkProviders: [owned] };
-  app = await makeProbeApp(calls, [MANIFEST], [], [free]);
+  app = await makeProbeApp(calls, [MANIFEST], [], [free, ...Object.values(more)]);
   warned.length = 0;
   app.log.warn = ((one: unknown) => void warned.push(one)) as typeof app.log.warn;
   boris = await setupAdmin(app);
@@ -145,7 +146,7 @@ beforeEach(async () => {
   ok(await boris.patch("/api/admin/plugins/probe", { enabled: true }));
   await turn(a, true);
   await round();
-});
+}
 afterEach(async () => {
   await app.close();
   vi.useRealTimers();
@@ -411,7 +412,7 @@ describe("rounds", () => {
   });
 
   it("don't exist without a provider", async () => {
-    const plain = await makeApp();
+    const plain = await makeApp(undefined, {}, { spaceFeatures: [] });
     const every = vi.spyOn(globalThis, "setInterval");
     plain.linkProviders.start();
     expect(every).not.toHaveBeenCalled();
@@ -571,6 +572,24 @@ describe("a provider that fails", () => {
       ],
       [["Title of b", "PR #undefined · Not done"]],
     ]);
+  });
+
+  it("holds up none of its other connections in the space, and asks for each by itself", async () => {
+    await app.close();
+    const split = forge("split", { apart: (reference) => reference.split("#")[0]! });
+    split.says = (found) => {
+      if (found[0]!.reference.startsWith("o/bad")) throw new SlowDown(3600);
+      return found.map(({ reference }) => ({ reference, state: "open", title: reference }));
+    };
+    await begin({ split });
+    const item = await row();
+    for (const url of ["o/bad/pull/1", "o/good/pull/1", "o/bad/pull/2", "o/good/pull/2"]) await add(item, `https://split.example/${url}`);
+    await round();
+    expect(split.asked.every(({ references: asked }) => new Set(asked.map((one) => one.split("#")[0])).size === 1)).toBe(true);
+    expect((await shown(item)).map(([title]) => title)).toEqual([null, "o/good#1", null, "o/good#2"]);
+    split.asked.length = 0;
+    await after(16 * MINUTE);
+    expect(references(split).sort()).toEqual(["o/good#1", "o/good#2"]);
   });
 
   it("is left alone as long as it asks, and a day at most", async () => {

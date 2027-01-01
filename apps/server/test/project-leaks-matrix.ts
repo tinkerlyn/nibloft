@@ -750,6 +750,8 @@ export const aside: Record<string, string[]> = {
     "GET /api/auth/me/policy",
     "PUT /api/auth/me/sidebar",
     "GET /api/auth/me/teams",
+    "GET /api/auth/me/github-tokens",
+    "DELETE /api/auth/me/github-tokens/:connectionId",
     "GET /api/auth/mobile-step-up/request",
     "GET, POST /api/auth/passkeys",
     "PATCH, DELETE /api/auth/passkeys/:id",
@@ -928,6 +930,10 @@ export const aside: Record<string, string[]> = {
     "DELETE /api/features/product_management/setups/:setupId",
   ),
   "Numbers of the items that the reader may read (tracker-setup-rights.test.ts)": routes("GET /api/features/product_management/progress/:pageId"),
+  "GitHub repositories of a space: which there are, for its members, the rest for its owners (github.test.ts)": routes(
+    "GET, POST /api/features/product_management/spaces/:spaceId/github",
+    "PATCH, DELETE /api/features/product_management/github/:connectionId",
+  ),
   "Whether a feature is on for a page, to whoever can read the page (space-features.test.ts)": routes("GET /api/features/product_management/on/:pageId"),
   "The app itself": routes(
     "GET /api/branding",

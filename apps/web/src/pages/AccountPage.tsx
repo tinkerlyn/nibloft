@@ -47,6 +47,7 @@ import { SsoMailbox } from "../components/SsoMailbox";
 import { startTour } from "../lib/onboarding";
 import { FileImportSection } from "../components/FileImport";
 import { AgentActivityList, ApiTokens, McpConnect } from "../components/ApiTokens";
+import { GitHubTokens } from "../components/GitHubTokens";
 import { ConnectedServices, useConnectedServices } from "../components/ConnectedServices";
 import { clearOfflineData } from "../lib/offline";
 import { useRefreshPages, useWorkspaces } from "../lib/queries";
@@ -167,6 +168,7 @@ function AccountSection({ id, user, services }: { id: string; user: PublicUser; 
           <Section title={t("account.sessions.title")}>
             <DeviceSessions />
           </Section>
+          <GitHubTokens />
         </>
       );
     case "language":

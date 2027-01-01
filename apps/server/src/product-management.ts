@@ -6,6 +6,7 @@ import { audit } from "./audit.js";
 import { requestChange } from "./change-context.js";
 import type { DbLike } from "./db/index.js";
 import { trackers, workspaces } from "./db/schema.js";
+import { gitHubNotices, gitHubOf, gitHubRoutes } from "./github.js";
 import { notFound, parseBody } from "./http.js";
 import { recordChanges } from "./row-changes.js";
 import type { FeatureUse, SpaceFeature, Thing } from "./space-features.js";
@@ -22,7 +23,10 @@ import {
   trackersIn,
 } from "./trackers.js";
 
-/** The feature "Product management" of a space: its trackers (trackers.ts), their settings, and setting them up (tracker-setup.ts). */
+/**
+ * The feature "Product management" of a space: its trackers (trackers.ts), their settings, and setting them up (tracker-setup.ts); and GitHub
+ * repositories (github.ts).
+ */
 
 const tracker: Thing = (db, id) => db.select({ workspaceId: trackers.workspaceId }).from(trackers).where(eq(trackers.id, id)).get()?.workspaceId;
 
@@ -162,5 +166,10 @@ export const productManagement: SpaceFeature = {
       role: "viewer",
       handler: (use, req) => ({ progress: partProgress(req.server.db, use.userId, (req.params as { pageId: string }).pageId) }),
     },
+    ...gitHubRoutes,
   ],
+  jobs: (app) => [gitHubOf(app).job],
+  timers: (app) => [gitHubOf(app).timer],
+  notices: gitHubNotices,
+  linkProviders: (app) => [gitHubOf(app).provider],
 };

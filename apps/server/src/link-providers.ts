@@ -31,6 +31,11 @@ export interface LinkProvider {
   kinds: Readonly<Record<string, (reference: string) => string>>;
   /** All states there are. An answer with any other is refused. */
   states: Readonly<Record<string, { label: () => string; tone: WebLinkTone }>>;
+  /**
+   * For one with several connections in a space: by which of them it reads this thing. Those of each are asked about by themselves, and
+   * one that fails or is told to wait holds up none of the others. Left out: one for all.
+   */
+  apart?: (reference: string) => string;
   /** Milliseconds from one look at a link to the next. A quarter of an hour if not said, a minute at least. */
   every?: number;
   /**
@@ -99,7 +104,7 @@ type Log = Record<"warn" | "error", (obj: unknown, msg?: string) => void>;
 type News = Pick<Partial<typeof externalLinks.$inferInsert>, "title" | "kind" | "data"> & { state: string };
 
 /**
- * One host in one space: what fails, waits and is asked by itself, so that it holds up nothing else. It is kept after a failure until
+ * One host in one space, or one connection to it there (`apart`): what fails, waits and is asked by itself, so that it holds up nothing else. It is kept after a failure until
  * those asked about then had their turn, one at a time: it may be a single one that the provider can't answer.
  */
 interface Unit {
@@ -508,7 +513,7 @@ export class LinkProviders {
     >;
     for (const { reference, kind, address, workspaceId } of waiting) {
       const host = hostOf(address);
-      const key = `${workspaceId} ${host}`;
+      const key = `${workspaceId} ${host} ${provider.apart?.(reference) ?? ""}`;
       met.add(key);
       const unit = units.get(key);
       if (full.has(host) || (unit && (unit.running || unit.until > now))) continue;

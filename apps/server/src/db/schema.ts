@@ -14,10 +14,12 @@ import {
   uniqueIndex,
 } from "drizzle-orm/sqlite-core";
 import type { CoverCredit, FeatureNoticePrefs, Locale, ReactionSign, WatchNoticeKind, WatchPrefs, WatchReason } from "@nibloft/shared";
+import type { GitHubProblem } from "@nibloft/shared/github";
 import type { PresentationDocument } from "@nibloft/shared/presentation";
 import type { EndedBy, TrackerMeaning } from "@nibloft/shared/trackers";
 import type { SetupKind, SetupStepName, SetupStepState } from "@nibloft/shared/tracker-setup";
 import type { ProseMirrorNode } from "../collab.js";
+import type { GitHubReading } from "../github.js";
 import type { HistoryRetentionPreview } from "../history-retention.js";
 import type { NoticeContent } from "../notices.js";
 import type { PolicyFeatures, PolicyLimits } from "../policy.js";
@@ -1152,6 +1154,97 @@ export const trackerSetups = sqliteTable(
       .$defaultFn(() => new Date()),
   },
   (t) => [index("tracker_setups_workspace_idx").on(t.workspaceId)],
+);
+
+/** GitHub repositories connected with a space by a token (github.ts). Without a line in `github_tokens` one rests, and its links keep their state. */
+export const githubConnections = sqliteTable(
+  "github_connections",
+  {
+    id: text("id").primaryKey(),
+    workspaceId: text("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    /** GitHub's number for it, which stays when it is renamed. */
+    repositoryId: integer("repository_id").notNull(),
+    /** "acme/website", and the names it had here before, in lower case. */
+    name: text("name").notNull(),
+    formerNames: text("former_names", { mode: "json" }).$type<string[]>().notNull().default([]),
+    defaultBranch: text("default_branch").notNull(),
+    private: integer("private", { mode: "boolean" }).notNull(),
+    /** False: links show number and state only. */
+    titles: integer("titles", { mode: "boolean" }).notNull(),
+    /** Every change of a pull request up to this moment of GitHub's was read. Null: the first look isn't over. */
+    readUntil: integer("read_until", { mode: "timestamp_ms" }),
+    /** Of the first page of the list as it was then. */
+    etag: text("etag"),
+    /** What is half read: where to go on after a stop. */
+    reading: text("reading", { mode: "json" }).$type<GitHubReading>().notNull().default({}),
+    /** When all open ones were last looked at. */
+    openCheckedAt: integer("open_checked_at", { mode: "timestamp_ms" }),
+    askedAt: integer("asked_at", { mode: "timestamp_ms" }),
+    answeredAt: integer("answered_at", { mode: "timestamp_ms" }),
+    problem: text("problem").$type<GitHubProblem>(),
+    /** In a row. */
+    failures: integer("failures").notNull().default(0),
+    /** Nothing is asked before. */
+    pausedUntil: integer("paused_until", { mode: "timestamp_ms" }),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (t) => [uniqueIndex("github_connections_repository_idx").on(t.workspaceId, t.repositoryId)],
+);
+
+/** The secret of each connection. It belongs to who entered it, and goes with their account. */
+export const githubTokens = sqliteTable(
+  "github_tokens",
+  {
+    connectionId: text("connection_id")
+      .primaryKey()
+      .references(() => githubConnections.id, { onDelete: "cascade" }),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    /** Encrypted (secrets.ts). */
+    token: text("token").notNull(),
+    /** Null: GitHub didn't say. */
+    expiresAt: integer("expires_at", { mode: "timestamp_ms" }),
+    /** Which end of it the owners were told of beforehand. */
+    warnedOf: integer("warned_of", { mode: "timestamp_ms" }),
+  },
+  (t) => [index("github_tokens_user_idx").on(t.userId)],
+);
+
+/** What GitHub said of pull requests, and of issues that a link leads to. Titles and descriptions are here whatever `titles` says: nothing sends them. */
+export const githubItems = sqliteTable(
+  "github_items",
+  {
+    connectionId: text("connection_id")
+      .notNull()
+      .references(() => githubConnections.id, { onDelete: "cascade" }),
+    /** Pull requests and issues of a repository are counted together. */
+    number: integer("number").notNull(),
+    kind: text("kind", { enum: ["pull", "issue"] }).notNull(),
+    title: text("title").notNull(),
+    description: text("description").notNull(),
+    open: integer("open", { mode: "boolean" }).notNull(),
+    /** Of a closed issue: "completed", "not_planned"… */
+    reason: text("reason"),
+    // Of pull requests only. `fork`: its branch is in another repository.
+    draft: integer("draft", { mode: "boolean" }).notNull().default(false),
+    branch: text("branch"),
+    base: text("base"),
+    fork: integer("fork", { mode: "boolean" }).notNull().default(false),
+    // Times of GitHub's.
+    createdAt: integer("created_at", { mode: "timestamp_ms" }),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
+    closedAt: integer("closed_at", { mode: "timestamp_ms" }),
+    mergedAt: integer("merged_at", { mode: "timestamp_ms" }),
+    /** When it was last seen in an answer, and the ETag of an answer about it alone. */
+    seenAt: integer("seen_at", { mode: "timestamp_ms" }).notNull(),
+    etag: text("etag"),
+  },
+  (t) => [primaryKey({ columns: [t.connectionId, t.number] }), index("github_items_open_idx").on(t.connectionId, t.open)],
 );
 
 /** What a plugin keeps for one user (e.g. their account on another service), encrypted. */

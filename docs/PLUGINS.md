@@ -232,6 +232,10 @@ contract ([trackers](TRACKER_CONTRACTS.md#trackers), [setting one up](TRACKER_CO
 It has one [place](#places-in-the-web-app), **Trackers**, and one section, `progress`, on the page of a project, a sprint or a
 release.
 
+Owners can also connect repositories on GitHub with a token that may only read, so that links to pull requests and issues show their
+state: [for people](DATABASES.md#github-repositories), [for code](TRACKER_CONTRACTS.md#github-repositories). Nibloft then asks
+`api.github.com` every three minutes, and nothing else.
+
 ### Making a feature for spaces
 
 Like a module, it has a folder in `apps/server/plugins/` with only a `manifest.json`, here with `"scope": "space"`:

@@ -20,6 +20,7 @@ import { scopeAllows } from "../api-tokens.js";
 import { requireTeamSession } from "../auth/team-session.js";
 import type { DbLike } from "../db/index.js";
 import { HttpError, notFound, parseBody, requireUser } from "../http.js";
+import { gitHubOf } from "../github.js";
 import { getPageRole, getWorkspaceRole, requireWorkspaceRole } from "../permissions.js";
 import { resolvePageType } from "@nibloft/shared";
 import { listWorkspacePages, toSummary } from "../pages.js";
@@ -294,6 +295,7 @@ export const workspaceRoutes: FastifyPluginAsync = async (app) => {
         .where(and(eq(workspaceGroupMembers.workspaceId, req.params.id), eq(workspaceGroupMembers.groupId, req.params.groupId)))
         .run().changes;
       if (removed) {
+        gitHubOf(app).forgetLeavers(db);
         auditWorkspaceWrite(db, req, {
           action: "workspace.member_removed",
           target: spaceTarget(ws),
@@ -357,6 +359,7 @@ export const workspaceRoutes: FastifyPluginAsync = async (app) => {
         .where(and(eq(workspaceMembers.workspaceId, req.params.id), eq(workspaceMembers.userId, req.params.userId)))
         .run().changes;
       if (removed) {
+        gitHubOf(app).forgetLeavers(db);
         auditWorkspaceWrite(db, req, {
           action: "workspace.member_removed",
           target: spaceTarget(getWorkspace(db, req.params.id)!),
