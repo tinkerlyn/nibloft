@@ -82,14 +82,18 @@ const storeImage = async (pageId: string) => {
 };
 const databaseBlock = (pageId: string, linkId: string) => ({ type: "databaseBlock", attrs: { pageId, linked: true, linkId } });
 
+/** The budgets in `roadmap`. Answers are searched for them, so they have more digits than an id has in a row: no id contains one by chance. */
+const BUDGET = 4242424242424;
+const HIDDEN_BUDGET = 7777777777777;
+
 /** Tasks with a public flag and a budget: the first view hides both, and shows only the public ones. */
 async function roadmap(parentId: string | null = null) {
   const db = await createDb("Roadmap", parentId);
   const open = await addProp(db.id, "Shown", "checkbox");
   const budget = await addProp(db.id, "SecretBudget", "number");
   const stage = await addProp(db.id, "Stage", "select", { options: [{ id: "now", name: "Now", color: "blue" }] });
-  const pub = await addRow(db, "Dark mode", { [open.id]: true, [budget.id]: 4242, [stage.id]: "now" });
-  const hidden = await addRow(db, "Buy a rival", { [open.id]: false, [budget.id]: 777777, [stage.id]: "now" });
+  const pub = await addRow(db, "Dark mode", { [open.id]: true, [budget.id]: BUDGET, [stage.id]: "now" });
+  const hidden = await addRow(db, "Buy a rival", { [open.id]: false, [budget.id]: HIDDEN_BUDGET, [stage.id]: "now" });
   const view = db.views[0]!.id;
   const config: ViewConfig = {
     columns: [open, budget].map((p) => ({ propertyId: p.id, hidden: true })),
@@ -117,7 +121,7 @@ describe("a public link to a database", () => {
     expect(database.views.map((v) => v.id)).toEqual([r.view]);
     expect(database.views[0]!.rowIds).toEqual([r.pub.id]);
     expect(database.rows[0]!.values[r.stage.id]).toBe("now");
-    for (const secret of ["Buy a rival", "SecretBudget", "4242", "Internal", r.hidden.id, r.budget.id, r.open.id, await boris.id()])
+    for (const secret of ["Buy a rival", "SecretBudget", String(BUDGET), "Internal", r.hidden.id, r.budget.id, r.open.id, await boris.id()])
       expect(body).not.toContain(secret);
   });
 
@@ -144,7 +148,7 @@ describe("a public link to a database", () => {
     }
     const page = await anon.get(`/api/public/${token}/pages/${r.pub.id}`);
     expect(page.json().page.row.properties.map((p: DatabaseProperty) => p.id)).toContain(r.stage.id);
-    expect(page.body).not.toMatch(/SecretBudget|4242/);
+    for (const secret of ["SecretBudget", String(BUDGET)]) expect(page.body).not.toContain(secret);
   });
 
   it("doesn't serve a file kept only in a hidden column", async () => {
@@ -183,7 +187,7 @@ describe("a public link to a database", () => {
     const link = await publish(r.db.id, { views: { [r.db.id]: [r.view, costs] } });
     const { database } = await read(link.token, r.db.id);
     const values = Object.fromEntries(database.rows.map((x) => [x.title, x.values[r.budget.id]]));
-    expect(values).toEqual({ "Dark mode": undefined, "Buy a rival": 777777 });
+    expect(values).toEqual({ "Dark mode": undefined, "Buy a rival": HIDDEN_BUDGET });
     expect(database.views.map((v) => v.rowIds)).toEqual([[r.pub.id], [r.hidden.id]]);
     expect((await anon.get(`/api/public/${link.token}/pages/${r.pub.id}`)).body).not.toContain("SecretBudget");
   });
@@ -282,7 +286,7 @@ describe("relations, rollups and formulas", () => {
     const { database, body } = await read(token, projects.id);
     const row = database.rows[0]!;
     expect(row.values[rel.id]).toEqual([tasks.pub.id]);
-    expect(row.values[sum.id]).toMatchObject({ value: 4242 });
+    expect(row.values[sum.id]).toMatchObject({ value: BUDGET });
     expect(row.values[count.id]).toMatchObject({ value: 1 });
     expect(Object.keys(database.related)).toEqual([tasks.pub.id]);
     // The formula's text and the rollup's target would name columns that are not published.
@@ -332,7 +336,7 @@ describe("a public link to a page with databases", () => {
     });
     const placed = await read(link.token, r.db.id, `?page=${page}&block=b1`);
     expect(placed.database.rows.map((x) => x.title)).toEqual(["Buy a rival"]);
-    expect(placed.body).not.toMatch(/SecretBudget|777777/);
+    for (const secret of ["SecretBudget", String(HIDDEN_BUDGET)]) expect(placed.body).not.toContain(secret);
     expect((await read(link.token, r.db.id)).database.rows.map((x) => x.title)).toEqual(["Dark mode"]);
     expect(await status(`/api/public/${link.token}/pages/${r.hidden.id}`)).toBe(200);
     expect(own).toBeTruthy();
@@ -369,7 +373,7 @@ describe("a public link to a page with databases", () => {
     const r = await roadmap();
     const { token } = await publish(r.hidden.id);
     const get = async () => (await anon.get(`/api/public/${token}/pages/${r.hidden.id}`)).json().page;
-    expect((await get()).row.values[r.budget.id]).toBe(777777);
+    expect((await get()).row.values[r.budget.id]).toBe(HIDDEN_BUDGET);
     await boris.patch(`/api/pages/${r.hidden.id}`, { propertiesView: "hidden" });
     expect((await get()).row).toBeNull();
     expect(await status(`/api/public/${token}/databases/${r.db.id}`)).toBe(404);
@@ -603,7 +607,7 @@ describe("filters that stop working", () => {
   it("let no row through while the formula they read only gives errors", async () => {
     const r = await roadmap();
     const budget = await addProp(r.db.id, "Total", "formula", { expression: 'prop("SecretBudget") * 1' });
-    setView(r.view, { filters: [{ propertyId: budget.id, operator: "lt", value: 5000 }] });
+    setView(r.view, { filters: [{ propertyId: budget.id, operator: "lt", value: HIDDEN_BUDGET }] });
     const { token } = await publish(r.db.id);
     expect(await titles(token, r.db.id)).toEqual(["Dark mode"]);
     await boris.delete(`/api/databases/${r.db.id}/properties/${r.budget.id}`);
@@ -738,7 +742,7 @@ describe("linked views in the content visitors get", () => {
       for (const names of views) expect(names).toEqual(["Everything"]);
       for (const names of rows) expect(names).toEqual(["Dark mode"]);
       expect(views).toHaveLength(id === page ? 1 : 2);
-      expect(JSON.stringify(databases)).not.toMatch(/SecretBudget|4242|777777|Buy a rival/);
+      for (const secret of ["SecretBudget", String(BUDGET), String(HIDDEN_BUDGET), "Buy a rival"]) expect(JSON.stringify(databases)).not.toContain(secret);
       expect(JSON.stringify(databases)).not.toContain(r.budget.id);
     }
     // The name of the block is worth nothing on a page that doesn't show it, nor is the hidden page's id.

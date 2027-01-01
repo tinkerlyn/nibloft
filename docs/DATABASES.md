@@ -51,7 +51,7 @@ themselves aren't listed among the properties; tables show them as before.
   cancelled. Unless you choose one, it stays as it is.
 - People who can only read the database see the links without a way to change them. Links to rows that you can't open
   aren't shown, and nothing says that there are any.
-- **On the iPad** the section is the same, at the end of the properties, and all of it works without a connection: links
+- **On the iPad** the section is the same, in the place that the [arrangement of the page](#customising-the-page-of-a-row) gives it, and all of it works without a connection: links
   are added and removed, new items are made with their link, and both rows show it at once. A new item gets its key when it
   is sent. Without a connection, **Link item** finds the rows that are on the iPad and says so if there may be others. If the
   server refuses a change later, it is under "Changes not sent" with the reason.
@@ -179,8 +179,7 @@ the person responsible and the due date. The columns can have any name.
 - The iPad app has the same dialog, also without a connection. If somebody chose other columns in the meantime, yours wait
   under "Changes not sent", with both versions, and nothing changes until you decide. Until your choice has reached the server,
   the iPad doesn't let you change those columns in other ways, such as their names or options.
-- The three columns decide [what people are told](#watching-items-and-what-you-are-told). The iPad app doesn't show these
-  notifications yet.
+- The three columns decide [what people are told](#watching-items-and-what-you-are-told), in the browser and in the iPad app.
 
 ## Watching items, and what you are told
 
@@ -260,7 +259,8 @@ back as plain text, and it stays that way. You can also find the item with "@", 
 The link follows the item: a new title, another status or the key it gets in another project show at once. The item lists
 the page under its backlinks. Keys work the same way in comments. Someone who can't read the item sees that there is a link, but not its key, title or status.
 A key of no item you can read stays plain text, and so do keys in small letters and keys in code. The iPad app
-shows such a link with the item's title.
+shows such links the same way. In the text of a page there, a key doesn't become a link by itself: the item is offered under the key you
+type or paste, if its database is on that iPad, and a tap makes the link.
 
 ## Customising the page of a row
 
