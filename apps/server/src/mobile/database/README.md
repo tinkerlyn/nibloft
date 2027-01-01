@@ -1,6 +1,6 @@
 # iPad database projection
 
-A device can mirror one database, one linked placement, or one shared row. Discovery advertises `operations.database.projection` and `operations.database.deltas` at contract version 2, `operations.database.people` for the person picker's directory, and `operations.database.membership` for the rows and order of saved views a device cannot evaluate itself.
+A device can mirror one database, one linked placement, or one shared row. Discovery advertises `operations.database.projection` and `operations.database.deltas` at contract version 4, `operations.database.people` for the person picker's directory, and `operations.database.membership` for the rows and order of saved views a device cannot evaluate itself.
 
 | Method | Route | Area | Scope | Online | Notes |
 | --- | --- | --- | --- | --- | --- |

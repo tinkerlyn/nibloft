@@ -4,7 +4,8 @@ How TestFlight builds are made without GitHub Actions. The route dates from the 
 13 December 2026) and has been used for every build since. The release tags record which build carries a release:
 `pnpm release status` shows the last one, and App Store Connect has them all (see [Checking a build](#checking-a-build)).
 
-App Store Connect app `6846831630`, bundle `com.nibloft.app`, team `9S24SW2P8H`.
+The bundle is `com.nibloft.app`. `<team id>` and `<app id>` below stand for the Apple team and the app in App Store Connect; the
+`testflight` profiles in `eas.json` name both.
 
 ## Settings
 
@@ -12,7 +13,7 @@ Every step that reads the Expo config needs these variables, `eas submit` includ
 `dev.nibloft.ipad`, and `eas submit` then registers that identifier and creates an App Store Connect app for it.
 
 ```sh
-export NIBLOFT_IOS_BUNDLE_ID=com.nibloft.app NIBLOFT_APPLE_TEAM_ID=9S24SW2P8H \
+export NIBLOFT_IOS_BUNDLE_ID=com.nibloft.app NIBLOFT_APPLE_TEAM_ID=<team id> \
   NIBLOFT_IOS_ASSOCIATED_DOMAINS=nibloft.com NIBLOFT_IOS_WEBCREDENTIALS_DOMAINS=app.nibloft.com \
   EXPO_PUBLIC_NIBLOFT_ALLOW_CUSTOM_SCHEME=false \
   NIBLOFT_IOS_BUILD_NUMBER=<next build number> \
@@ -27,6 +28,28 @@ you start (see [Checking a build](#checking-a-build)). The version comes from `p
 that commit, without it the repository (`scripts/build-source.cjs`). Export it in the checkout you build from, with that
 commit checked out and no changes. In the scratch copy used for `eas credentials`, which is not a git repository, keep the
 value exported before.
+
+### Push notifications
+
+The settings above make a build **without** push: the app then says "This build has no push notifications" in its settings, and its
+inbox works as usual. Every build up to 20 was made like this. A build with push needs more:
+
+- a running [push relay](../../push-relay/docs/runbook.md) and these three variables in every step, all of them or none:
+
+  | Variable | Value |
+  | --- | --- |
+  | `NIBLOFT_PUSH_RELAY_ORIGIN` | the relay's address, `https://` and the host name only |
+  | `NIBLOFT_PUSH_APNS_TOPIC` | the bundle, the same as `NIBLOFT_IOS_BUNDLE_ID` |
+  | `NIBLOFT_PUSH_APNS_ENVIRONMENT` | `production` for TestFlight and the App Store, `sandbox` for development builds |
+
+- the **Push Notifications** capability on the App ID at Apple;
+- a **new provisioning profile**, made after that and with `aps-environment` in it. The one used so far doesn't have it, and the
+  export would fail with it. Look at the entitlements of the exported app as described under
+  [Export](#export-sign-with-the-local-distribution-certificate-not-cloud-signing): `aps-environment` must be `production`.
+
+A server sends pushes only if `MOBILE_PUSH_RELAY_ORIGIN` names the same relay.
+
+### pnpm and the locale
 
 `pnpm` must be on `PATH` for Xcode's bundling phase, because it generates the licence notices. Shells started by
 scripts and agents often lack it even when an interactive terminal has it. Put a shim first on `PATH` if needed:
@@ -50,11 +73,20 @@ NODE_ENV=production npx expo prebuild --platform ios --no-install && (cd ios && 
 cd ios
 NODE_ENV=production xcodebuild -workspace Nibloft.xcworkspace -scheme Nibloft -configuration Release \
   -destination generic/platform=iOS -archivePath "$SCRATCH/Nibloft.xcarchive" -derivedDataPath "$SCRATCH/dd" \
-  -allowProvisioningUpdates CODE_SIGN_STYLE=Automatic DEVELOPMENT_TEAM=9S24SW2P8H archive
+  -allowProvisioningUpdates CODE_SIGN_STYLE=Automatic DEVELOPMENT_TEAM="$NIBLOFT_APPLE_TEAM_ID" archive
 ```
 
 A derived-data path of its own keeps the build's intermediate files (several gigabytes) in one folder you can delete
 afterwards. Check `CFBundleVersion` in the archived app's `Info.plist` before going on.
+
+Look at the app's icon as well, before you upload anything. Builds 2 to 19 went out with a blank white one, because the
+configuration named none, and no step fails for that. The icon is `apps/mobile/assets/icon.png`, named as `icon` in `app.config.ts`.
+Xcode puts the iPad's size of it into the app; this should show the Nibloft logo:
+
+```sh
+sips -s format png "$SCRATCH/Nibloft.xcarchive/Products/Applications/Nibloft.app/AppIcon76x76@2x~ipad.png" --out "$SCRATCH/icon.png"
+open "$SCRATCH/icon.png"
+```
 
 Then run the release check on the archived app, from `apps/mobile` with the settings above exported:
 
@@ -81,16 +113,16 @@ let the next build generate it again. The archive in `$SCRATCH` is all the expor
 ## Export: sign with the local distribution certificate, not cloud signing
 
 Do not export with `signingStyle` `automatic`. Xcode's cloud-managed distribution signing writes each framework's
-designated requirement with the certificate name in decomposed Unicode (`a` + U+0301 in "Balázs Pári"), while the
-certificate itself is composed (U+00E1). The frameworks then fail `codesign --verify --strict`, and App Store Connect
-rejects the upload after processing with ITMS-90035 "Invalid Signature" (build 1). `eas submit` still reports success;
-the rejection appears only in the upload's state and in Apple's email.
+designated requirement with the certificate name in decomposed Unicode (a letter with an accent as two characters, such as
+`a` + U+0301), while the certificate itself has it composed (U+00E1). The frameworks then fail
+`codesign --verify --strict`, and App Store Connect rejects the upload after processing with ITMS-90035 "Invalid
+Signature" (build 1). `eas submit` still reports success; the rejection appears only in the upload's state and in Apple's email.
 
 Export with the EAS-managed distribution certificate and profile instead.
 
 1. **Download them** with `eas credentials -p ios` → credentials.json → Download, in a scratch copy of `apps/mobile`
-   (`app.config.ts`, `package.json`, `eas.json`, `release/`, `scripts/`, `plugins/` and a symlink to `node_modules`)
-   with the settings above exported. Answer the "log in to your Apple account?" question with `n` alone: a following
+   (`app.config.ts`, `package.json`, `eas.json`, `assets/`, `release/`, `scripts/`, `plugins/` and a symlink to
+   `node_modules`) with the settings above exported. Answer the "log in to your Apple account?" question with `n` alone: a following
    Enter is read by the next menu and opens Build Credentials. That submenu has Delete entries next to the ones you
    might be aiming for, so when you drive the menu from a script, read the highlighted (`❯`) line before every Enter
    rather than sending a fixed sequence of arrow keys. Never delete or revoke a certificate or profile.
@@ -159,18 +191,18 @@ Store Connect's iris API, using `@expo/apple-utils` (a dependency of eas-cli) wi
 username passed in.
 
 When the saved session has expired, `loginAsync` signs in again with the password that EAS stored in the Mac's Keychain.
-For builds 17 to 19 this needed no two-factor code. Apple may still ask for one, and then the account's owner has to be
-there. For build 19 the first attempt failed with "The first argument must be of type string or an instance of Buffer…
-Received undefined", and the same call worked about a minute later. If you see that error, try once more before looking
+So far this has needed no two-factor code. Apple may still ask for one, and then the account's owner has to be
+there. The first attempt can fail with "The first argument must be of type string or an instance of Buffer…
+Received undefined", while the same call works about a minute later. If you see that error, try once more before looking
 for another cause.
 
 - Give the client full URLs, `https://appstoreconnect.apple.com/iris/v1/...`. A bare `/v1/...` path goes to
   `localhost:80`.
-- `GET /v1/builds?filter[app]=6846831630&sort=-uploadedDate` lists the builds with their `processingState`
+- `GET /v1/builds?filter[app]=<app id>&sort=-uploadedDate` lists the builds with their `processingState`
   (`PROCESSING`, then `VALID`). A new build can be missing from this list until Apple has finished processing it; until
-  then only its record in `buildUploads` shows it, as `PROCESSING`. Processing usually takes 2 to 9 minutes, but took
-  about 25 for build 19, so a long wait alone is not a fault.
-- `GET /v1/apps/6846831630/buildUploads` has each upload's errors and warnings, such as ITMS-90035. Every upload also
+  then only its record in `buildUploads` shows it, as `PROCESSING`. Processing usually takes 2 to 9 minutes, but has
+  taken about 25, so a long wait alone is not a fault.
+- `GET /v1/apps/<app id>/buildUploads` has each upload's errors and warnings, such as ITMS-90035. Every upload also
   leaves a record in `AWAITING_UPLOAD` without a date. Sorted by `-uploadedDate`, those come first and can fill the whole
   page: use a high `limit` and keep only the records that have an `uploadedDate`.
 - `GET /v1/builds/<id>/buildBetaDetail` gives the internal and external beta state (`IN_BETA_TESTING`,

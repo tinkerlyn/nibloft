@@ -184,10 +184,12 @@ the person responsible and the due date. The columns can have any name.
 ## Watching items, and what you are told
 
 - **Assigned to you.** When somebody puts you into the column that the task list has as its assignee, you find it under
-  **Notifications** in the sidebar. An import tells you once how many items it gave you.
+  [**Notifications**](#the-inbox) in the sidebar. An import tells you once how many items it gave you.
 - **Watching.** The bell of a page or item turns watching on and off and shows who else watches. You are told about comments, and
   in a task list about changes of the status, the assignee and the due date. Several quick changes by one person are one
-  notification; your own never tell you anything.
+  notification, which comes five minutes after the first of them; your own never tell you anything.
+- **Reactions.** The author of a [comment](EDITOR.md#comments) is told of the reactions to it, also without watching the page.
+  All of them are one notification until it is read.
 - **Watching a view.** The bell beside the names of the views watches the one that is open. You are told when an item comes into it:
   a new one that fits its filter, or one that is changed so that it fits. One that was in it already tells you nothing, nor does
   one that fits only because time passes, because another item changed or because of who edited it last, nor when an option or a
@@ -197,11 +199,42 @@ the person responsible and the due date. The columns can have any name.
   once that you did, and can stop at any time. Somebody who had stopped watches again when they are added.
 - **By itself** you watch the items that you create, are assigned to, comment on or are mentioned in. **My account >
   Notifications** turns each of these off, for what happens from then on. An item you stopped watching stays that way.
-- **By e-mail**, if the server can send any: the same page has a switch for each kind. Items assigned to you are on, comments
-  and changes of what you watch are off until you turn them on.
+- **By e-mail**, if the server can send any: the same page has a switch for each of five kinds. Items assigned to you, mentions,
+  replies in threads you take part in, and reminders are on. Comments and changes of what you watch are off until you turn them on;
+  new items in a view you watch, being added by somebody, and reactions to your comments on pages you watch belong to this kind
+  too.
 
-What you can't read any more isn't told, neither in Nibloft nor by e-mail. What a view shows is judged with the rights of the person
-who watches it.
+What you can't read any more isn't told, neither in Nibloft nor by e-mail or push. What a view shows is judged with the rights of the
+person who watches it.
+
+### The inbox
+
+**Notifications** in the sidebar has all of it in one list, together with mentions, replies and reminders, grouped by page or item.
+
+- **Open**, **Later** and **Done** are its three lists. A notification counts as read once you have seen it there. A reminder stays
+  unread until it is done or put off.
+- **Remind me later** puts a notification off: for an hour, until this evening, tomorrow morning or Monday morning. It is then back
+  under **Open**, unread. **Bring back now** ends the wait.
+- **Done** takes it off the list; **Move read ones to Done** does so for all you have read. They are kept under **Done** for a while.
+
+On the iPad, **Notifications** has the same notifications and the same three lists, and pages, items and views have the bell. Reading,
+putting off, marking as done, watching and the settings also work without a connection and are sent later. Adding other people needs the
+connection.
+
+### Push notifications on the iPad
+
+The iPad app can show a push for the same five kinds as the e-mails. This works only if all of this is in place:
+
+- somebody runs a **push relay** for the app ([runbook](../apps/push-relay/docs/runbook.md)): a service of its own, which passes the
+  pushes on to Apple;
+- the **app was built for that relay**. A build without one says "This build has no push notifications" in its settings. That is so
+  for the builds in TestFlight up to now;
+- the person running the Nibloft server has set `MOBILE_PUSH_RELAY_ORIGIN` to the same relay
+  ([setup](../apps/server/src/mobile/push/README.md#self-hosted-setup)). It is off by default.
+
+You then switch them on in the app, under **Settings › Notifications**: for the iPad, and for each kind. What you watch is off at first. The
+switches for each kind are also in the browser, under **My account > Notifications**. A push says only what kind it is, without names,
+titles or text; a tap opens the page or item in the app. Without all this, the notifications are still in the app's inbox.
 
 ## Links and the trash
 

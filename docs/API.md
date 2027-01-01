@@ -114,7 +114,7 @@ leave controls, focus cues and text contrast to the user's theme. Keep the actua
 | `DELETE /api/pages/:id/permanent` | With a session, purges a trashed page and its descendants. File mappings and surface bodies are removed with their pages. |
 | `GET /api/pages/:id/backlinks` | Pages that link to it, in their text or in a comment (`comment`). |
 | `GET /api/pages/:id/activity` | What happened to a database row, newest first, 50 entries at a time: changes, comments and edits of its text, as far as you may see them. `?filter=changes` or `comments` for one kind (`all` otherwise), and `?cursor=` with the `next` of the answer before for older ones; `next` is `null` at the end. `404` for pages that are no rows. |
-| `GET /api/pages/:id/links` | With a session, the pages its text links to: `{ "pages": [ … ], "unavailable": [ …ids ] }`. `unavailable` are those you can't read and those that are gone. |
+| `GET /api/pages/:id/links` | With a session, the pages its text links to: `{ "pages": [ … ], "unavailable": [ …ids ], "items": { "<id>": { "key", "status"? } } }`. `unavailable` are those you can't read and those that are gone or in the trash. `items` has the key and the status of those in `pages` that are database rows with a [key](#items-by-their-key). `?ids=` (separated by commas, 50 at most) asks for these pages instead of the ones in the text, for links written since. Documents only. |
 | `GET /api/pages/all` | Every page and database you can read, with its space, `path`, author and dates. |
 | `GET /api/pages/graph` | The same pages as `nodes`, and `links` between them: `child` (a subpage) or `link` (a link or mention in the content). `404` when the administrator switched the graph off. |
 | `GET /api/pages/:id/history` | Document versions. `GET /api/pages/:id/history/:versionId` reads one and `POST /api/pages/:id/history/:versionId/restore` restores it. All three refuse File, Notebook and Whiteboard. |
@@ -403,6 +403,12 @@ Two databases can use the same key, so there can be several matches. The number 
 a key too. No item: 404, also for one you can't read, in the trash or deleted. An old key is found only by people with a
 role on the whole database, or who may read the project it was given in.
 
+`GET /api/items/by-keys?keys=WEB-12,APP-3` is for keys written in a text: with a session, the items that up to 50 keys name, in one
+request. The answer is `{ "items": [{ "asked", "page", "item" }] }`: the key as you wrote it, the page (`id`, `title`, `icon`,
+`parentId`, `workspaceId`…) and what a link to it shows, `{ "key", "status"? }`, or `null`. Old keys find their item here too. A key
+is left out when it names nothing you can read, or several items; if only one of these has it as its present key, that one is given.
+More than 50 keys are refused (`400`). Each person can make 120 such requests a minute (`429` beyond that).
+
 `GET` and `PATCH /api/databases/:id/rows/:rowId`, and its `duplicate` and `move`, take a row's key in place of `:rowId`.
 `GET /api/search?q=WEB-12` puts that item first, with its `key` in the result; `q=WEB-1` also finds `WEB-10`, `WEB-11`…
 
@@ -626,7 +632,7 @@ gave. The signs are `thumbs_up`, `thumbs_down`, `heart`, `party`, `smile`, `conf
 | Request | What it does |
 | --- | --- |
 | `GET /api/pages/:id/comments` | The page's threads, open ones first, each with its `comments`. |
-| `GET /api/pages/:id/comments/links` | The pages that its comments link to, as far as you may see them: `pages`, `items` (key and status) and the ids that are `unavailable`. `?ids=` asks for up to 50 of them. |
+| `GET /api/pages/:id/comments/links` | With a session, the pages that its comments link to, as far as you may see them: `pages`, `items` (key and status) and the ids that are `unavailable`. `?ids=` asks for up to 50 of them. |
 | `POST /api/pages/:id/comments/files` | Sends a picture or a file for a comment (`multipart/form-data`, field `file`): `{ "file" }`. Needs the "commenter" role. |
 | `GET /api/comments/files/:id` | The picture (PNG, JPEG, GIF, WebP or AVIF; `?w=` as for attachments), or any other file as a download. `?download` always gives a download. |
 | `DELETE /api/comments/files/:id` | Deletes a file of yours that no comment has taken. |
@@ -654,6 +660,11 @@ A row is found by its cells as well as its title: searching `dupont` finds the i
 the snippet `Customer: Dupont · Status: Paid` and `"match": "cells"`. Text, number, select, status, person, link,
 e-mail, phone, file and ID columns are searched; computed ones (formulas, rollups) are not.
 
+**Order.** An item whose [key](#items-by-their-key) is searched comes first. The others are ordered by how well they match, and that
+depends only on the matches themselves, never on other pages: words in the title count most, then those in the cells of a row, then
+those in the text; a match is better the more often the words occur in it and the shorter it is. When more than 300 pages match (or
+files, or annotations), those with all the words in their title or file name come first, and then the newest. `limit` goes up to 50.
+
 Filters, as more parameters (each optional; with filters and no `q`, the most recently changed pages that match):
 
 | Parameter     | Keeps                                                                 |
@@ -671,7 +682,7 @@ Saved searches, the user's own: `GET /api/search/saved`, `POST /api/search/saved
 ## iPad catalog
 
 `GET /api/mobile/v1/catalog/snapshot` gives a device session the space and page
-structure it can access. Catalog operations require contract 2 and use the fixed `/api/mobile/v1` route prefix.
+structure it can access. Catalog operations require [contract 4](mobile/discovery.md) and use the fixed `/api/mobile/v1` route prefix.
 See the [catalog contract](../apps/server/src/mobile/catalog/README.md)
 for pagination, sidebar ordering and the change watermark.
 

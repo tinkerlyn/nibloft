@@ -1,6 +1,6 @@
 # iPad catalog snapshot
 
-`GET /api/mobile/v1/catalog/snapshot` requires a device access token. Discovery advertises `operations.catalog.snapshot` under catalog contract version 2. The server advertises contract 2 as both its minimum and maximum. The route prefix remains `/api/mobile/v1` for every negotiated contract. The route uses the S03 account-self scope, with the browser's shared-pages route as its guest policy.
+`GET /api/mobile/v1/catalog/snapshot` requires a device access token. Discovery advertises `operations.catalog.snapshot` under mobile contract 4. The server advertises contract 4 as both its minimum and maximum. The route prefix remains `/api/mobile/v1` for every negotiated contract. The route uses the S03 account-self scope, with the browser's shared-pages route as its guest policy.
 
 Omit `cursor` to start a snapshot. Send `nextCursor` as `cursor` until it is null. The optional `limit` is an integer from 1 to 500 and defaults to 500. The client can retry the same cursor or change the limit. Accumulate the entries until a full snapshot succeeds, then publish the new offline catalog. Every response includes the original watermark. The shared schemas are exported from `@nibloft/shared`.
 

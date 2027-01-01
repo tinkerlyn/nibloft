@@ -1,6 +1,6 @@
 # Mobile content administration
 
-Discovery advertises `operations.contentAdmin.history`, `templates`, `import` and `export` under contract 2. Device routes take a device bearer. The browser paths in the table are the policy and behavior references.
+Discovery advertises `operations.contentAdmin.history`, `templates`, `import` and `export` under contract 4. Device routes take a device bearer. The browser paths in the table are the policy and behavior references.
 
 ## Route inventory
 

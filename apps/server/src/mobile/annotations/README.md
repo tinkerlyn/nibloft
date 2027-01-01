@@ -1,6 +1,6 @@
 # Mobile File annotations
 
-The discovery flag is `operations.annotations.reconcile`. The negotiated contract stays at 2.
+The discovery flag is `operations.annotations.reconcile`. The negotiated contract is 4.
 All routes require a device bearer token. Use the catalog's current `incarnation` and the
 original file's `{ id, sha256 }` from the [asset manifest](../assets/README.md) or an annotation read. Annotation IDs
 are UUIDs. The file's ID and digest identify the immutable PDF to which the device anchored

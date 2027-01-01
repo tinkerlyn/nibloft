@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { gunzipSync } from "node:zlib";
-import { MOBILE_CLIENT_ID, mobileDatabaseFrameKey, type CommentThread, type DatabaseProperty, type MobileDatabaseCursor, type MobileDatabaseFrame } from "@nibloft/shared";
+import { MOBILE_CLIENT_ID, mobileDatabaseFrameKey, type CommentThread, type DatabaseProperty, type MobileDatabaseCursor, type MobileDatabaseFrame, type NoticesAnswer } from "@nibloft/shared";
 import { completeLayout, resolveLayout } from "@nibloft/shared/page-arrangement";
 import { presentationDocumentSchema, type PresentationDocument } from "@nibloft/shared/presentation";
 import Database from "better-sqlite3";
@@ -31,6 +31,7 @@ import v020 from "./fixtures/release-v0.2.0/facts.json" with { type: "json" };
 import v030 from "./fixtures/release-v0.3.0/facts.json" with { type: "json" };
 import v040 from "./fixtures/release-v0.4.0/facts.json" with { type: "json" };
 import v050 from "./fixtures/release-v0.5.0/facts.json" with { type: "json" };
+import v060 from "./fixtures/release-v0.6.0/facts.json" with { type: "json" };
 import { ordered, pull, snapshot, type Replica } from "./fixtures/mobile-changes.js";
 import { Client } from "./helpers.js";
 import { applyPage, collect, deviceDatabase, responsePage } from "./mobile-database-fixture.js";
@@ -52,6 +53,7 @@ const releases: { version: string; facts: Facts; lastMigration: string; lastMobi
   { version: "v0.3.0", facts: v030 as unknown as Facts, lastMigration: "0094_drop_feedback", lastMobile: "0036_s14a_timer_log_destination" },
   { version: "v0.4.0", facts: v040 as unknown as Facts, lastMigration: "0095_tree_and_queue_indexes", lastMobile: "0036_s14a_timer_log_destination" },
   { version: "v0.5.0", facts: v050 as unknown as Facts, lastMigration: "0100_page_link_work", lastMobile: "0037_s21_presentation_document" },
+  { version: "v0.6.0", facts: v060 as unknown as Facts, lastMigration: "0108_comment_reactions", lastMobile: "0041_s25_push_kinds" },
 ];
 const journal = JSON.parse(fs.readFileSync(path.join(migrations, "meta/_journal.json"), "utf8")) as { entries: { tag: string; when: number }[] };
 const newest = journal.entries.at(-1)!.tag;
@@ -126,7 +128,7 @@ function readSidecar(text: string) {
 }
 
 /**
- * The database as a released server wrote it (fixtures/release-v0.5.0.ts), upgraded by today's. The clock stands shortly
+ * The database as a released server wrote it (fixtures/release-v0.6.0.ts), upgraded by today's. The clock stands shortly
  * after it was made, so sessions, invitations and the trash are as old as they would be on upgrade day.
  */
 describe.each(releases)("a database of $version", ({ version, facts, lastMigration, lastMobile }) => {
@@ -329,6 +331,85 @@ describe.each(releases)("a database of $version", ({ version, facts, lastMigrati
     }
   });
 
+  // Before the tests that end sessions and change what people are told.
+  if (since("v0.6.0")) {
+    const { tickets, efforts, items, columns, views, documents, files, comments, readings, orders } = (facts as unknown as typeof v060).news.tickets;
+    const url = `/api/databases/${tickets}`;
+    const talk = `/api/pages/${items.leak}/comments`;
+
+    it("reads tickets as the release did: their pages, files, comments, activity, watchers and notices", async () => {
+      // Two databases and their arrangements, a section, the keys, 4 items, 7 things about one of them for two people, backlinks,
+      // and 7 answers about notices for each of four people
+      expect(readings).toHaveLength(2 * 2 + 1 + 1 + 4 + 2 * 7 + 1 + 4 * 7);
+      for (const { reader, url, answer } of readings) expect(ok(await browser(reader as "admin").get(url)), `${reader} ${url}`).toMatchObject(answer);
+      const told = readings.filter(({ url }) => url.startsWith("/api/notices?")).flatMap(({ answer }) => (answer as unknown as NoticesAnswer).groups);
+      expect(new Set(told.flatMap(({ notices }) => notices.map(({ kind }) => kind)))).toEqual(
+        new Set(["assigned", "added", "entered", "status", "comment", "reaction", "mention", "reply", "page_mention"]),
+      );
+      for (const [name, viewId] of Object.entries(orders))
+        expect(
+          (ok(await browser("admin").post(`${url}/query`, { viewId: views[name as keyof typeof orders] })).rows as { id: string }[]).map(({ id }) => id),
+          name,
+        ).toEqual(viewId);
+    });
+
+    it("keeps the layouts as they were saved, with a page for each type", async () => {
+      const { properties } = ok(await browser("admin").get(`${url}/properties`)) as { properties: DatabaseProperty[] };
+      for (const [id, document] of [
+        [tickets, documents.tickets],
+        [efforts.id, documents.efforts],
+      ] as const)
+        expect(ok(await browser("admin").get(`/api/databases/${id}/presentation`))).toEqual({ version: 1, document });
+      const arrangement = presentationDocumentSchema.parse(documents.tickets);
+      const layoutOf = async (row: string) => resolveLayout(arrangement, properties, ok(await browser("admin").get(`${url}/rows/${row}`)).row.values)!.id;
+      expect(await Promise.all([items.leak, items.shelf, items.pond, items.fence].map(layoutOf))).toEqual(["bugs", "features", "features", "others"]);
+    });
+
+    it("keeps the files of an item and of its comments", async () => {
+      for (const id of Object.values(files))
+        expect((await browser("reader").get(`/api/attachments/${id}`)).rawPayload).toEqual(fs.readFileSync(path.join(release, "files/uploads", id)));
+      for (const id of Object.values(comments.files))
+        expect((await browser("reader").get(`/api/comments/files/${id}`)).rawPayload).toEqual(fs.readFileSync(path.join(release, "files/uploads", id)));
+      // One that waits for its comment is its writer's alone.
+      expect((await browser("alice").get(`/api/comments/files/${comments.unsent}`)).statusCode).toBe(200);
+      expect((await browser("admin").get(`/api/comments/files/${comments.unsent}`)).statusCode).toBe(404);
+    });
+
+    it("goes on with comments, reactions and the notice that was waiting", async () => {
+      const unread = async () => ok(await browser("alice").get("/api/notices/count")).unread as number;
+      const before = await unread();
+      const answer = { body: "Here it is", format: "markdown", files: [comments.unsent] };
+      const { thread } = ok(await browser("alice").post(`/api/comments/threads/${comments.thread}/replies`, answer)) as { thread: CommentThread };
+      expect(thread.comments.at(-1)).toMatchObject({ body: "Here it is", files: [{ id: comments.unsent, filename: "unsent.txt" }] });
+      const signed = ok(await browser("reader").get(talk)).threads.find(({ id }: CommentThread) => id === comments.thread) as CommentThread;
+      expect(signed.comments[0]!.reactions.map(({ sign, people }) => [sign, people.length])).toEqual([
+        ["thumbs_up", 2],
+        ["eyes", 1],
+      ]);
+      ok(await browser("editor").delete(`/api/comments/${comments.first}/reactions/eyes`));
+
+      const waiting = () => app.db.$client.prepare("SELECT count(*) FROM notifications WHERE delivered_at IS NULL AND user_id = ?").pluck().get(users.alice);
+      expect(waiting()).toBe(1);
+      await app.eventDelivery.idle();
+      await app.notices.tick(facts.generatedAt + 600_000);
+      expect(waiting()).toBe(0);
+      expect(await unread()).toBe(before + 1);
+      const { groups } = ok(await browser("alice").get("/api/notices")) as NoticesAnswer;
+      expect(groups.find(({ pageId }) => pageId === items.leak)!.notices).toContainEqual(
+        expect.objectContaining({
+          kind: "status",
+          status: { before: expect.objectContaining({ name: "Open" }), after: expect.objectContaining({ name: "Doing" }) },
+        }),
+      );
+      // The item is still one of a task list: who is made responsible is told.
+      ok(await browser("admin").patch(`${url}/rows/${items.shelf}`, { values: { [columns.who]: [users.editor] } }));
+      await app.eventDelivery.idle();
+      await app.notices.tick(facts.generatedAt + 1_200_000);
+      const { groups: theirs } = ok(await browser("editor").get("/api/notices")) as NoticesAnswer;
+      expect(theirs.find(({ pageId }) => pageId === items.shelf)!.notices.map(({ kind }) => kind)).toContain("assigned");
+    });
+  }
+
   it.runIf(version === "v0.2.0")("gives nobody a team, an owner record or a limit", () => {
     for (const table of ["teams", "team_members", "team_access_revocations", "workspace_ownership", "policies", "sso_identities"]) {
       expect(app.db.$client.prepare(`SELECT count(*) FROM ${table}`).pluck().get(), table).toBe(0);
@@ -344,6 +425,7 @@ describe.each(releases)("a database of $version", ({ version, facts, lastMigrati
       fs.readdirSync(path.join(release, "files", folder)).reduce((total, name) => total + fs.statSync(path.join(release, "files", folder, name)).size, 0);
     const spaceBytes = (id: string) =>
       sum("SELECT a.size AS bytes FROM attachments a JOIN pages p ON p.id = a.page_id WHERE p.workspace_id = ?", id) +
+      sum("SELECT a.size AS bytes FROM comment_attachments a JOIN pages p ON p.id = a.page_id WHERE p.workspace_id = ?", id) +
       sum(
         `SELECT length(CAST(i.payload AS BLOB)) + coalesce(length(i.data), 0) + 128 AS bytes FROM surface_items i
        JOIN surface_heads h ON h.pk = i.head JOIN pages p ON p.id = h.page_id WHERE p.workspace_id = ? AND i.payload IS NOT NULL AND i.type NOT IN ('text', 'sticky')`,
@@ -423,7 +505,8 @@ describe.each(releases)("a database of $version", ({ version, facts, lastMigrati
     expect(await search("reader")).not.toContain(pages.own);
   });
 
-  it("has every notice from before in the inbox, read, done or neither as it was", async () => {
+  // Later ones have notices of more kinds, and a test of their own below.
+  it.runIf(!since("v0.6.0"))("has every notice from before in the inbox, read, done or neither as it was", async () => {
     const { dir, file: copy } = restore();
     dirs.push(dir);
     // Alice had read one of hers, and was done with another on her iPad.
@@ -472,7 +555,7 @@ describe.each(releases)("a database of $version", ({ version, facts, lastMigrati
     const admin = browser("admin");
     const path = `/api/databases/${pages.invoices}/presentation`;
     expect(ok(await admin.get(path))).toEqual({ version: 0, document: null });
-    expect(app.db.$client.prepare("SELECT count(*) FROM database_presentations").pluck().get()).toBe(since("v0.5.0") ? 1 : 0);
+    expect(app.db.$client.prepare("SELECT count(*) FROM database_presentations").pluck().get()).toBe(since("v0.6.0") ? 3 : since("v0.5.0") ? 1 : 0);
     const document = { format: 1, layouts: [], properties: {} };
     expect(ok(await admin.put(path, { baseVersion: 0, document }))).toEqual({ version: 1, document });
     app.db.$client.prepare("DELETE FROM database_presentations WHERE database_id = ?").run(pages.invoices);
@@ -813,10 +896,12 @@ describe.each(releases)("a database of $version", ({ version, facts, lastMigrati
       expect(ok(await visitor().get(`${url}/rows/${items.header}`)).role).toBe("editor");
     });
 
-    it("arranges the page of an item as the release did, though its layout names other sections", async () => {
+    // Since 0.6.0 a page shows every section that its layout names, and the upgrade leaves the layouts as they are.
+    const arranged = since("v0.6.0") ? 2 : 3;
+    it.runIf(!since("v0.6.0"))("arranges the page of an item as the release did, though its layout names other sections", async () => {
       const { version: saved, document } = ok(await browser("admin").get(`${url}/presentation`)) as { version: number; document: PresentationDocument };
       // Changed by the upgrade, which whoever kept a copy has to notice.
-      expect(saved).toBe(3);
+      expect(saved).toBe(arranged);
       expect(presentationDocumentSchema.parse(document)).toEqual(document);
       expect(document.properties).toEqual({ [columns.severity]: { propertyId: columns.type, isAnyOf: ["bug"] } });
       const { document: before } = released.rows.get("database_presentations")!.find((row) => row.database_id === work)!;
@@ -849,7 +934,9 @@ describe.each(releases)("a database of $version", ({ version, facts, lastMigrati
 
     it("keeps the record of changes, line by line", () => {
       expect(changes.length).toBeGreaterThan(20);
-      expect(new Set(changes.map(({ source }) => source))).toEqual(new Set(["web", "column", "other_side", "automation", "api", "ipad", "unknown"]));
+      expect(new Set(changes.map(({ source }) => source))).toEqual(
+        new Set(["web", "column", "other_side", "automation", "api", "ipad", ...(since("v0.6.0") ? [] : ["unknown"])]),
+      );
       expect(recorded()).toEqual(changes);
       expect(recordedSince(app.db, work)).toBe(kept.since);
     });
@@ -897,8 +984,8 @@ describe.each(releases)("a database of $version", ({ version, facts, lastMigrati
       expect(placed).toEqual([items.copyOf, items.early, items.header, items.wanderer, items.brought, items.offline, items.loose]);
 
       const { document } = ok(await admin.get(`${url}/presentation`));
-      expect((await admin.put(`${url}/presentation`, { baseVersion: 2, document })).statusCode).toBe(409);
-      expect(ok(await admin.put(`${url}/presentation`, { baseVersion: 3, document }))).toEqual({ version: 4, document });
+      expect((await admin.put(`${url}/presentation`, { baseVersion: arranged - 1, document })).statusCode).toBe(409);
+      expect(ok(await admin.put(`${url}/presentation`, { baseVersion: arranged, document }))).toEqual({ version: arranged + 1, document });
 
       await change(items.offline, { values: { [columns.stage]: "finished" } });
       await expect.poll(async () => (await read(items.offline)).values[columns.doneBy]).toBe("Boris");

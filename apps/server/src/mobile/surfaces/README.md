@@ -1,6 +1,6 @@
 # Mobile surfaces
 
-Discovery advertises `surfaces.read` and `surfaces.commands` in contract 2. Notebook and Whiteboard creation follows the instance switches and the destination's permissions.
+Discovery advertises `surfaces.read` and `surfaces.commands` in contract 4. Notebook and Whiteboard creation follows the instance switches and the destination's permissions.
 
 ## Route inventory
 
