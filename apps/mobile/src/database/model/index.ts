@@ -227,6 +227,19 @@ export class DatabaseModel {
         return outcome;
       },
     });
+    replica.subscribe(({ changes }) => {
+      if (dependencies.transport.supportsRowTemplates?.() !== true) return;
+      for (const { table, key } of changes) if (table === "sync_outbox" && key?.startsWith('["database-row",')) void this.newRowArrived(key).catch(() => undefined);
+    });
+  }
+
+  /** The server has a new row of this iPad, and made it from its database's template: what that gave it is fetched at once. */
+  private async newRowArrived(key: string) {
+    const [, databaseId, rowId, cells] = JSON.parse(key) as [string, string, string, string[] | null];
+    if (cells) return;
+    const [made] = await this.replica.read(
+      "SELECT 1 FROM sync_outbox WHERE state = 'applied' AND json_extract(command, '$.type') = 'row.create' AND json_extract(command, '$.payload.id') = ?", [rowId]);
+    if (made) this.live.soon(databaseId);
   }
 
   /** The rows this iPad has to choose from for a filter on a relation. */

@@ -89,6 +89,8 @@ type DraftRead = {
    * no typing until it is back.
    */
   awaitingBody?: true;
+  /** The page has a body by now that `text` leaves out (`typedAlone`). */
+  alone?: true;
 };
 const authority = new Set([documentEditHolds, "document_drafts", "sync_catalog", "sync_outbox", "sync_frames", "sync_recovery", "database_frames", "database_selections"]);
 const watched = new Set([...authority, "document_updates", "sync_detached_updates", "download_pages"]);
@@ -161,6 +163,8 @@ type Pane = {
   count: number; stop: () => void; commits: number; open: boolean; typing?: Typing; deadline: () => boolean; confirmed: () => boolean;
   /** What the panes that can go over to the editor say of their field (`retain`). */
   idle: Set<() => boolean>;
+  /** The field was last given text while the page had no downloaded body (`alone`). */
+  alone?: boolean;
   /** The draft retired while these panes held it. */
   handedOver?: boolean;
 };
@@ -404,7 +408,37 @@ function* unretiredDraft(tx: ReadTransaction, id: string): Task<boolean> {
   return (yield* tx.all("SELECT 1 FROM document_drafts WHERE page_id = ? AND retired = 0", [id])).length > 0;
 }
 
-function* inspect(tx: ReadTransaction, id: string, supported: boolean, mayRetire: boolean) {
+/**
+ * The text typed on a new page, without the page's body, which came after it. That can hold more: the server makes a new row
+ * from its database's template, and other people write. Arriving while the person types, it would move the line under the
+ * caret, end the plain field if it is formatted, or be deleted by a key that was typed before the field showed it. Both stand
+ * in the page, and the native editor shows them once the draft retires. Only while the field never showed the body
+ * (`Pane.alone`), so that it never shows less than it did. `inField`: somebody is in it, or what they typed is being saved.
+ */
+function* typedAlone(tx: ReadTransaction, id: string, draft: Draft, page: Doc, inField: boolean) {
+  if (draft.body_removed || draft.recovery_text !== null) return;
+  const updates = yield* tx.all<{ bytes: Uint8Array }>("SELECT bytes FROM document_updates WHERE page_id = ? AND origin = 'local' ORDER BY sequence", [id]);
+  // Somebody is in the empty field: the first key can be on its way, and its place is beside the body, not instead of it.
+  if (!updates.length && !inField) return;
+  const doc = new Doc();
+  try {
+    for (const { bytes } of updates) applyUpdate(doc, bytes);
+    const paragraphs = incomplete(doc) ? undefined : draftParagraphs(doc);
+    // Somebody else took one of these lines out of the page: what is typed in it would be nowhere.
+    return paragraphs && linesStand(paragraphs, page) ? { text: draftText(paragraphs), base: encodeStateAsUpdate(doc) } : undefined;
+  } finally {
+    doc.destroy();
+  }
+}
+
+/** Whether the lines of a field's text are all in the page still, so that a change typed in them or beside them has its place. */
+function linesStand(paragraphs: XmlElement[], doc: Doc) {
+  const key = ({ _item: item }: XmlElement) => item && `${item.id.client}:${item.id.clock}`;
+  const there = new Set(doc.getXmlFragment("default").toArray().map((block) => key(block as XmlElement)));
+  return paragraphs.every((paragraph) => there.has(key(paragraph)));
+}
+
+function* inspect(tx: ReadTransaction, id: string, supported: boolean, mayRetire: boolean, alone = false) {
   const current = yield* context(tx, id);
   if (!current || current.draft.retired) return (yield* hiddenEdits(tx, id)) ?? (yield* recovered(tx, id));
   const { draft, catalog } = current;
@@ -447,6 +481,11 @@ function* inspect(tx: ReadTransaction, id: string, supported: boolean, mayRetire
   const { doc, pending, covered, version } = local;
   try {
     if (mayRetire && access.confirmed && !pending && covered && version !== undefined && draft.recovery_text === null && !refusal) return { retire: true } as const;
+    const typed = alone && !refusal && version !== undefined ? yield* typedAlone(tx, id, draft, doc, !mayRetire) : undefined;
+    if (typed) {
+      const issue = !supported ? "upgrade" : clock && pending ? "clock" : undefined;
+      return { ...typed, issue, alone: true, ...goes } satisfies DraftRead;
+    }
     if (partial(doc, draft, local)) {
       // Never the rows' text as the page's: it is only part of it. A refusal or a buffer shows as before, with what
       // the person typed to copy; otherwise the body is either still to come (the reader shows the page loading), or
@@ -759,6 +798,8 @@ export class DocumentDrafts {
     if (!available()) return;
     const mayRetire = () => this.mayRetire(id);
     const pane = this.mounted.get(id);
+    // Where no editor can take over from the field, the page below it shows the body.
+    const alone = () => !!pane?.alone && pane.idle.size === pane.count;
     const commits = pane?.commits;
     let accessChanged = false;
     let checked = false;
@@ -773,8 +814,9 @@ export class DocumentDrafts {
         if (!catalog) return;
         const deadline = yield* documentDeadlineGuard(tx, replica, id, catalog.session, false);
         if (!deadline()) return;
-        const value = yield* inspect(tx, id, supported(), mayRetire());
-        return { value, deadline, ...(pane && value && !("retire" in value) && editable(value) && (yield* typingIn(tx, replica, id))) };
+        const value = yield* inspect(tx, id, supported(), mayRetire(), alone());
+        const stored = !!pane && !!(yield* tx.all("SELECT 1 FROM download_pages WHERE page_id = ? AND body IS NOT NULL", [id])).length;
+        return { value, deadline, stored, ...(pane && value && !("retire" in value) && editable(value) && (yield* typingIn(tx, replica, id))) };
       });
       if (pane && pane.commits === commits) {
         pane.open = !!result?.typing;
@@ -787,10 +829,11 @@ export class DocumentDrafts {
       if (checked && !accessChanged) return this.read(id);
       if (accessChanged || !available() || !result?.deadline() || !result.value) return;
       const { value, deadline } = result;
+      if (pane && !("retire" in value)) pane.alone = editable(value) && (!result.stored || "alone" in value);
       if (!("retire" in value)) return value;
       const settled = await this.replica.write(function* (tx) {
         if (accessChanged || !available() || !deadline()) return;
-        const current = yield* inspect(tx, id, supported(), mayRetire());
+        const current = yield* inspect(tx, id, supported(), mayRetire(), alone());
         if (!current || !("retire" in current)) return current;
         guardCommit(tx, () => {
           if (accessChanged || !available() || !deadline() || !mayRetire()) throw new ConnectionError("cancelled");
@@ -813,6 +856,8 @@ export class DocumentDrafts {
     const replica = this.replica;
     const pane = this.mounted.get(id);
     let sent = false;
+    /** Formatted text can be there by now, from a template or somebody else: a change of the person's own lines goes in beside it. */
+    const besideBody = !!base && !!pane && pane.idle.size === pane.count;
     const saved = await replica.write(function* (tx) {
       const allowed = (): undefined => {
         if (!available()) throw new ConnectionError("cancelled");
@@ -839,7 +884,7 @@ export class DocumentDrafts {
         // base read while the body was there stays whole, so typing in flight when the body goes is still saved.
         if (base ? incomplete(editor) : partial(doc, access.draft, local)) throw new ConnectionError("cancelled");
         const paragraphs = draftParagraphs(editor);
-        if (!paragraphs || !draftParagraphs(doc)) {
+        if (!paragraphs || (!draftParagraphs(doc) && !(besideBody && linesStand(paragraphs, doc)))) {
           // A rich snapshot arrived during this edit. Preserve the typed buffer
           // for Copy without targeting any rich server blocks.
           guardCommit(tx, saveAllowed);

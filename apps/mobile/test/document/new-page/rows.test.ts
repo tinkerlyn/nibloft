@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
+import { applyUpdate, Doc, encodeStateAsUpdate, encodeStateVector, XmlElement, XmlText } from "yjs";
 import { author } from "../edit/access-fixture";
 import { keystrokes, newPage } from "./fixture";
 
@@ -217,6 +218,102 @@ describe("a new page going over to the native editor while it is open", () => {
     await p.d.drafts.read(p.id).catch(() => undefined);
     expect(asked).toBeGreaterThanOrEqual(3);
     expect(await p.retired()).toBe(0);
+  });
+});
+
+describe("text somebody else writes on a new page while someone is in its field", () => {
+  /** A page open in a pane with the caret in its field, which the editor can take over, with `text` typed and sent. */
+  async function inField(...text: string[]) {
+    const p = await newPage();
+    let focused = true;
+    p.d.drafts.retain(p.id, () => !focused);
+    await p.confirm();
+    await p.d.drafts.read(p.id);
+    await p.type(text);
+    await p.d.flush();
+    return { ...p, leave: () => void (focused = false), shown: () => p.d.drafts.read(p.id) };
+  }
+
+  it("stays when the next key was typed before the field could show it, and shows once the field is left", async () => {
+    const p = await inField("Mine");
+    p.d.server.web(p.id, author().append("Theirs"));
+    await p.download();
+    // The field still holds "Mine" as the key goes down, whatever it was given meanwhile.
+    const shown = await p.shown();
+    await p.d.drafts.save(p.id, "Mine!", shown!.base);
+    expect(shown).toMatchObject({ text: "Mine", issue: undefined });
+    await p.d.flush();
+    expect(p.d.server.text(p.id).match(/[^<>]+(?=<\/)/g)!.sort()).toEqual(["Mine!", "Theirs"]);
+    await p.download();
+    p.leave();
+    expect(await p.shown()).toBeUndefined();
+    expect(p.d.drafts.handedOver(p.id)).toBe(true);
+  });
+
+  it("stays beside the first key in a field that was empty, with a body that is there already", async () => {
+    const p = await inField();
+    p.d.server.web(p.id, author().append("Theirs"));
+    p.d.server.web(p.id, author().append("And theirs"));
+    await p.download();
+    const shown = await p.shown();
+    await p.d.drafts.save(p.id, "M", shown!.base);
+    await p.d.flush();
+    expect(p.d.server.text(p.id).match(/[^<>]+(?=<\/)/g)!.sort()).toEqual(["And theirs", "M", "Theirs"]);
+  });
+
+  /** Somebody else adds a heading to the page, and takes what is on it out first when they `replace` it. */
+  async function heading(p: Awaited<ReturnType<typeof inField>>, replace = false) {
+    const doc = new Doc();
+    applyUpdate(doc, p.d.server.snapshot(p.id).update);
+    const before = encodeStateVector(doc);
+    const fragment = doc.getXmlFragment("default");
+    if (replace) fragment.delete(0, fragment.length);
+    const title = new XmlElement("heading");
+    title.insert(0, [new XmlText("Theirs")]);
+    fragment.push([title]);
+    p.d.server.web(p.id, encodeStateAsUpdate(doc, before));
+    doc.destroy();
+    await p.download();
+  }
+
+  it("takes a change beside formatted text, and keeps it to be copied when its line is no longer in the page", async () => {
+    const [beside, gone] = [await inField("Mine"), await inField("Mine")];
+    const bases = [(await beside.shown())!.base, (await gone.shown())!.base];
+    await heading(beside);
+    await beside.d.drafts.save(beside.id, "Mine!", bases[0]);
+    expect(await beside.shown()).toMatchObject({ text: "Mine!", issue: undefined });
+    await heading(gone, true);
+    await gone.d.drafts.save(gone.id, "Mine!", bases[1]);
+    expect(await gone.shown()).toMatchObject({ text: "Mine!", issue: "rich" });
+  });
+
+  it("keeps a change beside formatted text to be copied where no editor can take the field over", async () => {
+    const p = await inField("Mine");
+    const { base } = (await p.shown())!;
+    p.d.drafts.retain(p.id);
+    await heading(p);
+    await p.d.drafts.save(p.id, "Mine!", base);
+    expect(await p.shown()).toMatchObject({ text: "Mine!", issue: "rich" });
+  });
+
+  it("doesn't hide text that is there to be copied", async () => {
+    const p = await inField("Mine");
+    await p.download();
+    expect(await p.shown()).toMatchObject({ text: "Mine", issue: undefined });
+    await p.d.replica.write((tx) =>
+      tx.run({ table: "document_drafts", key: p.id }, "UPDATE document_drafts SET recovery_text = 'To be copied' WHERE page_id = ?", [p.id]));
+    expect(await p.shown()).toMatchObject({ text: "To be copied", issue: "rich" });
+  });
+
+  it("shows as before where no editor can take the field over, or the field showed a body already", async () => {
+    const p = await inField("Mine");
+    const release = p.d.drafts.retain(p.id);
+    p.d.server.web(p.id, author().append("Theirs"));
+    await p.download();
+    const both = (await p.shown())!.text;
+    expect(both.split("\n").sort()).toEqual(["Mine", "Theirs"]);
+    await release();
+    expect(await p.shown()).toMatchObject({ text: both });
   });
 });
 

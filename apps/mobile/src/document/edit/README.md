@@ -2763,6 +2763,19 @@ in `draftText.ts` can go once it is, and `draftParagraphs` and `draftText` remai
   comes within about 10 seconds of leaving the field. The field keeps its text and takes no more until the editor shows.
   A key that was already on its way takes the draft back in its save (`takeBack`), and the page stays in the field.
 
+- **Text that arrives while someone is in the field.** As long as the field never showed a body, it goes on with what was typed
+  in it alone (`typedAlone`): other people's text, and that of a template, stand in the page beside it and aren't shown. So
+  nothing moves under the caret, formatted text doesn't end the field, and a key that was typed before the field could show
+  the new text doesn't delete it. An empty field that somebody is in stays empty for the same reason. A change is saved as
+  long as its lines are in the page (`linesStand`); when somebody else takes one of these lines out, the field shows the page
+  again. Once the field is left, the draft retires as above and the editor shows all of it. When nobody is in the field, the
+  text shows at once; the field goes if that is formatted, and the editor comes. In a pane that can't show the editor, and on a
+  page opened again with unsent text, the field shows the whole body, or says that formatted text can't be edited there.
+- **A new row and its template.** The server makes a new row from its database's default template. The sync names what was
+  written on the row (`sync/newRows.ts`), and a page with text gets none of the template's (`textWritten` in `written.ts`;
+  empty lines and text that was deleted again count as none). Text typed in the moment between that request and its answer
+  stands beside the template's.
+
 ### Typed text, access and sessions
 
 A draft row can carry other people's text. The plain-text editor turns a line into new items of the iPad's when the

@@ -87,7 +87,7 @@ A field in `base` takes the revision string from the last observed value or `{ c
 
 Buttons, signed-in forms and automation controls use the same batch endpoint. See the [actions contract](../parity/actions/README.md) for definitions, payloads and queueing.
 
-`page.create` and `row.create` start with a blank body. A database's default template applies to quick captures and browser row creation. Templates, document body edits and File uploads also have separate contracts. A database's lock protects its structure and leaves its rows fillable. A row's own lock protects its cells. Move follows the browser. The source requires full page access, which space owners and editors both have. Moving between spaces also requires owner or editor membership of both spaces. Moving under a parent requires editor access there, and moving to a space root requires the right to create pages there. Locked pages can move. Destination type, row and cycle restrictions follow the browser.
+`page.create` starts with a blank body, and so does `row.create`, unless the batch names the row under [`newRows`](#the-template-of-a-new-row). A database's default template also applies to quick captures and browser row creation. Templates, document body edits and File uploads also have separate contracts. A database's lock protects its structure and leaves its rows fillable. A row's own lock protects its cells. Move follows the browser. The source requires full page access, which space owners and editors both have. Moving between spaces also requires owner or editor membership of both spaces. Moving under a parent requires editor access there, and moving to a space root requires the right to create pages there. Locked pages can move. Destination type, row and cycle restrictions follow the browser.
 
 The browser sidebar shows Move for pages and databases in trees the user can organise. The iPad uses the full source page role, including direct or inherited full shares. The dialog offers a space root only to a workspace owner or editor.
 
@@ -200,6 +200,30 @@ cells are not applied either: send them again in a new command without the place
 Once a device's copy of the database has the new order, `settledCommands` names the command. Until then, lay the place over the
 copy with `withRowPlaced` from `@nibloft/shared`.
 
+### The template of a new row
+
+When discovery advertises `operations.commands.rowTemplates`, a batch can say beside its commands what was written on its new
+rows since they were made:
+
+```json
+{ "incarnation": "…", "commands": ["…"], "newRows": [{ "id": "<row-id>", "written": ["title", "p:<columnId>", "text"] }] }
+```
+
+A Document row named there gets the default template its database has as the command is applied. One that isn't named starts
+blank, as rows of the app up to 0.6.0 do, and so does a Notebook, Whiteboard or File.
+
+- **What was written wins.** The fields in `written` are left as they are: the title, a cell that was emptied too, and with
+  `text` the text and the pages below it. The commands that write them can come later, in any batch. Values in the command
+  itself, which a view preset, win as well, and a `null` there keeps the cell empty. An empty title in the command counts as none.
+- **It isn't part of the command.** What was written grows while a request fails, and the bytes of a command may not change
+  between two tries. So name all of it again each time. The receipt answers a replay whatever `newRows` says then.
+- **The row keeps its ID.** Files of the template are copied for it, before the transaction as for a duplicated row. An item whose
+  template sets a project gets its key, and automations for new rows run once, with the template's values in place.
+- **Of a template that is a File, Notebook or Whiteboard** only the title and cells are taken: the row is a Document already.
+  The database refuses such templates so far.
+- **The row arrives in any case.** If the template can't be copied (no storage left, a page in it that the account can't
+  read), the row gets its title and cells without files, or starts blank. What is wrong with the row itself is refused as before.
+
 ### Links
 
 The value and the revision of a relation cell are those of the cell as the device's copy has it, without linked rows that are in the trash or that the account can't read. A list written on that base replaces the entries the device has seen, and the server keeps the others. If a linked row goes to the trash after the base was read, the base is still good; if one comes back, or somebody links or unlinks a row, the edit conflicts.
@@ -241,7 +265,7 @@ An immediate SQLite write transaction checks device credentials, generation, gra
 
 After a transport failure or HTTP 503, retry the same commands unchanged. Stored terminal outcomes are returned with their original values, even if the resource has since changed. For `page.create`, `row.create`, duplication and capture, permanent deletion leaves an acknowledgment with empty `fields`. Gallery creation requires a visible live page on replay. A command that has not applied yet checks the caller's current access. A blocked receipt binds the payload and is reevaluated on retry. A successful dependency receipt must belong to the same lineage and generation, or the same account and generation for quick capture.
 
-Page and row duplication, restore and capture into a default row template prepare file I/O outside SQLite. If a batch reaches one of those commands, it commits any work already applied in that batch, prepares the files, then resumes from the committed receipts. The staged command still commits its writes, effects and receipt together after checking credentials, generation and grants again. A copy whose transaction fails discards its staged files. A missing original or an integrity mismatch is a validation refusal. A storage outage returns a server error before the command gets a receipt. Retry the original batch to apply the remaining work.
+Page and row duplication, restore, and a new row or capture made from a default row template prepare file I/O outside SQLite. If a batch reaches one of those commands, it commits any work already applied in that batch, prepares the files, then resumes from the committed receipts. The staged command still commits its writes, effects and receipt together after checking credentials, generation and grants again. A copy whose transaction fails discards its staged files. A missing original or an integrity mismatch is a validation refusal. A storage outage returns a server error before the command gets a receipt. Retry the original batch to apply the remaining work.
 
 Receipts are retained for 30 days from the UUID's timestamp, with up to five minutes of tolerated future skew. The server compares the UUID timestamp with the later of the saved cutoff and server time minus 30 days. It only advances the saved cutoff to the newest timestamp it actually pruned. A clock correction therefore allows fresh IDs above that timestamp again, and pruned IDs remain expired. Ending the device lineage removes its session-scoped receipts. Re-signing starts a different lineage and requires reconciling queued intent. A prerequisite outside the replay window can no longer satisfy a dependency.
 

@@ -46,6 +46,11 @@ export interface CopyTarget {
   afterCommit?: () => void;
   applyContent?: (tx: DbLike, id: string, content: ProseMirrorNode) => void;
   onCreate?: (tx: DbLike, id: string) => void;
+  /**
+   * The root alone, without its text and what is under it, as an empty Document: with its cells, icon and cover (`frame`) or
+   * with its cells only (`cells`). Of its files those that these name.
+   */
+  only?: "frame" | "cells";
   /** Use the staged copy inside the caller's commit. Return false when the copy was not committed. */
   commitCopy?: (write: (tx: DbLike) => void, effects: { filesCopied: boolean; hasTypedRows: boolean }) => boolean;
 }
@@ -144,8 +149,11 @@ export async function copyTree(
   target: CopyTarget,
   into?: { pageId: string; title: string; icon: string | null; cover: string | null } | { pageId: string; preserveIdentity: true },
 ): Promise<string> {
-  const root = db.select().from(pages).where(eq(pages.id, sourceId)).get();
-  if (!root) throw notFound();
+  const stored = db.select().from(pages).where(eq(pages.id, sourceId)).get();
+  if (!stored) throw notFound();
+  const root = target.only
+    ? { ...stored, pageType: null, contentJson: null, ...(target.only === "cells" && { icon: null, cover: null, coverCredit: null, description: "" }) }
+    : stored;
   if (into) {
     const destination = getPageMeta(db, into.pageId);
     if (!destination) throw notFound();
@@ -154,7 +162,7 @@ export async function copyTree(
   }
   const parent = target.parentId ? getPageMeta(db, target.parentId) : undefined;
   if (parent) assertMayHaveChildren(parent);
-  const below = listDescendants(db, sourceId);
+  const below = target.only ? [] : listDescendants(db, sourceId);
   const sources = [
     root,
     ...db
@@ -177,17 +185,19 @@ export async function copyTree(
   if (into) ids.set(sourceId, into.pageId);
   const databases = sources.filter((p) => p.kind === "database").map((p) => p.id);
   const props = databases.length ? db.select().from(databaseProperties).where(inArray(databaseProperties.databaseId, databases)).all() : [];
-  const views = db
-    .select()
-    .from(databaseViews)
-    .where(
-      or(
-        databases.length ? inArray(databaseViews.databaseId, databases) : undefined,
-        // Linked views in the copied pages, of databases elsewhere: their filters are copied too.
-        inArray(databaseViews.ownerPageId, pageIds),
-      ),
-    )
-    .all();
+  const views = target.only
+    ? []
+    : db
+        .select()
+        .from(databaseViews)
+        .where(
+          or(
+            databases.length ? inArray(databaseViews.databaseId, databases) : undefined,
+            // Linked views in the copied pages, of databases elsewhere: their filters are copied too.
+            inArray(databaseViews.ownerPageId, pageIds),
+          ),
+        )
+        .all();
   const references = new Set<string>();
   if (target.requireReadableReferences) {
     for (const p of sources) if (p.contentJson) collectReferences(p.contentJson as ProseMirrorNode, references);
@@ -215,12 +225,13 @@ export async function copyTree(
       }
     }
   }
+  const named = target.only && JSON.stringify([root.cover, root.props]);
   const files = db
     .select()
     .from(attachments)
     .where(inArray(attachments.pageId, pageIds))
     .all()
-    .filter((file) => !unusedDrafts.has(file.id));
+    .filter((file) => !unusedDrafts.has(file.id) && (!named || named.includes(file.id)));
   for (const x of [...props, ...views, ...files]) ids.set(x.id, randomUUID());
   const bodies = typedSources.map((source) =>
     bodyCopyHandlers.get(source.pageType!)!(db, { source, destinationId: ids.get(source.id)!, ids, userId: target.userId }),

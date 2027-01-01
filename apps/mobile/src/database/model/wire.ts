@@ -115,6 +115,7 @@ export function databaseTransport(connection: ConnectionClient, identity: Accoun
       return page.data;
     },
     supportsRowPlace: () => operations()?.commands?.rowPlace === true,
+    supportsRowTemplates: () => operations()?.commands?.rowTemplates === true,
     supportsLinkChanges: () => operations()?.commands?.linkChanges === true,
     supportsItemKeys: () => operations()?.database?.itemKeys === true,
     async numbering(databaseId, propertyId, numberBy, session, signal) {

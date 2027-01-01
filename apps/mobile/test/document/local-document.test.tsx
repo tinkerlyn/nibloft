@@ -744,3 +744,16 @@ it.each([
   expect(draftText(next)).toBe(after);
   doc.destroy();
 });
+
+it("lets the draft go over to the editor when formatted text comes for an empty field that somebody is in", async () => {
+  let idle = () => true;
+  h.store.read.mockResolvedValue({ text: "", base: Uint8Array.of(1) });
+  h.store.retain.mockImplementation((_id, mayRetire) => { idle = mayRetire; return async () => undefined; });
+  await act(async () => root.render(<LocalDocument pageId="page" editor>{null}</LocalDocument>));
+  await act(async () => (h.input as unknown as { onFocus(): void }).onFocus());
+  expect(idle()).toBe(false);
+  h.store.read.mockResolvedValue({ text: "", issue: "rich" });
+  await act(async () => change());
+  expect(h.input).toBeUndefined();
+  expect(idle()).toBe(true);
+});

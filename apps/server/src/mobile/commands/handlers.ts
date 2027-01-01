@@ -33,6 +33,7 @@ import { checkPageMove, writePageEdit, writePageMove } from "../../page-editing.
 import { initJsonBody } from "../../page-types.js";
 import { checkPlace, insertRow, prepareRow, prepareRowEdit, requireRow, writeRowEdit } from "../../row-creation.js";
 import { placeRow } from "../../row-order.js";
+import { plannedRowValues } from "../../standard-row-creation.js";
 import { getChain, isTrashed, roleFromChain } from "../../permissions.js";
 import { reservedPageId } from "../../page-ids.js";
 import { databaseHandlers, retypedCellBases } from "./database.js";
@@ -42,7 +43,8 @@ import { onlineOnly } from "../parity/actions/definitions.js";
 import { preferenceCommands } from "../parity/account-admin/preferences.js";
 import { CommandAlreadyCreated, createRevisions, invalidCommand, InvalidCommandCell, type Actor } from "./revisions.js";
 import { sidebarHandlers, type SidebarPreparation } from "./sidebar.js";
-import { applyCapture, type CapturePreparation } from "./capture.js";
+import { applyCapture } from "./capture.js";
+import { preparedTemplate, writeTemplateRow, type RowPreparation } from "./row-template.js";
 import { resolveRelationBases, type signedRelationBases, trackRelationBases } from "./relation-bases.js";
 import { pageHandlers } from "./page-commands.js";
 
@@ -57,7 +59,9 @@ export type CommandContext = {
   dependency: (id: string) => Applied | undefined;
   request?: FastifyRequest;
   preparation?: SidebarPreparation;
-  capturePreparation?: CapturePreparation;
+  rowPreparation?: RowPreparation;
+  /** What the device says was written on its new rows since they were made, by row (`newRows` of the batch). */
+  written?: ReadonlyMap<string, readonly string[]>;
 };
 type CoreCommand = MobileStructuredCommand | MobileSidebarCommand | MobileDatabaseCommand | MobilePageCommand | MobileGalleryCommand;
 type Handlers = { [K in CoreCommand["type"]]: (ctx: CommandContext, command: Extract<CoreCommand, { type: K }>) => MobileCommandTarget };
@@ -140,8 +144,9 @@ const handlers: Handlers = {
     }
     return revisions.snapshot(tx, id);
   },
-  "row.create": (ctx, { id, payload, base }) => {
+  "row.create": (ctx, command) => {
     const { tx, actor, revisions } = ctx;
+    const { payload, base } = command;
     assertAvailable(ctx, payload.id, base, "row");
     revisions.currentPage(tx, payload.databaseId, "editor");
     assertJsonPageType(tx, payload.pageType);
@@ -155,12 +160,16 @@ const handlers: Handlers = {
         throw error;
       }
     })();
-    const record = trackRelationBases(ctx, prepared, null);
-    const row = insertRow(tx, input, prepared);
-    initJsonBody(tx, row, initialSheet(payload));
-    const after = rowSnapshot(tx, payload.databaseId, row.id);
-    if (after) enqueueRowEffect(tx, actor, id, { databaseId: payload.databaseId, rowId: row.id, before: null, after });
-    return record(id, revisions.snapshot(tx, row.id));
+    const written = ctx.written?.get(payload.id);
+    const document = !payload.pageType || payload.pageType === "document";
+    const template =
+      written && document ? preparedTemplate(ctx, command, { ...input, title: input.title || undefined, pageType: undefined, written }) : undefined;
+    const record = trackRelationBases(ctx, template ? { ...prepared, values: plannedRowValues(tx, template.row, prepared) } : prepared, null);
+    if (template) writeTemplateRow(tx, template, payload.id);
+    else initJsonBody(tx, insertRow(tx, input, prepared), initialSheet(payload));
+    const after = rowSnapshot(tx, payload.databaseId, payload.id);
+    if (after) enqueueRowEffect(tx, actor, command.id, { databaseId: payload.databaseId, rowId: payload.id, before: null, after }, !!template);
+    return record(command.id, revisions.snapshot(tx, payload.id));
   },
   "row.setCells": (ctx, command) => {
     const { tx, actor, revisions } = ctx;

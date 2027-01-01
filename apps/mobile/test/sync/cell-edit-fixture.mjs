@@ -115,7 +115,8 @@ export async function fixture(cleanup, { legacy = false, devicePolicy = true, mi
         }
         if ((legacy || !exactBases || !revisionsBatch) && response.status === 200 && discovery) {
           const body = JSON.parse(response.body);
-          if (legacy) delete body.operations.commands.exactCellDependencies;
+          // A server from before these dependencies made new rows blank as well.
+          if (legacy) for (const name of ["exactCellDependencies", "rowTemplates"]) delete body.operations.commands[name];
           if (!exactBases) delete body.operations.commands.exactCellBases;
           if (!revisionsBatch) delete body.operations.commands.revisionsBatch;
           return { ...response, headers: { ...response.headers, etag: '"older-server"' }, body: JSON.stringify(body) };

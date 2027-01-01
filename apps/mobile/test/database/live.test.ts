@@ -231,3 +231,31 @@ it("gives a copy up at once when it is no longer available, and follows it again
   stop();
   expect(await during(interval)).toHaveLength(1);
 });
+
+it("asks at once about a database that changed just now, also once more when it was being asked about, and then as before", async () => {
+  const { live, server, viewer, during, now } = setup();
+  live.watch(board, viewer());
+  live.watch(wiki, viewer());
+  await during(1_000);
+  live.soon("board");
+  expect(await during(10)).toEqual([1_000]);
+  expect(await during(interval - 20)).toHaveLength(1);
+  server.takes = 200;
+  live.soon("board");
+  await during(100);
+  live.soon("board");
+  const asked = await during(1_000);
+  expect(asked).toHaveLength(1);
+  expect(asked[0]).toBeLessThanOrEqual(now() - 800);
+});
+
+it("leaves a copy that can't be asked about at rest when something of its database has changed", async () => {
+  const { live, viewer, server, during } = setup();
+  live.watch(board, viewer());
+  server.answer = () => {
+    throw new Error("offline");
+  };
+  expect(await during(interval)).toHaveLength(1);
+  live.soon("board");
+  expect(await during(100)).toEqual([]);
+});

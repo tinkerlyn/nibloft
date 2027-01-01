@@ -726,7 +726,8 @@ export class DownloadQueue {
     // Deadlines belong to the checked version and grant. Validate them against
     // the next planning snapshot before reuse, even if this pass exits early.
     if (replan && this.data) {
-      for (const id of this.refreshDue.keys()) if (!sameRefreshTarget(this.data, data, id)) this.refreshDue.delete(id);
+      // The check that typing asked for stays: a row changes on the server as its text arrives there, and the body with it.
+      for (const [id, due] of this.refreshDue) if (!sameRefreshTarget(this.data, data, id) && this.written.get(id)?.askedAt !== due) this.refreshDue.delete(id);
     }
     if (this.data?.generation && (data.generation !== this.data.generation || data.session !== this.data.session)) this.readers.finish(this.view, "account");
     if (this.data) for (const [id, mode] of this.readers.current) {

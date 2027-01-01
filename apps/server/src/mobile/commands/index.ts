@@ -15,12 +15,12 @@ import { HttpError, parseBody } from "../../http.js";
 import { recheckMobileAccess } from "../access.js";
 import { catalogCommandWrites } from "../changes/writes.js";
 import type { MobileArea } from "../index.js";
-import { PrepareCaptureCommand, prepareCaptureCommand, type CapturePreparation } from "./capture.js";
 import { actionHandler } from "../parity/actions/execute.js";
 import { databaseCommandRevision } from "./database.js";
 import { commandEffects } from "./effects.js";
 import { mobileGeneration } from "./generation.js";
 import { createRevisions } from "./revisions.js";
+import { PrepareRowCommand, prepareRowCommand, type RowPreparation } from "./row-template.js";
 import { batchResult, pageRevision, revisionItemBudget } from "./revision-batch.js";
 import { excessSidebarReorders, prepareSidebarCommand, type SidebarPreparation } from "./sidebar.js";
 import { createCommandStore } from "./store.js";
@@ -28,7 +28,7 @@ import { createCommandStore } from "./store.js";
 export const mobileArea: MobileArea = {
   describe: () => ({ operations: { commands: {
     pages: true, rows: true, offlineNotebook: true, offlineFile: true, sidebar: true, inboxCapture: true, views: true, properties: true, rowOrder: true,
-    deletePermanently: true, setIcon: true, setCover: true, duplicateRow: true, exactCellDependencies: true, exactCellBases: true, revisionsBatch: true, rowPlace: true, linkChanges: true,
+    deletePermanently: true, setIcon: true, setCover: true, duplicateRow: true, exactCellDependencies: true, exactCellBases: true, revisionsBatch: true, rowPlace: true, linkChanges: true, rowTemplates: true,
     galleryCreate: true, galleryPlacement: true, galleryBlueprintVersion: GALLERY_BLUEPRINT_VERSION,
   } } }),
   routes: async (app) => {
@@ -167,9 +167,10 @@ export const mobileArea: MobileArea = {
         const batch = parseBody(mobileDeviceCommandBatchSchema, req.body);
         const input = (req.body as { commands: unknown[] }).commands;
         const excessReorders = excessSidebarReorders(batch.commands);
+        const written = new Map(batch.newRows?.map((row) => [row.id, row.written]));
         const now = Date.now();
         let applied = false;
-        function execute(prepared?: { command: MobileDeviceCommand; value: SidebarPreparation | CapturePreparation }) {
+        function execute(prepared?: { command: MobileDeviceCommand; value: SidebarPreparation | RowPreparation }) {
           const step = app.liveEvents.routeRowCreationSeparately(() =>
             catalogWrites.record(req.mobilePrincipal!.user.id, () =>
               store.execute(
@@ -181,7 +182,7 @@ export const mobileArea: MobileArea = {
                 },
                 now,
                 input,
-                { request: req, prepared, excessReorders },
+                { request: req, prepared, excessReorders, written },
               ),
             ),
           );
@@ -192,11 +193,11 @@ export const mobileArea: MobileArea = {
           let step = execute();
           while (step.pending) {
             const pending = step.pending;
-            const commit = (value: SidebarPreparation | CapturePreparation) => {
+            const commit = (value: SidebarPreparation | RowPreparation) => {
               step = execute({ command: pending.command, value });
               return step.committedPreparation;
             };
-            if (pending instanceof PrepareCaptureCommand) await prepareCaptureCommand(app, pending, commit);
+            if (pending instanceof PrepareRowCommand) await prepareRowCommand(app, pending, commit);
             else await prepareSidebarCommand(req, pending, commit);
           }
           if (step.storageLimitedCommandIds.size) {

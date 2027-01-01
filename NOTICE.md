@@ -309,3 +309,5 @@ Newest last. Keep this list up to date with each significant change.
   and removed, and aren't copied with the item.
 - 2027-01-01: the first of these features, Product management. An owner says which databases of the space are a tracker (work
   items, projects, sprints, initiatives, releases) and what their columns mean. Names don't matter, and what is missing is said.
+- 2027-01-01: a new item made on the iPad gets the default template of its database as it is sent, also one made offline: values,
+  title, text and pictures. What was typed on it meanwhile stays.

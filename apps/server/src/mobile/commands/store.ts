@@ -23,9 +23,9 @@ import { expirePersonalReceipts } from "../personal/retention.js";
 import { expireDatabaseCreates } from "./database-receipts.js";
 import { recoverDatabaseCreate, recoverDatabaseDependency } from "./database.js";
 import { assertCommandGeneration } from "./generation.js";
-import { PrepareCaptureCommand, type CapturePreparation } from "./capture.js";
 import { applyCommand, type ActionHandler, type CommandApplication, type CommandContext } from "./handlers.js";
 import { CommandAlreadyCreated, CommandConflict, commandTime, createRevisions, invalidCommand, InvalidCommandCell, type Actor } from "./revisions.js";
+import { PrepareRowCommand, type RowPreparation } from "./row-template.js";
 import { PrepareSidebarCommand, type SidebarPreparation } from "./sidebar.js";
 import { signedRelationBases } from "./relation-bases.js";
 import { replayPageCommand } from "./page-commands.js";
@@ -42,8 +42,9 @@ export type CheckedCommandOutcome = Extract<MobileCommandOutcome, { outcome: "ap
 type Replay<C extends Command> = (tx: DbLike, actor: Actor, command: C, payloadHash: string, outcome: CheckedCommandOutcome) => MobileCommandOutcome | void;
 type CommandRequest = {
   request: FastifyRequest;
-  prepared?: { command: MobileDeviceCommand; value: SidebarPreparation | CapturePreparation };
+  prepared?: { command: MobileDeviceCommand; value: SidebarPreparation | RowPreparation };
   excessReorders: ReadonlySet<Command>;
+  written: CommandContext["written"];
 };
 type ReceiptHooks<C extends Command> = {
   signedRelationBases?: (commands: C[]) => CommandContext["signedBases"];
@@ -298,8 +299,9 @@ function applyBatch<C extends Command>(
               signedBases,
               dependency: (id) => dependencies.get(id),
               request: request?.request,
-              preparation: preparation?.type === "capture" ? undefined : preparation,
-              capturePreparation: preparation?.type === "capture" ? preparation : undefined,
+              written: request?.written,
+              preparation: preparation?.type === "template" ? undefined : preparation,
+              rowPreparation: preparation?.type === "template" ? preparation : undefined,
             },
             command,
           ),
@@ -322,7 +324,7 @@ function applyBatch<C extends Command>(
 
   const outcomes: MobileCommandOutcome[] = [];
   const storageLimitedCommandIds = new Set<string>();
-  let pending: PrepareSidebarCommand | PrepareCaptureCommand | undefined;
+  let pending: PrepareSidebarCommand | PrepareRowCommand | undefined;
   try {
     for (const command of batch.commands) {
       const { storageLimited, ...outcome } = visit(command);
@@ -330,7 +332,7 @@ function applyBatch<C extends Command>(
       if (storageLimited) storageLimitedCommandIds.add(outcome.id);
     }
   } catch (error) {
-    if (!request || !(error instanceof PrepareSidebarCommand || error instanceof PrepareCaptureCommand)) throw error;
+    if (!request || !(error instanceof PrepareSidebarCommand || error instanceof PrepareRowCommand)) throw error;
     if (!MOBILE_COMMAND_FILE_PREPARATION.includes(error.command.type)) throw error;
     // Commit the prerequisites before starting file I/O. Resuming the batch reads their receipts
     // and rechecks credentials, generation and resource access before using the staged files.

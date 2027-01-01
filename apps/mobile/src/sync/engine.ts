@@ -103,6 +103,7 @@ import {
   notSent,
   notSentFilter,
   recoveryLocked,
+  newRowsOf,
   planBatch,
   readOutbox,
   report,
@@ -2440,7 +2441,7 @@ export class SyncEngine {
                 : isPersonalCommand(first)
                   ? await personal?.commands({ incarnation, commands: commands.filter(isPersonalCommand) }, session, ...(this.policies ? [{ beforeSend }] : []))
                   : await transport.commands(
-                      { incarnation, commands: commands.filter((command) => !isTimerCommand(command) && !isPersonalCommand(command)) },
+                      { incarnation, commands: commands.filter((command) => !isTimerCommand(command) && !isPersonalCommand(command)), ...newRowsOf(incarnation, batch) },
                       session,
                       ...(this.policies ? [{ beforeSend }] : []),
                     );

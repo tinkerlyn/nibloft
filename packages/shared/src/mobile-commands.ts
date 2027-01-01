@@ -43,7 +43,7 @@ export const MOBILE_COMMAND_BATCH_MAX = 50;
 /** Optional command response header containing the IDs refused by the storage limit. */
 export const MOBILE_STORAGE_LIMITED_COMMANDS_HEADER = "nibloft-storage-limited-commands";
 /** These handlers can commit a batch prefix before preparing files outside SQLite. */
-export const MOBILE_COMMAND_FILE_PREPARATION = ["page.restore", "page.duplicate", "row.duplicate", "inbox.capture"] as const satisfies readonly MobileDeviceCommand["type"][];
+export const MOBILE_COMMAND_FILE_PREPARATION = ["page.restore", "page.duplicate", "row.duplicate", "row.create", "inbox.capture"] as const satisfies readonly MobileDeviceCommand["type"][];
 export const MOBILE_COMMAND_BATCH_MAX_BYTES = 256 * 1024;
 export const MOBILE_CAPTURE_BATCH_MAX_BYTES = 640 * 1024;
 export const MOBILE_CAPTURE_RECEIPTS_PER_ACCOUNT = 20_000;
@@ -333,7 +333,18 @@ export const mobileGalleryCommandSchema = command(
 );
 export type MobileGalleryCommand = z.infer<typeof mobileGalleryCommandSchema>;
 export const mobileCaptureCommandSchema = command("inbox.capture", captureInput.strict().safeExtend({ id: targetId }));
+/** In `written` of a new row: text stands on its page. The other names are those of its fields, `title` and `p:<column>`. */
+export const ROW_TEXT = "text";
+/**
+ * A new row of the batch as the device has it by now: what was written on it since it was made, and comes after it. The row gets
+ * the default template of its database, which leaves these fields alone. It stands beside the commands, since it can change
+ * between two tries of one command, whose own bytes have to stay as they were.
+ */
+const mobileNewRow = z.strictObject({ id: targetId, written: z.array(field).max(1000) });
+export type MobileNewRow = z.infer<typeof mobileNewRow>;
 export const mobileDeviceCommandBatchSchema = mobileCommandBatchSchema.extend({
+  /** Discovery `commands.rowTemplates`. A new row that isn't named here starts blank. */
+  newRows: z.array(mobileNewRow).max(MOBILE_COMMAND_BATCH_MAX).optional(),
   commands: z
     .array(
       z.discriminatedUnion("type", [

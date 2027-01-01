@@ -1,66 +1,17 @@
 import { t, type MobileCaptureCommand, type MobileCaptureResult } from "@nibloft/shared";
 import { eq } from "drizzle-orm";
-import type { FastifyInstance } from "fastify";
 import { rowSnapshot } from "../../automations.js";
 import { writeInitialContent } from "../../collab.js";
 import type { DbLike } from "../../db/index.js";
 import { pages, users } from "../../db/schema.js";
-import { HttpError } from "../../http.js";
 import { insertCapturePage, planCapture, retryWithoutCapturePresets } from "../../capture.js";
-import { newOperation } from "../../change-context.js";
 import { parseMarkdown } from "../../markdown-in.js";
-import { canonicalPayloadHash } from "../../page-creation.js";
-import { standardRowTemplate, withStandardRowCreation, writeStandardBlankRow, type StandardRow, type StandardRowWrite } from "../../standard-row-creation.js";
+import { writeStandardBlankRow, type StandardRow } from "../../standard-row-creation.js";
 import { reservedPageId } from "../../page-ids.js";
 import { enqueueEffect, enqueueRowEffect } from "./effects.js";
 import type { CommandContext } from "./handlers.js";
 import { invalidCommand } from "./revisions.js";
-
-type CaptureStage = { key: string; row: StandardRow; discardPresets: boolean };
-export type CapturePreparation = { type: "capture"; stage: CaptureStage } & ({ write: StandardRowWrite } | { error: HttpError });
-
-export class PrepareCaptureCommand extends Error {
-  constructor(
-    readonly command: MobileCaptureCommand,
-    readonly stage: CaptureStage,
-  ) {
-    super("This capture needs row template preparation.");
-  }
-}
-
-export async function prepareCaptureCommand(
-  app: FastifyInstance,
-  { command, stage }: PrepareCaptureCommand,
-  commit: (preparation: CapturePreparation) => boolean,
-) {
-  let committing = false;
-  try {
-    await withStandardRowCreation(
-      app,
-      stage.row,
-      newOperation("ipad", stage.row.userId, { operationId: command.id }),
-      false,
-      (write) => {
-        committing = true;
-        let used = false;
-        const committed = commit({
-          type: "capture",
-          stage,
-          write(tx) {
-            const id = write(tx);
-            used = true;
-            return id;
-          },
-        });
-        return { value: undefined, created: used && committed };
-      },
-      command.payload.id,
-    );
-  } catch (error) {
-    if (committing || !(error instanceof HttpError) || error.statusCode >= 500) throw error;
-    commit({ type: "capture", stage, error });
-  }
-}
+import { preparedTemplate } from "./row-template.js";
 
 function assertCaptureId(tx: DbLike, id: string) {
   if (tx.select({ id: pages.id }).from(pages).where(eq(pages.id, id)).get() || reservedPageId(tx, id)) {
@@ -69,9 +20,9 @@ function assertCaptureId(tx: DbLike, id: string) {
 }
 
 function writeCaptureRow(ctx: CommandContext, command: MobileCaptureCommand, row: StandardRow) {
-  const { tx, capturePreparation } = ctx;
-  const { database, template } = standardRowTemplate(tx, row);
+  const { tx } = ctx;
   const rowId = command.payload.id;
+  const template = preparedTemplate(ctx, command, row);
   if (!template) {
     try {
       // The row service inserts before finishing relations and numbering. Undo that attempt before retrying the same ID.
@@ -83,19 +34,13 @@ function writeCaptureRow(ctx: CommandContext, command: MobileCaptureCommand, row
       return true;
     }
   }
-  const withTemplate = { ...row, templateId: template.id };
-  const key = canonicalPayloadHash([database.workspaceId, withTemplate]);
-  if (capturePreparation?.stage.key !== key) {
-    throw new PrepareCaptureCommand(command, { key, row: withTemplate, discardPresets: false });
-  }
-  const { stage } = capturePreparation;
+  const { discardPresets } = template;
   try {
-    if ("error" in capturePreparation) throw capturePreparation.error;
-    tx.transaction(capturePreparation.write);
-    return stage.discardPresets;
+    template.write(tx);
+    return discardPresets;
   } catch (error) {
-    retryWithoutCapturePresets(error, stage.row.values);
-    throw new PrepareCaptureCommand(command, { key, row: { ...withTemplate, values: {} }, discardPresets: true });
+    retryWithoutCapturePresets(error, discardPresets ? {} : row.values);
+    throw template.again({}, true);
   }
 }
 
@@ -120,7 +65,7 @@ export function applyCapture(ctx: CommandContext, command: MobileCaptureCommand)
   }
   if (destination === "database") {
     const after = rowSnapshot(tx, parentId, id);
-    if (after) enqueueRowEffect(tx, actor, command.id, { databaseId: parentId, rowId: id, before: null, after }, !!ctx.capturePreparation);
+    if (after) enqueueRowEffect(tx, actor, command.id, { databaseId: parentId, rowId: id, before: null, after }, !!ctx.rowPreparation);
   } else {
     enqueueEffect(tx, actor, command.id, { type: "relocate_link", pageId: id, previousParent: null, parentId, closePages: false });
   }
