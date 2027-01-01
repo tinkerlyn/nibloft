@@ -4,7 +4,7 @@ import { and, eq, sql, type SQL } from "drizzle-orm";
 import { scopeAllows } from "./api-tokens.js";
 import { canReadAs, type CanRead } from "./databases.js";
 import type { DbLike } from "./db/index.js";
-import { itemKeys } from "./db/schema.js";
+import { databaseProperties, itemKeys } from "./db/schema.js";
 import { goesWithRow, mayKnowFormerKey } from "./item-keys.js";
 import { limitedColumns, narrowedToRow } from "./narrowing.js";
 import { getPageRole, memberWorkspaceIds, pageReader, pageRolesForReaders, pagesOutsideSpaces, sharedSpaces } from "./permissions.js";
@@ -297,4 +297,39 @@ export function itemsOfKeys(db: DbLike, userId: string, keys: string[]): Map<str
 function theOne(found: FoundKey[]): string | undefined {
   const current = found.filter((match) => match.current);
   return found.length === 1 ? found[0]!.id : current.length === 1 ? current[0]!.id : undefined;
+}
+
+/** A row that one of these keys names, with the project that gave the key and the one that the row is in now. */
+export interface RowOfKey {
+  key: string;
+  id: string;
+  current: boolean;
+  givenBy: string | null;
+  projectId: string | null;
+}
+
+/**
+ * The rows of a database that keys name, for what the server does by itself. **Nobody is asked about**: the caller judges whether the person it
+ * acts for may do that with each of them, and tells nobody what was found. `projectColumn`: the relation with the project.
+ */
+export function rowsOfKeys(db: DbLike, databaseId: string, projectColumn: string, keys: string[]): RowOfKey[] {
+  const all = keys.flatMap((text) => parseItemKey(text) ?? []);
+  if (!all.length) return [];
+  const columns = db
+    .select({ id: databaseProperties.id, config: databaseProperties.config })
+    .from(databaseProperties)
+    .where(and(eq(databaseProperties.databaseId, databaseId), eq(databaseProperties.type, "unique_id")))
+    .all();
+  return columns.flatMap(({ id, config }) => {
+    const { numberBy, prefix } = config as DatabaseProperty["config"];
+    // A column that counts all its rows together has the number alone as their key, if it has it now.
+    const numbers = numberBy ? [] : all.filter((typed) => typed.prefix === prefix?.toUpperCase());
+    const among = (texts: string[]) => sql`(SELECT value FROM json_each(${JSON.stringify(texts)}))`;
+    const found = db.all<{ key: string; id: string; current: number; givenBy: string | null; projectId: string | null }>(sql`
+      SELECT k.key, k.page_id AS id, k.current, k.project_id AS givenBy, json_extract(p.props, ${`$."${projectColumn}"[0]`}) AS projectId
+        FROM item_keys k CROSS JOIN pages p ON p.id = k.page_id
+       WHERE k.property_id = ${id} AND p.kind = 'row' AND p.parent_id = ${databaseId} AND p.deleted_at IS NULL AND p.template = 0
+         AND (k.key IN ${among(all.map(({ key }) => key))} OR (k.current = 1 AND k.key IN ${among(numbers.map(({ number }) => number))}))`);
+    return found.map((row) => ({ ...row, current: !!row.current, key: row.key.includes("-") ? row.key : `${prefix!.toUpperCase()}-${row.key}` }));
+  });
 }

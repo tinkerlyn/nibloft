@@ -1,4 +1,4 @@
-import { useMemo, useState, type ComponentProps } from "react";
+import { useContext, useMemo, useState, type ComponentProps } from "react";
 import { useNavigate } from "react-router-dom";
 import { MoveRight, Plus } from "lucide-react";
 import {
@@ -20,7 +20,11 @@ import {
   placeAt,
   type RowPlace,
 } from "@nibloft/shared";
+import { FeatureMarks } from "../components/FeatureParts";
 import { MoveCard } from "../components/LateDialogs";
+import { featureOn } from "../lib/features";
+import { featureCardMarks, type CardProps } from "../lib/screens";
+import { DatabasePluginWorkspace } from "../plugins/resourceScope";
 import { ReadOnlyCell } from "./Cell";
 import { mayChange } from "./rowRights";
 import { BlockedMark } from "./blocked";
@@ -36,11 +40,16 @@ import { useRelatedGroups } from "./relatedGroups";
 import type { MoveChoice } from "./MoveCard";
 import { DROP_ITEM, DropLine, dropSpot, markDrop, orderSteps, saySorted, scrollWhileDragging, sortedBy, SortedNote, stepByKey } from "./ordering";
 
-
 /** Cards shown at first in each column, and added each time it is scrolled to the bottom. */
 const CARDS_BATCH = 50;
 
 export const isEmpty = (v: CellValue | undefined) => v === null || v === undefined || v === "" || v === false || (Array.isArray(v) && !v.length);
+
+/** What features have to say about a row (`featureCardMarks`), where they are on. */
+function CardMarks(props: CardProps) {
+  const workspaceId = useContext(DatabasePluginWorkspace);
+  return workspaceId && <FeatureMarks parts={featureCardMarks.filter(({ feature }) => featureOn(feature, workspaceId))} props={props} />;
+}
 
 /** For a finger, that doesn't come near a card before it touches it. */
 const touch = () => !!globalThis.window?.matchMedia?.("(pointer: coarse)").matches;
@@ -308,6 +317,7 @@ export function BoardView({
                   <ReadOnlyCell data={data} prop={c.prop} row={row} fileUrl={fileUrl} rowHref={(id) => rowHref({ id } as DatabaseRow)} />
                 </div>
               ))}
+            {actions && <CardMarks rowId={row.id} databaseId={data.id} />}
           </BoardCard>
         ))}
         <ShowMoreRows shown={Math.min(limit, cards.length)} total={cards.length} onMore={() => showMore(spot)} />

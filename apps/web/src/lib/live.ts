@@ -163,6 +163,7 @@ export function refreshGrantAccess(qc: QueryClient) {
     qc.resetQueries({ queryKey: ["page-files"] }),
     qc.invalidateQueries({ queryKey: ["page-links"] }),
     qc.invalidateQueries({ queryKey: ["web-links"] }),
+    qc.invalidateQueries({ queryKey: ["pull-requests"] }),
     qc.invalidateQueries({ queryKey: ["file-info"] }),
     qc.invalidateQueries({ queryKey: ["presentation"] }),
     // The people and groups one sees are those one shares something with.
@@ -256,6 +257,7 @@ export function useLiveEvents(signedIn: boolean, accountId?: string) {
       void reread(qc, ["page-files"]);
       void reread(qc, ["page-links"]);
       void reread(qc, ["web-links"]);
+      void reread(qc, ["pull-requests"]);
     };
     const onError = () => {
       heard = 0;
@@ -313,6 +315,7 @@ export function useLiveEvents(signedIn: boolean, accountId?: string) {
       else if (event.type === "web-links") {
         void reread(qc, ["database-row", event.pageId]);
         void reread(qc, ["web-links", event.pageId]);
+        void reread(qc, ["pull-requests"]);
       } else if (event.type === "page-links") void reread(qc, ["page-links", event.pageId]);
       // Annotations of a file changed: a reader showing it asks for what changed since its cursor (reader/annotations.ts).
       else if (event.type === "annotations")

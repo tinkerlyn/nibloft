@@ -84,6 +84,14 @@ vi.mock("../src/components/ui", () => ({
   CancelButton: ({ onClose, label }: { onClose: () => void; label: string }) => <button onClick={onClose}>{label}</button>,
   Modal: ({ title, children }: { title: string; children: unknown }) => <section aria-label={title}>{children as string}</section>,
 }));
+// What the feature's form does: trackers/PullRequests.tsx (pullRequests.test.tsx).
+vi.mock("../src/components/FeatureParts", () => ({
+  FeatureContent: ({ of, props }: { of: { name: string }; props: { onAdd: (url: string) => void } }) => (
+    <button data-feature={of.name} onClick={() => props.onAdd("https://github.com/acme/website/pull/41")}>
+      Form
+    </button>
+  ),
+}));
 vi.mock("../src/database/Popover", () => ({ Popover: ({ children }: { children: unknown }) => <aside>{children as string}</aside> }));
 vi.mock("../src/lib/icons", () => ({ PageGlyph: () => null, RowGlyph: () => null, isTypedBody: () => false }));
 
@@ -144,8 +152,9 @@ let items: Item[];
 let here: string;
 let locked: boolean;
 let template: boolean;
+let pulls: boolean;
 const data = () => world.qc.getQueryData<RowData>(rowKey(here))!;
-const redraw = () => (items = draw(<RowLinks key={here} databaseId="db" data={data()} locked={locked} template={template} />));
+const redraw = () => (items = draw(<RowLinks key={here} databaseId="db" data={data()} locked={locked} template={template} pulls={pulls} />));
 /** Lets everything on its way arrive, and draws. */
 const settle = async () => {
   for (let i = 0; i < 6; i++) {
@@ -214,7 +223,7 @@ beforeEach(() => {
   rows = new Map();
   editable = true;
   locked = false;
-  template = false;
+  template = pulls = false;
   world.online = true;
   refuses = null;
   world.asked = [];
@@ -851,6 +860,27 @@ describe("web links", () => {
     await show();
     await press(labelled("Link item"));
     expect(find(items, having("data-kind", "web"))).toBeUndefined();
+  });
+
+  it("can be one of the last pull requests, where product management is on and never in a template", async () => {
+    const offered = async () => {
+      await show();
+      await press(labelled("Link item"));
+      return !!find(items, having("data-kind", "pull"));
+    };
+    expect(await offered()).toBe(false);
+    pulls = true;
+    expect(await offered()).toBe(true);
+    await press(must(items, having("data-kind", "pull"), "Pull request"));
+    await press(must(items, having("data-feature", "link-pull-request"), "form"));
+    await settle();
+    expect(sent).toEqual([["POST", "/pages/me/web-links", { url: "https://github.com/acme/website/pull/41" }]]);
+    web = [];
+    template = true;
+    expect(await offered()).toBe(false);
+    [template, role, editable] = [false, "viewer", false];
+    await show();
+    expect(buttons()).not.toContain("Link item");
   });
 
   it("can be added by somebody who may edit the item but none of the links to others", async () => {

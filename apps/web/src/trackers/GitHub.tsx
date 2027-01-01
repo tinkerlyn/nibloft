@@ -1,9 +1,19 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ExternalLink } from "lucide-react";
+import { ExternalLink, X } from "lucide-react";
 import { dateTimeFormat, t } from "@nibloft/shared";
-import { GITHUB_TOKEN_WARNING_DAYS, gitHubRepository, needsSomebody, newGitHubTokenUrl, type GitHubConnection } from "@nibloft/shared/github";
-import { Button, CancelButton, ErrorText, Field, Modal, useModalClose } from "../components/ui";
+import {
+  GITHUB_PROJECTS_MAX,
+  GITHUB_TOKEN_WARNING_DAYS,
+  gitHubRepository,
+  needsSomebody,
+  newGitHubTokenUrl,
+  type GitHubConnection,
+  type GitHubProject,
+  type GitHubProjectChoice,
+  type GitHubRule,
+} from "@nibloft/shared/github";
+import { Button, CancelButton, ErrorText, Field, Modal, Select, useModalClose } from "../components/ui";
 import { api } from "../lib/api";
 import { path } from "./api";
 
@@ -118,7 +128,12 @@ function Connection({
           {t("github.titlesLocked")}
         </p>
       )}
-      {details.titles && <p className="text-xs text-neutral-500">{t("github.visible")}</p>}
+      {details.titles && (
+        <p className="text-xs text-neutral-500">
+          {t("github.visible")} {t("github.visibleEditors")}
+        </p>
+      )}
+      <Projects id={id} workspaceId={workspaceId} projects={details.projects} />
       <ErrorText error={titles.error ?? remove.error} />
       <div className="flex flex-wrap gap-2">
         <Button type="button" variant={needsSomebody(problem) ? "primary" : "ghost"} onClick={onToken}>
@@ -134,6 +149,102 @@ function Connection({
         </Button>
       </div>
     </section>
+  );
+}
+
+/** The projects whose keys are recognised in the pull requests of a repository, and what those do to the status of their items. */
+function Projects({ id, workspaceId, projects }: { id: string; workspaceId: string; projects: GitHubProject[] }) {
+  const { data: choices, error } = useQuery({
+    queryKey: ["github-projects", workspaceId],
+    queryFn: async () => (await api<{ projects: GitHubProjectChoice[] }>(path(`/spaces/${workspaceId}/github/projects`))).projects,
+    refetchOnMount: "always",
+  });
+  const at = (projectId: string) => path(`/github/${id}/projects/${projectId}`);
+  const save = useChange(workspaceId, ({ projectId, opened, merged }: GitHubRule & { projectId: string }) =>
+    api(at(projectId), { method: "PUT", body: { opened, merged } }),
+  );
+  const remove = useChange(workspaceId, (projectId: string) => api(at(projectId), { method: "DELETE" }));
+  const isBusy = save.isPending || remove.isPending;
+  const others = choices?.filter((choice) => !projects.some((project) => project.id === choice.id)) ?? [];
+  return (
+    <div role="group" aria-labelledby={`${id}-projects`} className="space-y-2 border-t border-neutral-200 pt-2 dark:border-neutral-800" data-github-projects>
+      <h5 id={`${id}-projects`} className="font-medium">
+        {t("github.projects")}
+      </h5>
+      <p className="text-xs text-neutral-500">{t("github.projects.help")}</p>
+      {!!projects.length && <p className="text-xs text-neutral-500">{t("github.projects.status")}</p>}
+      {choices && !projects.length && <p className="text-neutral-500">{t(choices.length ? "github.projects.none" : "github.projects.missing")}</p>}
+      {choices && !!projects.length && (
+        <ul className="space-y-3">
+          {projects.map((project) => {
+            const statuses = choices.find((choice) => choice.id === project.id)?.statuses ?? [];
+            const name = project.title || t("common.untitled");
+            return (
+              <li key={project.id} className="space-y-1" data-github-project={project.id}>
+                <div className="flex items-center gap-2">
+                  <span className="min-w-0 flex-1 font-medium break-words">
+                    {name} {project.key && <span className="font-normal text-neutral-500">{project.key}</span>}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    aria-label={t("github.projects.remove", { name })}
+                    title={t("github.projects.remove", { name })}
+                    onClick={() => remove.mutate(project.id)}
+                    className="flex shrink-0 items-center justify-center rounded p-1 text-neutral-500 hover:bg-neutral-200 disabled:opacity-50 touch:h-11 touch:w-11 dark:hover:bg-neutral-800"
+                  >
+                    <X size={14} aria-hidden />
+                  </button>
+                </div>
+                {!project.key && <p className={`text-xs ${WARNING}`}>{t("github.projects.noKey")}</p>}
+                <div className="grid gap-2 sm:grid-cols-2">
+                  {(["opened", "merged"] as const).map((event) => (
+                    <label key={event} className="block min-w-0">
+                      <span className="text-xs text-neutral-500">{t(`github.${event}`)}</span>
+                      <Select
+                        className="w-full touch:min-h-11"
+                        value={project[event] ?? ""}
+                        disabled={isBusy}
+                        onChange={(e) =>
+                          save.mutate({ projectId: project.id, opened: project.opened, merged: project.merged, [event]: e.target.value || null })
+                        }
+                      >
+                        <option value="">{t("github.statusKeep")}</option>
+                        {project[event] && !statuses.some((status) => status.id === project[event]) && (
+                          <option value={project[event]}>{t("github.statusGone")}</option>
+                        )}
+                        {statuses.map((status) => (
+                          <option key={status.id} value={status.id}>
+                            {status.name}
+                          </option>
+                        ))}
+                      </Select>
+                    </label>
+                  ))}
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      {!!others.length && projects.length < GITHUB_PROJECTS_MAX && (
+        <Select
+          className="w-full touch:min-h-11"
+          aria-label={t("github.projects.add")}
+          value=""
+          disabled={isBusy}
+          onChange={(e) => e.target.value && save.mutate({ projectId: e.target.value, opened: null, merged: null })}
+        >
+          <option value="">{t("github.projects.add")}</option>
+          {others.map((choice) => (
+            <option key={choice.id} value={choice.id}>
+              {[choice.title || t("common.untitled"), choice.key].filter(Boolean).join(" · ")}
+            </option>
+          ))}
+        </Select>
+      )}
+      <ErrorText error={error ?? save.error ?? remove.error} />
+    </div>
   );
 }
 
@@ -197,7 +308,9 @@ function TokenForm({ workspaceId, connection, onClose }: { workspaceId: string; 
       </div>
       {!connection && (
         <div className="space-y-2 rounded-md bg-amber-50 p-3 dark:bg-amber-950/40">
-          <p>{t("github.visible")}</p>
+          <p>
+            {t("github.visible")} {t("github.visibleEditors")}
+          </p>
           <label className="flex items-start gap-2 touch:min-h-11">
             <input type="checkbox" className="mt-0.5" checked={numbersOnly} onChange={(e) => setNumbersOnly(e.target.checked)} />
             <span>{t("github.numbersOnly")}</span>

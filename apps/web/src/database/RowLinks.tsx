@@ -35,9 +35,11 @@ export interface LinkActions {
   /** Left out where there can be none. */
   addPage?: (targetId: string) => Promise<unknown>;
   addWeb?: (url: string) => Promise<unknown>;
+  /** The same for the address of a pull request, where product management is on. */
+  addPull?: (url: string) => Promise<unknown>;
 }
-/** A kind of link, a page, or a web link. */
-export type LinkChoice = LinkRole | "page" | "web";
+/** A kind of link, a page, a web link, or one to a pull request. */
+export type LinkChoice = LinkRole | "page" | "web" | "pull";
 
 /** Whether somebody can add to the section: items take a right to edit those as well, pages and web links only this one. */
 export const addsLinks = ({ links, role }: RowData) => !!links?.editable || atLeast(role, "editor");
@@ -53,12 +55,15 @@ export function RowLinks({
   data,
   locked,
   template = false,
+  pulls = false,
   watch,
 }: {
   databaseId: string;
   data: RowData;
   locked: boolean;
   template?: boolean;
+  /** Whether pull requests can be chosen from. */
+  pulls?: boolean;
   /** Tells the page that something is being linked here (`useEditedProperty`). */
   watch?: HTMLAttributes<HTMLElement>;
 }) {
@@ -106,6 +111,7 @@ export function RowLinks({
     ...(addsOwn && {
       addPage: async (targetId: string) => sayPage("links.linked", await page.add(targetId)),
       addWeb: async (url: string) => sayWeb("links.linked", await web.add(url)),
+      ...(pulls && { addPull: async (url: string) => sayWeb("links.linked", await web.add(url)) }),
     }),
     link: async (role, target, status) => {
       const { column } = ids(role);

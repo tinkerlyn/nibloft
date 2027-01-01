@@ -1,13 +1,15 @@
 import { useEffect, useEffectEvent, useId, useRef, useState, type KeyboardEvent } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import { Ban, ChevronLeft, Copy, CopyCheck, CornerDownRight, CornerLeftUp, FileText, Globe, OctagonPause, Plus, Waypoints } from "lucide-react";
+import { Ban, ChevronLeft, Copy, CopyCheck, CornerDownRight, CornerLeftUp, FileText, GitPullRequest, Globe, OctagonPause, Plus, Waypoints } from "lucide-react";
 import { filterText, t, type SelectOption } from "@nibloft/shared";
 import type { LinkedRow, LinkGroup } from "@nibloft/shared/link-kinds";
 import { holdsOne, LINK_ROLES } from "@nibloft/shared/property-meanings";
+import { FeatureContent } from "../components/FeatureParts";
 import { toastError } from "../components/Toasts";
 import { Select } from "../components/ui";
 import { useOnline } from "../lib/api";
 import { RowGlyph } from "../lib/icons";
+import { pullRequestForm } from "../lib/screens";
 import { pageTitle } from "../lib/tree";
 import { keyedTitle } from "./blocked";
 import { OptionChip } from "./OptionPicker";
@@ -27,6 +29,7 @@ const ICONS = {
   children: CornerDownRight,
   page: FileText,
   web: Globe,
+  pull: GitPullRequest,
 } satisfies Record<LinkChoice, unknown>;
 const line = "flex w-full items-center gap-2 rounded px-2 py-1.5 text-left";
 /** Among the choices, beside the ids of the rows. */
@@ -62,7 +65,7 @@ export function LinkItem({ first, groups, ...rest }: Props) {
       <div role="dialog" aria-label={role ? nameOf(role) : title} data-link-item>
         {group ? (
           <Target key={group.role} group={group} onBack={onBack} {...rest} />
-        ) : role === "page" || role === "web" ? (
+        ) : role === "page" || role === "web" || role === "pull" ? (
           <Other kind={role} pageId={rest.rowId} actions={rest.actions} onBack={onBack} onClose={rest.onClose} />
         ) : (
           <Kinds label={title} choices={choices} onChoose={setRole} />
@@ -74,44 +77,39 @@ export function LinkItem({ first, groups, ...rest }: Props) {
 
 /** "Add link" of a page that is no item: another page, or the address of a web link. */
 export function AddLink({ pageId, anchor, actions, onClose }: { pageId: string; anchor: HTMLElement; actions: OtherActions; onClose: () => void }) {
-  const [kind, setKind] = useState<"page" | "web" | null>(null);
+  const [kind, setKind] = useState<Another | null>(null);
   return (
     <Popover anchor={anchor} onClose={onClose} width={380} align="end">
       <div role="dialog" aria-label={kind ? nameOf(kind) : t("links.addLink")} data-link-item>
         {kind ? (
           <Other kind={kind} pageId={pageId} actions={actions} onBack={() => setKind(null)} onClose={onClose} />
         ) : (
-          <Kinds label={t("links.addLink")} choices={others(actions)} onChoose={(chosen) => setKind(chosen as "page" | "web")} />
+          <Kinds label={t("links.addLink")} choices={others(actions)} onChoose={(chosen) => setKind(chosen as Another)} />
         )}
       </div>
     </Popover>
   );
 }
 
-type OtherActions = Pick<LinkActions, "addPage" | "addWeb">;
-const others = ({ addPage, addWeb }: OtherActions): ("page" | "web")[] => [...(addPage ? (["page"] as const) : []), ...(addWeb ? (["web"] as const) : [])];
+type Another = "page" | "web" | "pull";
+type OtherActions = Pick<LinkActions, "addPage" | "addWeb" | "addPull">;
+const others = ({ addPage, addWeb, addPull }: OtherActions): Another[] => [
+  ...(addPull ? (["pull"] as const) : []),
+  ...(addPage ? (["page"] as const) : []),
+  ...(addWeb ? (["web"] as const) : []),
+];
 const nameOf = (role: LinkChoice) =>
-  role === "page" ? t("links.pageAdd") : role === "web" ? t("links.webAdd") : t("links.addKind", { kind: t(`links.${role}`) });
+  role === "page" || role === "web" || role === "pull" ? t(`links.${role}Add`) : t("links.addKind", { kind: t(`links.${role}`) });
 
 /** What isn't a link between items. */
-function Other({
-  kind,
-  pageId,
-  actions,
-  onBack,
-  onClose,
-}: {
-  kind: "page" | "web";
-  pageId: string;
-  actions: OtherActions;
-  onBack?: () => void;
-  onClose: () => void;
-}) {
+function Other({ kind, pageId, actions, onBack, onClose }: { kind: Another; pageId: string; actions: OtherActions; onBack?: () => void; onClose: () => void }) {
   return (
     <>
       <Heading kind={kind} onBack={onBack} />
       {kind === "page" ? (
         <PageLinkForm pageId={pageId} onAdd={actions.addPage!} onClose={onClose} />
+      ) : kind === "pull" ? (
+        <FeatureContent of={pullRequestForm} props={{ pageId, onAdd: actions.addPull!, onClose }} />
       ) : (
         <WebLinkForm onAdd={actions.addWeb!} onClose={onClose} />
       )}

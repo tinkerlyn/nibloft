@@ -108,7 +108,8 @@ interface CommentDecision {
 }
 type Decision = RowDecision | CommentDecision;
 
-const AUTOMATIC = new Set<string>(["automation", "recurrence"]);
+/** Nobody did it by hand: also the person in whose name it was done is told, and nobody is named. */
+const AUTOMATIC = new Set<string>(["automation", "recurrence", "github"]);
 const isAutomatic = ({ source, depth }: Pick<RowOffer, "source" | "depth">) => depth > 0 || AUTOMATIC.has(source);
 /** Whoever makes a row in one of these ways watches it. Not the lines of a file, nor what a plugin writes down for them. */
 const MADE_BY_HAND = new Set<string>(["web", "ipad", "api", "agent", "button", "copy"]);

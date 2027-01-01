@@ -121,7 +121,7 @@ export const SetupAssistantPage = screen(admin, ([, m]) => m.SetupAssistantPage)
 
 /*
  * Places of features (docs/PLUGINS.md, "Places in the web app"). The kinds of places are these, each a list fixed in code:
- * pages here and, below, sections in the page of an item, groups in the Tasks place and widgets on Home. What a feature
+ * pages here and, below, sections in the page of an item, marks on the cards of a board, groups in the Tasks place and widgets on Home. What a feature
  * has in one of them is drawn, and its code loaded, only where it is on.
  */
 
@@ -193,6 +193,26 @@ export const featureSections: FeatureSection[] = [
     part: code(() => import("../trackers/Progress").then((m) => m.Progress)),
   },
 ];
+/** What a card of a board is drawn with, in databases of spaces where the feature is on. A card without anything of it draws nothing. */
+export interface CardProps {
+  rowId: string;
+  databaseId: string;
+}
+export const featureCardMarks: FeaturePart<CardProps>[] = [
+  { feature: TRACKERS_IN, name: "pull-requests", part: code(() => import("../trackers/PullRequests").then((m) => m.CardPulls)) },
+];
+/** "Pull request" in "Link item" (database/LinkItem.tsx), where product management is on. */
+export const pullRequestForm: FeaturePart<PullFormProps> = {
+  feature: TRACKERS_IN,
+  name: "link-pull-request",
+  part: code(() => import("../trackers/PullRequests").then((m) => m.PullRequestForm)),
+};
+export interface PullFormProps {
+  pageId: string;
+  /** Links the page with this address. What it throws is said. */
+  onAdd: (url: string) => Promise<unknown>;
+  onClose: () => void;
+}
 export const featureTaskGroups: FeaturePart<SpaceProps>[] = [];
 export const featureWidgets: FeaturePart<SpaceProps>[] = [];
 
@@ -246,7 +266,7 @@ export function preloadRest(user: Pick<PublicUser, "role">): () => void {
       await idle();
       if (place !== "item" && (place !== "admin" || user.role === "admin") && moduleOn(`/${place}`)) await part.preload();
     }
-    for (const { feature, part } of [...featurePlaces, ...featureSections, ...featureTaskGroups, ...featureWidgets]) {
+    for (const { feature, part } of [...featurePlaces, ...featureSections, ...featureCardMarks, pullRequestForm, ...featureTaskGroups, ...featureWidgets]) {
       await idle();
       if (featureOnAnywhere(feature)) await part.preload();
     }

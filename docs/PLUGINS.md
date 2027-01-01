@@ -233,7 +233,8 @@ It has one [place](#places-in-the-web-app), **Trackers**, and one section, `prog
 release.
 
 Owners can also connect repositories on GitHub with a token that may only read, so that links to pull requests and issues show their
-state: [for people](DATABASES.md#github-repositories), [for code](TRACKER_CONTRACTS.md#github-repositories). Nibloft then asks
+state: [for people](DATABASES.md#github-repositories), [for code](TRACKER_CONTRACTS.md#github-repositories). Pull requests that name an
+item are linked with it, and can change its status: [for code](TRACKER_CONTRACTS.md#pull-requests-and-items). Nibloft then asks
 `api.github.com` every three minutes, and nothing else.
 
 ### Making a feature for spaces
@@ -330,6 +331,7 @@ person can see.
 ```ts
 featurePlaces.push({ feature: "product_management", path: "roadmap", title: () => t("…"), icon: Map, part: roadmap, Screen: screen(roadmap, (m) => m.Roadmap) });
 featureSections.push({ feature: "product_management", name: "sprint", title: () => t("…"), part: code(() => import("../x/SprintSection").then((m) => m.SprintSection)) });
+featureCardMarks.push({ feature: "product_management", name: "pulls", part: code(() => import("../x/CardPulls").then((m) => m.CardPulls)) });
 featureTaskGroups.push({ feature: "product_management", name: "mine", part: code(() => import("../x/TaskGroups").then((m) => m.TaskGroups)) });
 featureWidgets.push({ feature: "product_management", name: "week", part: code(() => import("../x/Week").then((m) => m.Week)) });
 ```
@@ -338,6 +340,7 @@ featureWidgets.push({ feature: "product_management", name: "week", part: code(()
 | --- | --- | --- | --- |
 | `featurePlaces` | `/workspace/<id>/<path>`, a link under the space in the sidebar, a command in the palette, panes and tabs | `{ workspaceId }` | members of the space |
 | `featureSections` | a section in the page of an item, where the database's layout has `{ "kind": "plugin", "pluginId": <feature>, "name" }` | `{ pageId, databaseId, workspaceId, canEdit }` | whoever can read the page |
+| `featureCardMarks` | the card of a row on a board, below its properties; not on public pages | `{ rowId, databaseId }` | whoever can read the whole database |
 | `featureTaskGroups` | the Tasks place, above the to-dos, once for each space where it is on (only the one chosen there) | `{ workspaceId, spaceName }` | members of the space |
 | `featureWidgets` | Home, under its title, once for each space where it is on | `{ workspaceId, spaceName }` | members of the space |
 
@@ -345,7 +348,8 @@ featureWidgets.push({ feature: "product_management", name: "week", part: code(()
   own place when it throws, and that it goes away when the feature is switched off, without a reload. A section has its title as
   heading (the layout's, if it has one). A group and a widget draw their own heading and name the space in it.
 - *What it does itself.* Its data, from its own routes, with its loading and empty states. When one of them answers 404, it shows
-  nothing of what it had. A group or widget with nothing to show returns `null`.
+  nothing of what it had. A group, a widget or a mark with nothing to show returns `null`. The marks of all cards share one
+  question to the server, and one that fails is left out without a notice.
 - *A section on paper and on public pages.* It is left out on both. With `prints: true` it is printed, and marks what it
   still loads with `data-print-wait`. Public pages never have it: the server doesn't send them such sections.
 - *A section for somebody who has only that page.* The app asks `GET /api/features/<id>/on/<pageId>`, a route that every

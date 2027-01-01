@@ -58,7 +58,7 @@ interface Props {
   onRename?: (id: string, title: string) => Promise<unknown>;
 }
 
-const TONES: Record<WebLinkTone, string> = {
+export const TONES: Record<WebLinkTone, string> = {
   gray: "bg-neutral-400",
   green: "bg-green-500",
   yellow: "bg-amber-500",

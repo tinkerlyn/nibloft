@@ -1,4 +1,7 @@
 import { z } from "zod";
+import type { MessageKey } from "./i18n/index.js";
+import type { SelectOption } from "./databases.js";
+import type { WebLinkTone } from "./web-links.js";
 
 /**
  * GitHub repositories that are connected with a space (feature "Product management"). On the server: apps/server/src/github.ts. The
@@ -20,6 +23,30 @@ export const GITHUB_CONNECTIONS_MAX = 30;
 export const GITHUB_PROBLEMS = ["token", "rights", "gone", "no_token", "secret", "unreachable", "wait"] as const;
 export type GitHubProblem = (typeof GITHUB_PROBLEMS)[number];
 export const needsSomebody = (problem: GitHubProblem | null) => problem !== null && problem !== "unreachable" && problem !== "wait";
+
+/** What happens to the items of a project when something happens to a pull request that names them. Each is an option of their status, or nothing. */
+export interface GitHubRule {
+  opened: string | null;
+  merged: string | null;
+}
+/** A project whose keys are recognised in the pull requests of a repository. */
+export interface GitHubProject extends GitHubRule {
+  id: string;
+  title: string;
+  /** What its items have before their number. Null: it has none, so nothing can name them. */
+  key: string | null;
+}
+/** Of one repository. */
+export const GITHUB_PROJECTS_MAX = 50;
+
+/** A project that can be connected with a repository: for the owners of the space, those they can read. */
+export interface GitHubProjectChoice extends Pick<GitHubProject, "id" | "title" | "key"> {
+  /** What its items can be set to. Without a column for their status there is none. */
+  statuses: Pick<SelectOption, "id" | "name" | "color" | "group">[];
+}
+
+const option = z.string().min(1).max(64).nullable();
+export const gitHubRuleInput = z.strictObject({ opened: option, merged: option }) satisfies z.ZodType<GitHubRule>;
 
 /** What members of the space are told. */
 export interface GitHubConnection {
@@ -43,6 +70,8 @@ export interface GitHubConnection {
     problem: GitHubProblem | null;
     /** With a problem: when it is tried again. Null: with the next round. */
     nextAt: string | null;
+    /** Those that the owner who asks can read. */
+    projects: GitHubProject[];
   };
 }
 
@@ -89,4 +118,45 @@ export function newGitHubTokenUrl(repository: string | null): string {
   if (repository) url.searchParams.set("target_name", repository.split("/")[0]!);
   url.searchParams.set("pull_requests", "read");
   return url.href;
+}
+
+// --- Pull requests of an item ------------------------------------------------------------------------
+
+export const PULL_STATES = ["open", "draft", "merged", "closed"] as const;
+/** One that is linked with an item. */
+export interface PullOfItem {
+  number: number;
+  state: (typeof PULL_STATES)[number];
+}
+/** Those of the items of a database that have some, by the item's id. */
+export interface PullsOfItems {
+  pulls: Record<string, PullOfItem[]>;
+}
+/** One that can be linked with an item. */
+export interface PullChoice extends PullOfItem {
+  repository: string;
+  url: string;
+  /** Null where a repository shows number and state only. */
+  title: string | null;
+}
+
+export const PULL_TONES = { open: "green", draft: "gray", merged: "purple", closed: "red" } as const satisfies Record<PullOfItem["state"], WebLinkTone>;
+
+/**
+ * What an item's pull requests come to in a few words: "#41 · open" for one, "1 of 2 merged" or "2 PRs · merged" for several. Those that were closed
+ * without a merge count only while there is no other.
+ */
+export function pullsInShort(
+  all: readonly PullOfItem[],
+  t: (key: MessageKey, params?: Record<string, string | number>) => string,
+): { text: string; tone: WebLinkTone } | null {
+  const left = all.filter(({ state }) => state !== "closed");
+  const pulls = left.length ? left : all;
+  const [first] = pulls;
+  if (!first) return null;
+  if (pulls.length === 1) return { text: `#${first.number} · ${t(`github.state.${first.state}`)}`, tone: PULL_TONES[first.state] };
+  const merged = pulls.filter(({ state }) => state === "merged").length;
+  if (merged && merged < pulls.length) return { text: t("github.pulls.merged", { merged, count: pulls.length }), tone: "green" };
+  const state = merged || !left.length ? first.state : pulls.some((one) => one.state === "open") ? "open" : "draft";
+  return { text: `${t("github.pulls.count", { count: pulls.length })} · ${t(`github.state.${state}`)}`, tone: PULL_TONES[state] };
 }

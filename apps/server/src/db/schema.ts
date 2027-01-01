@@ -1247,6 +1247,30 @@ export const githubItems = sqliteTable(
   (t) => [primaryKey({ columns: [t.connectionId, t.number] }), index("github_items_open_idx").on(t.connectionId, t.open)],
 );
 
+/**
+ * Projects whose keys are recognised in the pull requests of a repository, each with what its items are set to when one is opened and when it
+ * is merged: options of their status, perhaps deleted since (github-items.ts). Without a line, "UTF-8" in a title is nothing.
+ */
+export const githubProjects = sqliteTable(
+  "github_projects",
+  {
+    connectionId: text("connection_id")
+      .notNull()
+      .references(() => githubConnections.id, { onDelete: "cascade" }),
+    projectId: text("project_id")
+      .notNull()
+      .references(() => pages.id, { onDelete: "cascade" }),
+    opened: text("opened"),
+    merged: text("merged"),
+    /** What was stored before this project was added has been gone through for its keys. */
+    looked: integer("looked", { mode: "boolean" }).notNull().default(false),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (t) => [primaryKey({ columns: [t.connectionId, t.projectId] }), index("github_projects_project_idx").on(t.projectId)],
+);
+
 /** What a plugin keeps for one user (e.g. their account on another service), encrypted. */
 export const pluginUserData = sqliteTable(
   "plugin_user_data",

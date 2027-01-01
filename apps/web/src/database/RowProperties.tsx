@@ -6,6 +6,8 @@ import { isPropertiesSection, layoutSections, shownTabs } from "@nibloft/shared/
 import type { PresentationLayout, PresentationSection } from "@nibloft/shared/presentation";
 import { ALL_PROPERTIES, isDrawn, STANDARD_DOCUMENT } from "../components/LayoutSlots";
 import { pluginPrints, type PluginSection } from "../components/PluginSections";
+import { featureOn } from "../lib/features";
+import { pullRequestForm } from "../lib/screens";
 import { PropertyIcon } from "./icons";
 import { PinnedProperties } from "./PinnedProperties";
 import { pageLinksQuery } from "./pageLinks";
@@ -148,10 +150,21 @@ export function RowPropertyList({
     </div>
   );
   const blocks: ReactNode[] = [];
+  const pulls = !!workspaceId && !!featureOn(pullRequestForm.feature, workspaceId);
   const linksSection = sections.find(({ kind }) => kind === "links");
   for (const section of sections) {
     if (section === linksSection && hasLinks)
-      blocks.push(<RowLinks key={`links ${rowId}`} databaseId={databaseId} data={data} locked={locked} template={template} watch={row.watch(LINKS, false)} />);
+      blocks.push(
+        <RowLinks
+          key={`links ${rowId}`}
+          databaseId={databaseId}
+          data={data}
+          locked={locked}
+          template={template}
+          pulls={pulls}
+          watch={row.watch(LINKS, false)}
+        />,
+      );
     if (!isPropertiesSection(section)) continue;
     const rest = section.id === restId;
     for (const one of filled ?? [])

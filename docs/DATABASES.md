@@ -340,6 +340,40 @@ tell whether a fine-grained token can also write, so that is up to you; Nibloft 
 - **After a move to a server with another `APP_SECRET`** the settings say that the token can't be read. Nothing is deleted: with the right secret it works
   again, and otherwise somebody enters a token again.
 
+### Pull requests that name an item
+
+List the projects that a repository has to do with under its name in the same settings, with **Add a project**. A pull request with the key of an item
+of such a project is then linked with the item by itself, within a few minutes:
+
+| Where the key is, such as `WEB-12` | Link | Status |
+| --- | --- | --- |
+| Name of the branch, at the start or after `/`: `web-12-login`, `ada/web-12` | yes | follows |
+| Title | yes | follows |
+| Title, after "refs", "part of" or "see", or one that begins with "Revert" | yes | stays |
+| Description, after "fixes", "closes" or "resolves" | yes | follows |
+| Description, anywhere else, such as "Refs WEB-12" | yes | stays |
+| Commit messages, comments on GitHub | no | stays |
+
+- **Everybody who can read the item then sees that there is such a pull request**, with its title unless titles are hidden. Keys of other projects do nothing,
+  and neither does `UTF-8`. An item that changed its project is found by its old key too. A link you remove stays away, unless the key is taken out of the
+  pull request and put in again later. Only the first 20,000 characters of a description are read for keys.
+- **Copy branch name** in the menu of an item gives `web-12-fix-token-refresh`.
+- **Link item › Pull request** offers the last pull requests, or takes the address of any. Members who can edit the item have it.
+- **The card** of an item on a board says "#41 · open", or "1 of 2 merged" when it has several.
+
+**The status** can follow. For each project, choose what an item is set to **when a pull request is opened**, and **when the last one is merged**:
+
+- Items only go forward: nothing sets a finished item back, and a cancelled one stays so.
+- Only a merge into the repository's default branch counts. With several pull requests, the item changes when the last open one is merged; those from forks
+  aren't waited for. One that is closed without a merge changes nothing; change the status by hand then.
+- Drafts move nothing until they are ready for review. A pull request from a fork moves nothing when it is opened, as anybody can open one in a public
+  repository; when you merge it, the items it named before count. While it is open it holds no item back, and it isn't linked with an item that has 30 links
+  or more, which leaves room for yours.
+- "Revert" on GitHub changes no status, neither when that pull request is opened nor when it is merged: set the item back by hand.
+- The change is made in the name of the person whose token it is, and only if they may edit the item at that moment. The item's activity says "from GitHub". A
+  locked item stays as it is.
+- What happened before the repository was connected or the project listed changes no status, and neither does what Nibloft only hears of more than a week later.
+
 A renamed repository stays connected. 30 repositories at most can be connected with a space. The iPad app shows no web links yet.
 
 ## Watching items, and what you are told
