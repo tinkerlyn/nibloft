@@ -1873,7 +1873,9 @@ what is missing.
 - the pages below the items they can read, with the role they have there and no parent: the item itself isn't in the list;
 - the database as a page with `partial: true`, role `viewer`, no parent and no place in the sidebar. `position` and
   `editVersion` are 0 and it has no dates and no proofs, since those would tell of changes to hidden items. C28.8 keeps it
-  that way, and gives an item's frame no place or edit version that a hidden item can change;
+  that way;
+- an item or a project that somebody has without its database (shared by itself, whatever `partialDatabases` says) with
+  `position` 0 and an `editVersion` that only its own changes raise. The items of a project get the same once C28.8 opens them;
 - **no item that is reached through a project alone**, also not as a favourite, a recent page, the home page or the
   destination of captures, and no link from or to one. A device can't open it before it has a copy of a part. `rights.ts`
   (`withheld`) is the one place where C28.8 opens this.

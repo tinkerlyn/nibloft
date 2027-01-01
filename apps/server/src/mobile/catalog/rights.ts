@@ -72,6 +72,14 @@ export function pageRights(db: Db) {
  */
 const withheld = (wholeDatabase: string) => `id IN (SELECT page_id FROM mobile_page_rights WHERE NOT direct) AND NOT EXISTS (${wholeDatabase})`;
 
+/**
+ * Rises with each change of the item itself that moves one of its proofs: its title, icon, cover, database, or its way to
+ * the trash and back. It follows the item alone. Each of these times only ever grows.
+ */
+const ownVersion = `${["title", "icon", "parentId", "deletedAt"]
+  .map((field) => `coalesce(p.field_clock ->> '${field}', 0)`)
+  .join(" + ")} + p.mobile_cover_version`;
+
 /** Fills `mobile_catalog_projection` with the pages that a person's catalog is made of. The caller reads and clears it. */
 export function catalogPages(db: Db, sidebar = false, ancestorBudget?: string, candidateBudget?: string) {
   const sql = db.$client;
@@ -81,10 +89,16 @@ export function catalogPages(db: Db, sidebar = false, ancestorBudget?: string, c
     DELETE FROM mobile_catalog_projection AS item
     WHERE ${withheld("SELECT 1 FROM mobile_catalog_projection whole WHERE whole.id = item.parent_id")}
   `);
+  // Somebody who has an item by itself, without its database, isn't sent its place among the others (`hasItemAlone`).
+  const place = sql.prepare(`
+    UPDATE mobile_catalog_projection AS item SET position = 0, edit_version = (SELECT ${ownVersion} FROM pages p WHERE p.id = item.id)
+    WHERE kind = 'row' AND NOT EXISTS (SELECT 1 FROM mobile_catalog_projection whole WHERE whole.id = item.parent_id)
+  `);
   return (bindings: Bindings & { snapshotId: string }) =>
     withRights(bindings, () => {
       stage.run(bindings);
       withhold.run();
+      place.run();
     });
 }
 

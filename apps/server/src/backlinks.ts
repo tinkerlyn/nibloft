@@ -5,7 +5,7 @@ import type { Db } from "./db/index.js";
 import { pages } from "./db/schema.js";
 import type { ProseMirrorNode } from "./collab.js";
 import { readablePageLabels } from "./item-links.js";
-import { pageMeta, toSummary } from "./pages.js";
+import { pageMeta, summaryFor } from "./pages.js";
 import { pageReader } from "./permissions.js";
 
 /**
@@ -35,6 +35,7 @@ export function listBacklinks(db: Db, userId: string, pageId: string): Backlink[
     documentPageReferenceIds(content, ids);
   }
   const labels = readablePageLabels(db, userId, ids);
+  const summary = summaryFor(db, userId);
   const result: Backlink[] = [];
   const seen = new Set<string>();
   for (const { p, content } of matched) {
@@ -43,7 +44,7 @@ export function listBacklinks(db: Db, userId: string, pageId: string): Backlink[
     const shown = p.kind === "block" && p.parentId ? db.select().from(pages).where(eq(pages.id, p.parentId)).get() : p;
     if (!shown || shown.kind === "block" || shown.id === pageId || seen.has(shown.id) || !labels.has(shown.id)) continue;
     seen.add(shown.id);
-    result.push({ ...toSummary(shown), excerpt: backlinkExcerpt(content, pageId, (id) => labels.get(id)) ?? "" });
+    result.push({ ...summary(shown), excerpt: backlinkExcerpt(content, pageId, (id) => labels.get(id)) ?? "" });
   }
   return [...result, ...linkingInComments(db, userId, pageId, seen)];
 }
@@ -65,9 +66,10 @@ function linkingInComments(db: Db, userId: string, pageId: string, listed: Reado
       .map((page) => [page.id, page]),
   );
   const texts = commentTexts(db, userId, [...newest.values()], { fit: shortened });
+  const summary = summaryFor(db, userId);
   return [...newest].flatMap(([id, comment], i) => {
     const page = heads.get(id);
-    return page ? [{ ...toSummary(page), excerpt: texts[i]!, comment: { threadId: comment.threadId } }] : [];
+    return page ? [{ ...summary(page), excerpt: texts[i]!, comment: { threadId: comment.threadId } }] : [];
   });
 }
 

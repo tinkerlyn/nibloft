@@ -32,7 +32,7 @@ import { findGrantGroup, groupFitsWorkspace, memberCounts, requireGrantGroup } f
 import { HttpError, notFound, parseBody, requireUser } from "../http.js";
 import { getChain, getPageRole, grantedPageWorkspaceReader, isTrashed, memberWorkspaceIds, pageGrantsOf, pageReader, requirePageRole, sharedFromAbove } from "../permissions.js";
 import { listViews } from "../databases.js";
-import { getPageMeta, pageMeta, listDescendants, treePages, nextPosition, sortPages, toSummary } from "../pages.js";
+import { getPageMeta, pageMeta, listDescendants, treePages, nextPosition, sortPages, summaryFor, toSummary } from "../pages.js";
 import { documentPageReferenceIds, t, withPageTitles, type LinkedPages } from "@nibloft/shared";
 import type { DbLike } from "../db/index.js";
 import { assertDocumentBody, assertPageTypeUnspecified } from "../page-types.js";
@@ -208,6 +208,7 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
         .map((g) => [g.id, g]),
     );
 
+    const summary = summaryFor(db, user.id);
     const result = new Map<string, PageSummary>();
     for (const [id, grant] of granted) {
       const chain = getChain(db, id);
@@ -217,7 +218,7 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
         return ancestor && inherits(root.workspaceId, c.workspaceId, ancestor.localOnly) && (grant.localOnly || !ancestor.localOnly);
       });
       if (isTrashed(chain) || covered) continue;
-      if (!result.has(id) && canRead(root.workspaceId, root.workspaceId)) result.set(id, { ...toSummary(root), parentId: null });
+      if (!result.has(id) && canRead(root.workspaceId, root.workspaceId)) result.set(id, { ...summary(root), parentId: null });
       // Each descendant has its own policy and team group grants stay in their source workspace.
       for (const page of treePages(listDescendants(db, id))) {
         if (canRead(page.workspaceId, root.workspaceId, grant.localOnly)) result.set(page.id, toSummary(page));
@@ -358,7 +359,7 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
       const after = rowSnapshot(db, current.parentId, current.id);
       if (after) await app.automations.rowChanged({ databaseId: current.parentId, rowId: current.id, before: rowBefore, after, operationId: change.operationId });
     }
-    return { page: toSummary(page) };
+    return { page: summaryFor(db, user.id)(page) };
   });
 
   app.post<{ Params: { id: string } }>("/:id/move", async (req) => {

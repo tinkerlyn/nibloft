@@ -3,7 +3,7 @@ import { resolvePageType, type PageDetail, type PageRole, type PageSummary } fro
 import type { Db, DbLike } from "./db/index.js";
 import { pages } from "./db/schema.js";
 import { catalogReorder } from "./mobile/catalog/reorder.js";
-import type { ChainEntry } from "./permissions.js";
+import { hasItemAlone, type ChainEntry } from "./permissions.js";
 
 export type PageRow = typeof pages.$inferSelect;
 
@@ -17,6 +17,17 @@ export function toSummary(p: Pick<PageRow, "id" | "kind" | "pageType" | "workspa
     title: p.title,
     icon: p.icon,
     position: p.position,
+  };
+}
+
+/** `toSummary` for one person: of an item they have by itself, without its place among the others. */
+export function summaryFor(db: DbLike, userId: string) {
+  const alone = new Map<string, boolean>();
+  return (page: Parameters<typeof toSummary>[0]): PageSummary => {
+    if (page.kind !== "row" || page.parentId === null) return toSummary(page);
+    let answer = alone.get(page.parentId);
+    if (answer === undefined) alone.set(page.parentId, (answer = hasItemAlone(db, userId, page)));
+    return { ...toSummary(page), ...(answer && { position: 0 }) };
   };
 }
 

@@ -7,7 +7,7 @@ import { canReadAs, listProperties, listRowPages, toRow } from "./databases.js";
 import type { DbLike } from "./db/index.js";
 import { pages } from "./db/schema.js";
 import { limitedColumns, narrowedToRow } from "./narrowing.js";
-import { pageMeta, toSummary } from "./pages.js";
+import { pageMeta, summaryFor } from "./pages.js";
 import { pageReader, pageRolesForReaders, readablePageTitles } from "./permissions.js";
 
 /**
@@ -83,7 +83,7 @@ export function linkedPages(db: DbLike, userId: string, linked: Iterable<string>
     .where(sql`${pages.id} IN (SELECT value FROM json_each(${readable}))`)
     .all();
   return {
-    pages: found.map(toSummary),
+    pages: found.map(summaryFor(db, userId)),
     unavailable: ids.filter((id) => !canRead(id)),
     items: itemMarks(
       db,

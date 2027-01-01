@@ -7,7 +7,7 @@ import { pages, pageVisits, users } from "./db/schema.js";
 import { accountSpace } from "./own-space.js";
 import { contentSearchText, encodeContent, setProsemirrorJSON, type ProseMirrorNode } from "./collab.js";
 import { getPageRole, pageReader } from "./permissions.js";
-import { pageMeta, toSummary } from "./pages.js";
+import { pageMeta, summaryFor } from "./pages.js";
 
 /** Widgets of a new home page; users then arrange it like any page. */
 const DEFAULT_HOME: ProseMirrorNode = {
@@ -96,6 +96,7 @@ export function recordVisit(db: Db, userId: string, pageId: string) {
 /** Pages the user opened lately, most recent first: those still readable and out of the trash, home page aside. */
 export function recentPages(db: Db, userId: string, limit: number): RecentPage[] {
   const home = homePageOf(db, userId);
+  const summary = summaryFor(db, userId);
   const result: RecentPage[] = [];
   // A few at a time: the first ones are nearly always enough.
   for (let offset = 0; offset < KEPT_VISITS && result.length < limit; offset += VISITS_READ) {
@@ -114,8 +115,7 @@ export function recentPages(db: Db, userId: string, limit: number): RecentPage[]
       visits.map((v) => v.id),
     );
     for (const v of visits)
-      if (v.id !== home && canRead(v.id))
-        result.push({ ...toSummary(v), cover: v.cover, coverPosition: v.coverPosition, visitedAt: v.visitedAt.toISOString() });
+      if (v.id !== home && canRead(v.id)) result.push({ ...summary(v), cover: v.cover, coverPosition: v.coverPosition, visitedAt: v.visitedAt.toISOString() });
   }
   return result.slice(0, limit);
 }

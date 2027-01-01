@@ -2,7 +2,7 @@ import { and, eq, inArray, sql } from "drizzle-orm";
 import type { Db } from "./db/index.js";
 import { effectivePageAccess } from "./db/schema.js";
 import { homePageOf } from "./home.js";
-import { breadcrumbFor, toDetail } from "./pages.js";
+import { breadcrumbFor, summaryFor, toDetail } from "./pages.js";
 import { getWorkspaceRole, hasProjectsIn, pageReader, requirePageRole, requiresLocalPageShares, type ChainEntry } from "./permissions.js";
 import { featureSetting } from "./sharing-policy.js";
 import { isWatching } from "./watching.js";
@@ -46,5 +46,6 @@ export function readablePageDetail(db: Db, userId: string, pageId: string) {
   // Whoever has the items of a project works with the part of the database that is theirs, by its id. The path has no title of it.
   const opens = () => page.kind === "row" && hasProjectsIn(db, userId, page.parentId!);
   const parentId = parent && (canSee(parent) || legacyParent || opens()) ? page.parentId : null;
-  return { ...toDetail({ ...page, parentId }, role, breadcrumb, homePageOf(db, userId) === page.id), watching: isWatching(db, userId, page.id) };
+  const { position } = summaryFor(db, userId)(page);
+  return { ...toDetail({ ...page, parentId, position }, role, breadcrumb, homePageOf(db, userId) === page.id), watching: isWatching(db, userId, page.id) };
 }
