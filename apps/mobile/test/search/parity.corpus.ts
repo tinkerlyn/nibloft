@@ -11,7 +11,7 @@ import { SEARCH_SNIPPET_TOKENS, SEARCH_TOKENIZER, SEARCH_WEIGHTS } from "../../s
 import type { Task, WriteTransaction } from "../../src/storage";
 import { defineCorpus, type Value } from "../runtime/suite";
 import type { StorageFixture } from "../storage/storage.corpus";
-import { parityCases, parityExceptions, parityPages, paritySeparateCases, type ParityException } from "./parity";
+import { parityCases, parityExceptions, parityPages, paritySeparateCases, type ParityException, type ParityPage } from "./parity";
 
 // The search parity fixture on the platform's SQLite: under Node in runtime.test.ts and on the iPad simulator in the
 // embedded runtime test, against the same expected results as the real server (parity-real-server.test.mjs).
@@ -19,15 +19,20 @@ const identity = { canonicalOrigin: "https://parity.example", instanceId: "c".re
 const incarnation = "d".repeat(32);
 const now = 1_800_000_000_000;
 
-function documentBody(key: string, text: readonly string[]) {
+function documentBody({ key, text = [], links = [] }: ParityPage) {
   const doc = new Y.Doc();
   try {
     const fragment = doc.getXmlFragment("default");
-    for (const [i, paragraph] of text.entries()) {
+    const link = (pageId: string) => {
+      const node = new Y.XmlElement("pageLink");
+      node.setAttribute("pageId", pageId);
+      return node;
+    };
+    for (const [i, content] of [...text.map((paragraph) => new Y.XmlText(paragraph)), ...links.map(link)].entries()) {
       const node = new Y.XmlElement("paragraph");
       fragment.insert(i, [node]);
       node.setAttribute("blockId", `${key}-${i}`);
-      node.insert(0, [new Y.XmlText(paragraph)]);
+      node.insert(0, [content]);
     }
     return Y.encodeStateAsUpdate(doc);
   } finally {
@@ -39,6 +44,7 @@ function documentBody(key: string, text: readonly string[]) {
 async function load(replica: Replica, pages: ParityException["pages"], favorite?: string) {
   const database = pages.some((page) => page.cells !== undefined) ? "database" : undefined;
   const tree = (i: number, parentId: string | null) => ({ section: "space" as const, parentId, createdAt: now + i * 3, spaceRow: i + 1, sharedGrant: null });
+  const at = (i: number) => new Date(now + i * 3).toISOString();
   const frames: MobileCatalogEntry[] = [
     { type: "sidebar", hidden: [], homePageId: null, inboxPageId: null, captureTargetPageId: null },
     { type: "space", id: "w", name: "Parity", kind: "shared", icon: null, role: "owner", order: 0 },
@@ -58,6 +64,8 @@ async function load(replica: Replica, pages: ParityException["pages"], favorite?
         icon: null,
         position: i,
         role: "full",
+        // The texts are written after all pages were created.
+        library: { createdAt: at(i), updatedAt: at(page.text ? pages.length + i : i), createdByName: null, updatedByName: null },
         tree: tree(i, parentId),
       };
     }),
@@ -67,7 +75,7 @@ async function load(replica: Replica, pages: ParityException["pages"], favorite?
   await replica.write(function* (tx) {
     for (const page of pages) {
       if (!page.text || page.downloaded === false || page.cells !== undefined) continue;
-      const bytes = documentBody(page.key, page.text);
+      const bytes = documentBody(page);
       yield* tx.run(
         { table: "download_pages", key: page.key },
         "INSERT INTO download_pages(page_id, kind, generation, version, body) VALUES (?, 'document', ?, '1', ?)",
@@ -273,7 +281,7 @@ async function rebuildPace(replica: Replica) {
       yield* tx.run({ table: "download_pages", key: `r${i}` }, "INSERT INTO download_pages(page_id, kind, generation, version, body) VALUES (?, 'document', ?, '1', ?)", [
         `r${i}`,
         incarnation,
-        documentBody(`r${i}`, text),
+        documentBody({ key: `r${i}`, title: "", text }),
       ]);
     }
     yield* tx.run({ table: "search_backfill" }, "INSERT OR IGNORE INTO search_backfill SELECT 'document', page_id FROM download_pages");
@@ -310,6 +318,16 @@ export function searchParityCorpus(createFixture: () => Promise<StorageFixture>)
           return results;
         }),
       Object.fromEntries(parityCases.map(({ name, expected }) => [name, [...expected]])),
+    );
+    test(
+      "other pages on the device don't change the order",
+      () =>
+        withReplica(async (replica) => {
+          const long = Array.from({ length: 40 }, (_, i) => ({ key: `long${i}`, title: `Protocol ${i}`, text: ["Something else entirely. ".repeat(200)] }));
+          await load(replica, [...parityPages, ...long]);
+          return keys(replica, "tomato");
+        }),
+      [...parityCases.find(({ query }) => query === "tomato")!.expected],
     );
     test(
       "the device's extracts mark the same words",

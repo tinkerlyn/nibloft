@@ -15,14 +15,15 @@ import { SyncEngine } from "../../src/sync";
 import { fixture, hash } from "../downloads/fixtures";
 import { parityCases, parityExceptions, parityPages, paritySeparateCases } from "./parity";
 
-// The parity fixture against the real server: the web's /api/search and the iPad's offline search of the same account,
-// on an instance holding only the corpus (BM25 statistics count every page of the instance), must return the pages the
-// fixture expects, in its order. NIBLOFT_PARITY_RECORD=1 prints what the server returns instead of comparing.
+// The parity fixture against the real server: the web's /api/search and the iPad's offline search of the same account
+// must return the pages the fixture expects, in its order. NIBLOFT_PARITY_RECORD=1 prints what the server returns instead of comparing.
 const prefix = "/api/mobile/v1";
 const record = process.env.NIBLOFT_PARITY_RECORD === "1";
-const document = (key, text) => ({
+const document = ({ key, text, links = [] }, ids) => ({
   type: "doc",
-  content: text.map((paragraph, i) => ({ type: "paragraph", attrs: { blockId: `${key}-${i}` }, content: [{ type: "text", text: paragraph }] })),
+  content: [...text.map((paragraph) => [{ type: "text", text: paragraph }]), ...links.map((to) => [{ type: "pageLink", attrs: { pageId: ids.get(to) } }])].map(
+    (content, i) => ({ type: "paragraph", attrs: { blockId: `${key}-${i}` }, content }),
+  ),
 });
 
 async function instance(root, pages) {
@@ -32,7 +33,7 @@ async function instance(root, pages) {
   const ids = new Map();
   let database;
   for (const page of pages) {
-    // Distinct creation times: equal scores come out in creation order on both sides.
+    // Distinct creation times: a page without a text was changed last when it was created.
     await sleep(3);
     if (page.cells !== undefined) {
       database ??= ok(await owner.post("/api/databases", { workspaceId: space, parentId: null, title: "Invoices" })).database;
@@ -46,7 +47,12 @@ async function instance(root, pages) {
     }
     ids.set(page.key, await owner.createPage(space, page.title, page.parent ? ids.get(page.parent) : null));
   }
-  for (const page of pages) if (page.text) await writeContent(app.collab, app.db, ids.get(page.key), document(page.key, page.text));
+  for (const page of pages) {
+    if (!page.text) continue;
+    // Distinct times again: of equal matches, the one changed last comes first.
+    await sleep(3);
+    await writeContent(app.collab, app.db, ids.get(page.key), document(page, ids));
+  }
   for (const page of pages) {
     // A File page comes from an upload, which needs a real PDF; only its type matters here. The type is fixed once a
     // page exists, so this test instance lifts that guard to set it.
@@ -90,7 +96,9 @@ async function deviceFor(app, browser, root) {
   f.engine = SyncEngine.open(f.replica, {
     transport: {
       session: async () => (await request("GET", prefix + "/sessions/current")).session.id,
-      snapshot: (cursor) => request("GET", prefix + "/catalog/snapshot" + (cursor ? "?cursor=" + encodeURIComponent(cursor) : "")),
+      // As the app asks (src/sync/wire.ts): with the dates pages were changed.
+      libraryMetadata: () => true,
+      snapshot: (cursor) => request("GET", prefix + "/catalog/snapshot?" + new URLSearchParams({ ...(cursor && { cursor }), libraryMetadata: "1" })),
       changes: (body) => request("POST", prefix + "/catalog/changes", body),
       commands: (body) => request("POST", prefix + "/commands", body),
     },
