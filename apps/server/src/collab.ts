@@ -793,6 +793,13 @@ export function writeInitialContent(tx: DbLike, pageId: string, content: ProseMi
   return editStoredContent(tx, pageId, page.contentState, (y) => setProsemirrorJSON(y, content));
 }
 
+/** As `writeInitialContent`, before what a new page or template copy has already. */
+export function prependInitialContent(tx: DbLike, pageId: string, content: ProseMirrorNode) {
+  const page = tx.select().from(pages).where(eq(pages.id, pageId)).get()!;
+  assertDocumentBody(page);
+  return editStoredContent(tx, pageId, page.contentState, (y) => y.transact(() => fillY(y.getXmlFragment(CONTENT_FIELD), content.content ?? [], 0)));
+}
+
 /** Replaces a page's content. */
 export async function writeContent(collab: Collab, db: Db, pageId: string, doc: ProseMirrorNode, authorize?: () => void) {
   await editContent(collab, db, pageId, (d) => {

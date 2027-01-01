@@ -357,6 +357,15 @@ The owning area names the device contract, where one exists. For outside routes,
 | `GET`, `HEAD` | `/api/auth/workspaces/:workspaceId/policy` | Outside device scope | Legacy route policy | — | A member's browser session with a direct or group workspace role. |
 | `GET` | `/api/mobile/v1/account/policy` | Client policy | Member device | Yes | Reads the signed-in member's own account policy. |
 | `GET` | `/api/mobile/v1/workspaces/:workspaceId/policy` | Client policy | Member device | Yes | Requires a current workspace viewer role or higher. |
+| `HEAD` | `/api/new-item/databases` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |
+| `GET` | `/api/new-item/databases` | Outside device scope | Legacy route policy | — | The browser's New item window; the iPad builds its own from its copy. |
+| `HEAD` | `/api/new-item/databases/:id` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |
+| `GET` | `/api/new-item/databases/:id` | Outside device scope | Legacy route policy | — | The browser's New item window; the iPad builds its own from its copy. |
+| `HEAD` | `/api/new-item/databases/:id/people` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |
+| `GET` | `/api/new-item/databases/:id/people` | Outside device scope | Legacy route policy | — | The browser's New item window; the iPad builds its own from its copy. |
+| `HEAD` | `/api/new-item/databases/:id/similar` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |
+| `GET` | `/api/new-item/databases/:id/similar` | Outside device scope | Legacy route policy | — | The browser's New item window; the iPad builds its own from its copy. |
+| `POST` | `/api/new-item/pages/:id/files` | Outside device scope | Legacy route policy | — | The browser's New item window; the iPad builds its own from its copy. |
 | `HEAD` | `/api/notices` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |
 | `GET` | `/api/notices` | Outside device scope | Legacy route policy | — | Legacy browser and API handler outside device scope. |
 | `HEAD` | `/api/notices/count` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |

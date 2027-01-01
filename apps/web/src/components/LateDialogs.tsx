@@ -51,6 +51,7 @@ export const FileImportDialog = late((m) => m.FileImportDialog);
 export const HistoryDialog = late((m) => m.HistoryDialog);
 export const LinkItem = late((m) => m.LinkItem);
 export const MoveCard = late((m) => m.MoveCard);
+export const NewItemDialog = late((m) => m.NewItemDialog);
 export const NumberPer = late((m) => m.NumberPer);
 export const PrintDialog = late((m) => m.PrintDialog);
 export const RelatedGroupsFilter = late((m) => m.RelatedGroupsFilter);

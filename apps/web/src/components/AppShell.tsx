@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link, NavLink, Outlet, useLocation, useMatch, useNavigate, useSearchParams } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
-import { Plus, Settings, Share2, Users, Download, Search, Star, X, FileUp } from "lucide-react";
+import { Plus, Settings, Share2, Users, Download, Search, SquarePlus, Star, X, FileUp } from "lucide-react";
 import { createPortal } from "react-dom";
 import { Toasts } from "./Toasts";
 import { ChunkErrorBoundary } from "./ChunkErrorBoundary";
@@ -29,13 +29,14 @@ import { useTeamWorkspaces } from "../team-workspaces/queries";
 import { usePlugins } from "../plugins/registry";
 import { PluginAppWidgets } from "../plugins/AppContributions";
 import { usePluginPageCache } from "../plugins/currentPage";
-import { FileImportDialog, OnboardingTour, SearchDialog, TemplateGallery, preloadDialogs, useSearchShortcut, WhatsNew } from "./LateDialogs";
+import { FileImportDialog, NewItemDialog, OnboardingTour, SearchDialog, TemplateGallery, preloadDialogs, useSearchShortcut, WhatsNew } from "./LateDialogs";
 import { canBrowse, writableSpace } from "../lib/gallery";
 import { useAppActions } from "./appActions";
 import { SpaceHeading, TreeActions } from "./TreeRow";
 import { ActionMenu, actionItem } from "./ActionMenu";
 import { NewPageControl } from "./TypedCreation";
 import { QuickCaptureDialog, useCaptureShortcut } from "./QuickCapture";
+import { newItemShortcutLabel, useNewItemRequests, type NewItemRequest } from "../lib/newItem";
 import { MobileBar, SidebarLayout } from "./SidebarLayout";
 import { SplitView } from "./SplitView";
 import { SidebarToolbar } from "./SidebarToolbar";
@@ -78,6 +79,9 @@ export function AppShell() {
   const [unconfirmedWorkspace, setUnconfirmedWorkspace] = useState<{ scope: string; outcome?: UnconfirmedWorkspace }>();
   const [searching, setSearching] = useState(false);
   const [capturing, setCapturing] = useState(false);
+  // Counted: asked for again while open, the window starts anew with what it was asked with.
+  const [newItem, setNewItem] = useState<{ request: NewItemRequest; count: number } | null>(null);
+  const addItem = useCallback((request: NewItemRequest = {}) => setNewItem((open) => ({ request, count: (open?.count ?? 0) + 1 })), []);
   // Pages have their own header, with the menu button.
   // Pages (and the home page) have their own header with the menu button.
   const onPageRoute = useMatch("/page/:id");
@@ -87,6 +91,7 @@ export function AppShell() {
   const onPage = onPageRoute || onHome || onFile;
   useSearchShortcut(useCallback(() => setSearching(true), []));
   useCaptureShortcut(useCallback(() => setCapturing(true), []));
+  useNewItemRequests(addItem);
   // "Capture" from the installed app's icon menu opens "/?capture".
   const [params, setParams] = useSearchParams();
   useEffect(() => {
@@ -122,6 +127,15 @@ export function AppShell() {
   const sidebar = (
     <>
       <nav className="min-h-0 flex-1 space-y-6 overflow-y-auto px-2 py-3">
+        <button
+          type="button"
+          onClick={() => addItem()}
+          title={newItemShortcutLabel()}
+          aria-keyshortcuts="Control+Shift+Enter Meta+Shift+Enter"
+          className="flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-sm text-neutral-500 hover:bg-neutral-200/50 dark:hover:bg-neutral-800/60"
+        >
+          <SquarePlus size={16} /> {t("newItem.title")}
+        </button>
         {shown("favorites") && <FavoritesSection />}
         {teams.length > 0 ? (
           <div className="space-y-4">
@@ -216,6 +230,7 @@ export function AppShell() {
           <TemplateGallery account={gallery.account} workspaceId={gallery.workspaceId} onClose={() => setGallery(null)} />
         )}
         {capturing && !guest && <QuickCaptureDialog onClose={() => setCapturing(false)} />}
+        {newItem && <NewItemDialog key={newItem.count} request={newItem.request} onClose={() => setNewItem(null)} />}
       </SidebarLayout>
       {user && <PluginAppWidgets />}
     </>

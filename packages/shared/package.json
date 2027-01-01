@@ -23,7 +23,8 @@
     "./row-events": "./src/row-events.ts",
     "./activity": "./src/activity.ts",
     "./comment-format": "./src/comment-format.ts",
-    "./comment-document": "./src/comment-document.ts"
+    "./comment-document": "./src/comment-document.ts",
+    "./new-item": "./src/new-item.ts"
   },
   "scripts": {
     "test": "node --import tsx --test test/*.test.ts",

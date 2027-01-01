@@ -313,3 +313,5 @@ Newest last. Keep this list up to date with each significant change.
   title, text and pictures. What was typed on it meanwhile stays.
 - 2027-01-01: prepared, with nothing to see yet: a feature for spaces, and a plugin, can put a section in the page of an item; a
   feature can also have groups in Tasks and a widget on Home. The address of a page of a feature that is off says so.
+- 2027-01-01: "New item": one window, reachable from everywhere, for a new row of any database, with the template and the
+  fields that fit the chosen project and type, similar items named while the title is typed, and what is half written kept.
