@@ -8,6 +8,18 @@ Nibloft started from Nootion 4.3.1 (plus unreleased changes, commit `1b2888a`). 
 
 ## [Unreleased]
 
+## [0.6.0] - 2027-01-01
+
+- **A page made for each kind of item**: "Customise page" now arranges the whole page of a database's items: the look of the header, properties pinned under the title, a side column and tabs. Tabs can hold sections of properties, the text, comments, files, activity, and views of other databases, such as the items of a project. Bugs can have another page than features. Public links and printing follow the layout.
+- **Who changed what**: Every item has an Activity list: who changed what, when and how, with the comments among the changes. It goes back to the update to 0.5.0, when Nibloft began to record changes.
+- **Know when something concerns you**: Say in a database's menu, under "Use as a task list…", who is responsible, and people are told when an item is assigned to them. The bell on pages, items and views tells you what happens there. The inbox groups notices by item, and you choose each kind, also for e-mail.
+- **Comments that say more**: Format a comment, paste a screenshot, attach files, link pages and items, or answer with a reaction. Whoever has full access to a page can delete other people's comments. AI agents can read, write, answer and resolve comments through MCP.
+- **Backlog, Cancelled and links from keys**: A status can now be "Backlog" or "Cancelled". Cancelled items are closed without counting as done, and one filter finds everything that isn't closed. Write WEB-12 in a page and it becomes a link with the item's title and status.
+- **All of this on the iPad** (iPad): Item pages with their tabs and "Customise page", files, activity, notices, the bell and comments with formatting, pictures and reactions, most of it also offline. If your server uses the push service, the iPad can alert you when an item is assigned to you.
+- **Smoother on the iPad** (iPad): "Keep offline" on a large database finishes by itself and holds up nothing else. The text of items can be written wherever you may edit them, and the inspector's buttons answer in a narrow window.
+
+[All changes in 0.6.0](https://github.com/tinkerlyn/nibloft/releases/tag/v0.6.0)
+
 ## [0.5.1] - 2026-12-31
 
 - **Button settings stay with the database**: Somebody who was given a single row of a database, without access to the database itself, was sent the settings of its buttons along with the row, including the address of a webhook. They now get only what a button looks like, and can still press it. If you shared single rows of a database whose buttons call a webhook, update and then renew those webhook addresses.
