@@ -10,7 +10,7 @@ import { assertJsonPageType, insertPage, requireNewPageDestination } from "./pag
 import { reservedPageId } from "./page-ids.js";
 import { initJsonBody } from "./page-types.js";
 import { databaseAccess, requirePageRole } from "./permissions.js";
-import { insertRow, requireDatabase } from "./row-creation.js";
+import { insertRow } from "./row-creation.js";
 import { requireRowMaker } from "./row-rights.js";
 import { surfaceHash } from "./surface-ops.js";
 import { idBytes, invalidSurfaceInput, surfaceIncarnation } from "./surface-store.js";
@@ -109,20 +109,17 @@ export function createOfflineSurfaceRow(
   databaseId: string,
   input: ReturnType<typeof createRowInput.parse>,
   notify: boolean,
-  /** Only for editors of the whole database: see `requireRowMaker`. */
-  whole = false,
 ) {
   const previous = checkOfflineCreate(tx, intent);
   if (previous) {
     // Which of its rows they can read was asked with the page.
-    if (whole) requireDatabase(tx, intent.actor, databaseId, "viewer");
-    else if (!databaseAccess(tx, intent.actor, databaseId)) throw notFound();
+    if (!databaseAccess(tx, intent.actor, databaseId)) throw notFound();
     if (previous.kind !== "row" || previous.parentId !== databaseId || previous.template) throw notFound();
     return { id: previous.id, replayed: true };
   }
-  requireRowMaker(tx, intent.actor, databaseId, whole);
+  requireRowMaker(tx, intent.actor, databaseId);
   assertJsonPageType(tx, input.pageType, input.templateId);
-  const row = insertRow(tx, { ...input, databaseId, userId: intent.actor, id: intent.id, whole });
+  const row = insertRow(tx, { ...input, databaseId, userId: intent.actor, id: intent.id });
   initJsonBody(tx, row, intent.initialSheetId);
   recordOfflineCreate(tx, intent);
   if (notify) queueRowCreation(tx, databaseId, row.id);

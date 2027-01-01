@@ -3,8 +3,7 @@ import { notFound, parseBody } from "../../../http.js";
 import { recheckMobileAccess } from "../../access.js";
 import { mobileGeneration } from "../../commands/generation.js";
 import type { MobileArea } from "../../index.js";
-import { readsWhole } from "../../../presentations.js";
-import { definitionAvailability, definitionTokens, readDefinition } from "./definitions.js";
+import { definitionAvailability, definitionTokens, readDefinition, stepsWithheld } from "./definitions.js";
 
 export const mobileArea: MobileArea = {
   describe: () => ({
@@ -55,7 +54,7 @@ export const mobileArea: MobileArea = {
           if (!observed.definition) throw notFound();
           const { settings } = observed.definition;
           // As in the columns sent to them (`withoutButtonSteps`). The app's schema for this answer takes no other keys.
-          const definition = source.kind === "column" && !readsWhole(tx, user.id, source.databaseId) ? { ...settings, steps: [] } : settings;
+          const definition = stepsWithheld(tx, user.id, source) ? { ...settings, steps: [] } : settings;
           const revision = definitionTokens(tx, { userId: user.id, sessionId, incarnation }, source, app.config.appSecret).issue(observed);
           return { incarnation, revision, definition, availability: definitionAvailability(tx, user.id, observed.definition) };
         });

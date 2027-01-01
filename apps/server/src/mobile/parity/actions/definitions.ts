@@ -8,7 +8,10 @@ import type { DbLike } from "../../../db/index.js";
 import { HttpError } from "../../../http.js";
 import { canonicalPayloadHash } from "../../../page-creation.js";
 import type { PageMeta } from "../../../pages.js";
-import { isTrashed } from "../../../permissions.js";
+import { databaseAccess, isTrashed } from "../../../permissions.js";
+import { requireRowMaker } from "../../../row-rights.js";
+import { readsWhole } from "../../../presentations.js";
+import { templatesOfPart } from "../../../database-part.js";
 import { requireDatabase, requireRow } from "../../../row-creation.js";
 import type { Actor } from "../../commands/revisions.js";
 import type { z } from "zod";
@@ -35,6 +38,9 @@ export function readDefinition(tx: DbLike, userId: string, source: MobileActionS
   return { page, definition: button && { button, settings: button.config } };
 }
 
+/** Whether somebody is sent a button without its steps: that of a column of a database they don't have the whole of. */
+export const stepsWithheld = (tx: DbLike, userId: string, source: MobileActionSource) => source.kind === "column" && !readsWhole(tx, userId, source.databaseId);
+
 export function definitionTokens(tx: DbLike, actor: Actor, source: MobileActionSource, secret: string) {
   const anchor = source.kind === "block" ? source.pageId : source.databaseId;
   const id = source.kind === "block" ? source.blockId : source.kind === "column" ? source.propertyId : source.automationId;
@@ -48,7 +54,7 @@ export function definitionTokens(tx: DbLike, actor: Actor, source: MobileActionS
       const [, , hash, proof] = revision.split(".");
       return timingSafeEqual(Buffer.from(proof!, "hex"), Buffer.from(sign(hash!), "hex"));
     },
-    issue(observation: ReturnType<typeof readDefinition>) {
+    issue(observation: ReturnType<typeof readDefinition>, known = false) {
       const version = tx.get<{ version: string }>(sql`
         SELECT version FROM mobile_action_versions WHERE kind = ${source.kind} AND page_id = ${anchor} AND action_id = ${id}
       `)?.version;
@@ -58,14 +64,19 @@ export function definitionTokens(tx: DbLike, actor: Actor, source: MobileActionS
           ? { name: definition.settings.name, trigger: definition.settings.trigger, steps: definition.settings.steps }
           : definition.settings;
       const hash = canonicalPayloadHash([version ?? null, observation.page.createdAt.getTime(), settings]);
-      return `0.0.${hash}.${sign(hash)}`;
+      // Of a button whose steps aren't sent, without them. `known`: the earlier form, for one pressed without a connection.
+      const sent = known || !stepsWithheld(tx, actor.userId, source) ? hash : sign(`steps:${hash}`);
+      return `0.0.${sent}.${sign(sent)}`;
     },
   };
 }
 
-function defaultActionTemplate(tx: DbLike, database: { id: string; defaultTemplateId: string | null }) {
+/** Of somebody who may make rows in some projects only: the one they are told of. */
+function defaultActionTemplate(tx: DbLike, userId: string, database: { id: string; defaultTemplateId: string | null }) {
   const { id, defaultTemplateId } = database;
-  return !!defaultTemplateId && listRowTemplates(tx, id).some((template) => template.id === defaultTemplateId);
+  if (!defaultTemplateId) return false;
+  const access = databaseAccess(tx, userId, id);
+  return (access?.kind === "part" ? templatesOfPart(tx, access) : listRowTemplates(tx, id)).some((template) => template.id === defaultTemplateId);
 }
 
 export function queueAvailability(tx: DbLike, userId: string, steps: ButtonStep[], button?: ButtonContext) {
@@ -77,8 +88,8 @@ export function queueAvailability(tx: DbLike, userId: string, steps: ButtonStep[
     if (step.type === "create_page" && step.templateId) return "online_only";
     if (step.type === "add_row") {
       try {
-        const { page } = requireDatabase(tx, userId, step.databaseId, "editor");
-        if (defaultActionTemplate(tx, page)) return "online_only";
+        const { page } = requireRowMaker(tx, userId, step.databaseId);
+        if (defaultActionTemplate(tx, userId, page)) return "online_only";
         if (button && hasOnlineAutomation(tx, page.id, "row_added")) return "online_only";
       } catch (error) {
         if (!(error instanceof HttpError) || error.statusCode !== 404) throw error;

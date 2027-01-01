@@ -24,9 +24,9 @@ export interface RowMaker {
   within: { access: DatabaseAccess; column: DatabaseProperty; projects: ReadonlySet<string> } | null;
 }
 
-/** "Not found" for whoever may make no row here. `whole`: only for editors of the whole database, as for devices, which have no copy of a part. */
-export function requireRowMaker(db: DbLike, userId: string, databaseId: string, whole = false): RowMaker {
-  if (partialDatabases.on && !whole) {
+/** "Not found" for whoever may make no row here. */
+export function requireRowMaker(db: DbLike, userId: string, databaseId: string): RowMaker {
+  if (partialDatabases.on) {
     const access = databaseAccess(db, userId, databaseId);
     const columnId = access && access.createIn !== "anywhere" && access.createIn.size ? accessColumnOf(db, databaseId) : null;
     const column = columnId && listProperties(db, databaseId).find(({ id }) => id === columnId);
@@ -36,6 +36,15 @@ export function requireRowMaker(db: DbLike, userId: string, databaseId: string, 
   if (page.kind !== "database") throw notFound();
   return { page, within: null };
 }
+
+/** Whether somebody may make rows in some projects of a database, and not anywhere in it. */
+export const makesRowsInPart = (db: DbLike, userId: string, databaseId: string): boolean => {
+  const createIn = partialDatabases.on ? databaseAccess(db, userId, databaseId)?.createIn : undefined;
+  return !!createIn && createIn !== "anywhere" && createIn.size > 0;
+};
+
+/** Whether a row isn't somebody's to read any more. Not asked while the switch is off: an answer is then given again as it was. */
+export const rowLeft = (db: DbLike, userId: string, rowId: string): boolean => partialDatabases.on && !getPageRole(db, userId, rowId, { includeTrashed: true });
 
 /** The one project that these cells of a row name. Null: none, or several. */
 export function projectIn(column: Pick<DatabaseProperty, "id">, values: Record<string, unknown> | null | undefined): string | null {

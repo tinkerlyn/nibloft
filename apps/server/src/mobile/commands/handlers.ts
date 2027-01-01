@@ -36,6 +36,7 @@ import { placeRow } from "../../row-order.js";
 import { plannedRowValues } from "../../standard-row-creation.js";
 import { getChain, isTrashed, roleFromChain } from "../../permissions.js";
 import { reservedPageId } from "../../page-ids.js";
+import { makesRowsInPart } from "../../row-rights.js";
 import { databaseHandlers, retypedCellBases } from "./database.js";
 import { recordDatabaseReceipt } from "./database-receipts.js";
 import { enqueueEffect, enqueueRowEffect } from "./effects.js";
@@ -83,6 +84,11 @@ function initialSheet(payload: { id: string; pageType?: string; initialSheetId?:
     throw invalidCommand(t("error.surfacePageIdUnavailable"));
   }
   return payload.initialSheetId;
+}
+
+/** The database that a row is made in: as an editor of it, or of one of its projects, which has `prepareRow` ask for it. */
+function currentDatabase({ tx, actor, revisions }: CommandContext, id: string) {
+  if (!makesRowsInPart(tx, actor.userId, id)) revisions.currentPage(tx, id, "editor");
 }
 
 function requireOnline(): never {
@@ -148,9 +154,9 @@ const handlers: Handlers = {
     const { tx, actor, revisions } = ctx;
     const { payload, base } = command;
     assertAvailable(ctx, payload.id, base, "row");
-    revisions.currentPage(tx, payload.databaseId, "editor");
+    currentDatabase(ctx, payload.databaseId);
     assertJsonPageType(tx, payload.pageType);
-    const input = { ...payload, userId: actor.userId, whole: true };
+    const input = { ...payload, userId: actor.userId };
     const prepared = (() => {
       try {
         return prepareRow(tx, input);
@@ -179,12 +185,12 @@ const handlers: Handlers = {
     const { page: row } = requireRow(tx, actor.userId, databaseId, id, "editor");
     if (row.template) throw new HttpError(400, "validation", t("error.invalidInput"));
     const fields = Object.keys(values).map((key) => `p:${key}`);
-    const place = placeOf(command.payload);
-    if (place) checkPlace(tx, actor.userId, databaseId, id, place, true);
-    else if (fields.length === 0) throw invalidCommand("Supply at least one cell to edit.");
+    const wanted = placeOf(command.payload);
+    const place = wanted && checkPlace(tx, actor.userId, databaseId, id, wanted);
+    if (!wanted && fields.length === 0) throw invalidCommand("Supply at least one cell to edit.");
     const putInPlace = () => {
-      if (!place) return;
-      placeRow(tx, databaseId, id, place);
+      if (!wanted) return;
+      if (place) placeRow(tx, databaseId, id, place);
       // The device keeps showing its own order until its copy has this one: `settledCommands` tells it.
       recordDatabaseReceipt(ctx, command.id, databaseId, false);
     };

@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
@@ -25,7 +25,7 @@ import { matrix, type Account } from "./project-leaks-matrix.js";
 
 /**
  * Writing with rights on a part of a database, rule by rule (docs/TRACKER_CONTRACTS.md, "Writing with rights on a part"): in the
- * browser, with an API token, through an assistant and with a button. Every answer is searched for traces of what is hidden, and what
+ * browser, with an API token, through an assistant, with a button and with the commands of an iPad. Every answer is searched for traces of what is hidden, and what
  * is refused must have changed nothing. In a file of its own, as it writes to the tracker of the leak matrix all the time.
  */
 
@@ -170,14 +170,18 @@ const asTexts = (values: Record<string, unknown>) =>
     ]),
   );
 
+let incarnation = "";
 /** The iPad of somebody, and what it is told of one command. */
 async function deviceOf(account: Account) {
   const headers = await tracker.device(account);
-  const { incarnation } = ok(await app.inject({ method: "GET", url: "/api/mobile/v1/catalog/snapshot", headers })).watermark as { incarnation: string };
+  incarnation ||= ok(await app.inject({ method: "GET", url: "/api/mobile/v1/catalog/snapshot", headers })).watermark.incarnation;
   const command = async (type: string, payload: object, base: object = {}) => {
     const commands = [{ id: timeOrderedId(), type, dependsOn: [], base, payload }];
-    const answer = await app.inject({ method: "POST", url: "/api/mobile/v1/commands", headers, payload: { incarnation, commands } });
-    withoutTrace(tracker, answer.body, type);
+    // A new row comes with what was written on it, so that it gets the template of its database.
+    const { id, values } = payload as { id: string; values: object };
+    const batch = { incarnation, commands, ...(type === "row.create" && { newRows: [{ id, written: Object.keys(values).map((column) => `p:${column}`) }] }) };
+    const answer = await app.inject({ method: "POST", url: "/api/mobile/v1/commands", headers, payload: batch });
+    look(account, answer.body, type);
     return ok(answer).outcomes[0] as Json;
   };
   const trash = async (id: string) => {
@@ -193,7 +197,30 @@ const requests = (send: (account: Account, method: string, url: string, body: un
   edit: async (account, rowId, values, extra, databaseId = tracker.page.items) =>
     outcome(await send(account, "PATCH", `/api/databases/${databaseId}/rows/${rowId}`, { values, ...extra })),
 });
-const ways: Record<"browser" | "API token" | "assistant" | "button", Way> = {
+/** The proofs that somebody's iPad has of the cells of a row, for a command that replaces them. None for what they can't read. */
+async function proofs(account: Account, id: string): Promise<Record<string, string>> {
+  const answer = await app.inject({ method: "GET", url: `/api/mobile/v1/commands/revisions?id=${id}`, headers: await tracker.device(account) });
+  look(account, answer.body, "revisions");
+  if (answer.statusCode !== 200) return {};
+  return Object.fromEntries(Object.entries(answer.json().fields as Json).map(([field, { revision }]) => [field, revision]));
+}
+const commanded = ({ outcome, reason, message, target }: Json): Outcome =>
+  outcome === "applied" ? { status: 200, body: JSON.stringify(target), id: target.id } : { message, body: `${outcome} ${reason} ${message}` };
+const ways: Record<"browser" | "API token" | "assistant" | "button" | "iPad", Way> = {
+  iPad: {
+    async make(account, values, extra = {}) {
+      const id = timeOrderedId();
+      const sheet = (extra as Json).pageType === "notebook" && { initialSheetId: id };
+      return commanded(await (await deviceOf(account)).command("row.create", { id, databaseId: tracker.page.items, title: "New", values, ...sheet, ...extra }));
+    },
+    async edit(account, id, values, extra, databaseId = tracker.page.items) {
+      const known = await proofs(account, id);
+      // What only adds and takes out links needs no proof.
+      const whole = Object.entries(values).filter(([, value]) => !value || typeof value !== "object" || Array.isArray(value) || "start" in value);
+      const base = Object.fromEntries(whole.flatMap(([column]) => (known[`p:${column}`] ? [[`p:${column}`, known[`p:${column}`]]] : [])));
+      return commanded(await (await deviceOf(account)).command("row.setCells", { id, databaseId, values, ...extra }, base));
+    },
+  },
   browser: requests((account, method, url, body) => inBrowser(account).request(method, url, body)),
   "API token": requests(withToken),
   assistant: {
@@ -233,13 +260,16 @@ const refusals = {
 const readers = (way: keyof typeof ways) => (way === "API token" || way === "assistant" ? (["V", "S"] as const) : (["G", "V", "S"] as const));
 
 /** Refused with exactly this, however it was asked, and nothing is changed. */
-async function refused(way: keyof typeof ways, ask: () => Promise<Outcome>, [status, error, message]: [number, string, string]) {
+async function refused(way: keyof typeof ways, ask: () => Promise<Outcome>, [status, error, text]: [number, string, string]) {
+  let message = text;
   if (way === "button") await press("O", tracker.page.plain, []);
   const before = everything();
   const answer = await ask();
   const { body: _body, ...told } = answer;
+  // A device's command is told the same of what may not be and of what isn't there.
+  if (way === "iPad" && status === 404) message = said("error.forbidden");
   expect(told, `${way}: ${answer.body}`).toEqual(
-    way === "assistant" ? { message } : { status, error, message: way === "button" ? `Step 1: ${message}` : message },
+    way === "assistant" || way === "iPad" ? { message } : { status, error, message: way === "button" ? `Step 1: ${message}` : message },
   );
   expect(everything()).toBe(before);
 }
@@ -352,7 +382,7 @@ describe(line("New item and bulk edit"), () => {
 
   it("W1: gives no wished key to an editor of a project", async () => {
     const { column, page } = tracker;
-    for (const name of inJson)
+    for (const name of inJson.filter((name) => name !== "iPad"))
       for (const key of ["A-900", `${SECRET}B-1`, "NOPE-1"]) {
         const before = everything();
         const answer = await ways[name].make("E", { [column.project]: [page.a] }, { keys: { ID: key } });
@@ -652,115 +682,140 @@ describe(line("New item and bulk edit"), () => {
       }
   });
 
-  it("W16: closed to a device, which has no copy of a part", async () => {
+  it("W16: the browser's own routes for a row take no device", async () => {
     const { column, page } = tracker;
-    const headers = { ...(await tracker.device("E")), "content-type": "application/json" };
-    const send = async (url: string, body: object) => {
-      const answer = await app.inject({ method: "POST", url, headers, payload: JSON.stringify(body) });
-      withoutTrace(tracker, answer.body, url);
-      return `${answer.statusCode} ${answer.body}`;
-    };
+    const headers = await tracker.device("E");
     const before = everything();
-    for (const [route, body] of [
-      ["rows", { title: "New", values: { [column.project]: [page.a] } }],
-      [`rows/${page.inA}/duplicate`, {}],
+    for (const [method, url, payload] of [
+      ["GET", `/api/pages/${page.inA}`],
+      ["GET", `/api/databases/${page.items}/rows/${page.inA}`],
+      ["PATCH", `/api/databases/${page.items}/rows/${page.inA}`, { title: "New" }],
+      ["POST", `/api/databases/${page.items}/rows`, { title: "New", values: { [column.project]: [page.a] } }],
+      ["POST", `/api/databases/${page.items}/rows/${page.inA}/duplicate`, {}],
     ] as const) {
-      const [asked, invented] = [await send(`/api/databases/${page.items}/${route}`, body), await send(`/api/databases/${randomUUID()}/${route}`, body)];
-      expect(asked, route).toBe(invented);
-      expect(asked, route).toMatch(/^40[34] /);
+      const answer = await app.inject({ method, url, headers, ...(payload && { payload }) });
+      expect([answer.statusCode, answer.json().error], url).toEqual([403, "mobile_route_not_allowed"]);
     }
     expect(everything()).toBe(before);
   });
 
-  it("W16: closed to a device's commands that make, copy or place a row, and the others ask what the browser is asked", async () => {
+  it("W16: a device copies an item, and makes notebooks, whiteboards and files, in a project of theirs", async () => {
     const { column, page } = tracker;
-    const { headers, incarnation, command } = await deviceOf("E");
-    const before = everything();
-    const values = { [column.project]: [page.a] };
-    const make = (databaseId: string) => command("row.create", { id: timeOrderedId(), databaseId, title: "New", values });
-    const copy = (databaseId: string) => command("row.duplicate", { id: page.inA, copyId: timeOrderedId(), databaseId });
-    for (const send of [make, copy]) {
-      const asked = refusal(await send(page.items));
-      expect(asked[0]).toBe("refused");
-      expect(asked).toEqual(refusal(await send(randomUUID())));
-    }
-    expect(refusal(await command("row.setCells", { id: page.inA, databaseId: page.items, values: {}, after: page.plain }))[0]).toBe("refused");
-    const surface = async (account: Account, databaseId: string, pageType: "notebook" | "whiteboard") => {
-      const device = account === "E" ? { headers, incarnation } : await deviceOf(account);
+    const pdf = await fs.readFile(new URL("fixtures/rent.pdf", import.meta.url));
+    const inA = { [column.project]: [page.a] };
+    const copy = async (account: Account, id: string, databaseId = page.items) =>
+      (await deviceOf(account)).command("row.duplicate", { id, copyId: timeOrderedId(), databaseId });
+    const copied = await copy("E", page.inA);
+    expect(copied.outcome).toBe("applied");
+    expect(cell(copied.target.id, column.project)).toEqual([page.a]);
+    const surface = async (account: Account, pageType: "notebook" | "whiteboard", values: object, databaseId = page.items) => {
+      const { headers } = await deviceOf(account);
+      const id = timeOrderedId();
       const answer = await app.inject({
         method: "POST",
         url: "/api/mobile/v1/surfaces/rows",
         headers: {
-          ...device.headers,
+          ...headers,
           "idempotency-key": timeOrderedId(),
-          "x-nibloft-sync-incarnation": device.incarnation,
+          "x-nibloft-sync-incarnation": incarnation,
           "x-nibloft-account-id": tracker.ids[account],
         },
-        payload: { id: timeOrderedId(), databaseId, title: "New", pageType, values, ...(pageType === "notebook" && { initialSheetId: timeOrderedId() }) },
+        payload: { id, databaseId, title: "New", pageType, values, ...(pageType === "notebook" && { initialSheetId: timeOrderedId() }) },
       });
-      return [answer.statusCode, answer.body];
+      look(account, answer.body, "surface");
+      return { id, told: [answer.statusCode, answer.body] };
+    };
+    const upload = async (account: Account, props: object, databaseId = page.items) => {
+      const { headers } = await deviceOf(account);
+      const file = { filename: "File.pdf", mediaType: "application/pdf", size: pdf.length, sha256: createHash("sha256").update(pdf).digest("hex") };
+      const target = { kind: "filePage", destination: { databaseId, props } };
+      const send = async (method: "POST" | "PATCH", end: string, payload: Buffer | object) => {
+        const type = { "content-type": Buffer.isBuffer(payload) ? "application/octet-stream" : "application/json" };
+        const answer = await app.inject({ method, url: `/api/mobile/v1/assets/uploads${end}`, headers: { ...headers, ...type }, payload });
+        look(account, answer.body, "upload");
+        return answer;
+      };
+      const started = await send("POST", "", { incarnation, requestId: timeOrderedId(), target, ...file });
+      if (started.statusCode !== 201) return [started.statusCode, started.body];
+      const { stageId } = started.json();
+      ok(await send("PATCH", `?${new URLSearchParams({ incarnation, stageId, offset: "0" })}`, pdf));
+      const finished = await send("POST", "/finalize", { incarnation, stageId, requestId: timeOrderedId() });
+      return [finished.statusCode, finished.body];
     };
     for (const pageType of ["notebook", "whiteboard"] as const) {
-      expect((await surface("E", page.items, pageType))[0], pageType).toBe(404);
-      expect(await surface("E", page.items, pageType), pageType).toEqual(await surface("E", randomUUID(), pageType));
+      const { id, told } = await surface("E", pageType, inA);
+      expect(told[0], pageType).toBe(200);
+      expect(cell(id, column.project), pageType).toEqual([page.a]);
     }
-    const upload = async (databaseId: string) => {
-      const destination = { databaseId, props: values };
-      const file = { filename: "File.pdf", mediaType: "application/pdf", size: 10, sha256: "0".repeat(64) };
-      const payload = { incarnation, requestId: timeOrderedId(), target: { kind: "filePage", destination }, ...file };
-      const answer = await app.inject({ method: "POST", url: "/api/mobile/v1/assets/uploads", headers, payload });
-      return [answer.statusCode, answer.body];
-    };
-    expect((await upload(page.items))[0]).toBe(404);
-    expect(await upload(page.items)).toEqual(await upload(randomUUID()));
-    // The browser's own routes for a row, which open some of these to a part, take no device at all.
-    for (const [method, url] of [
-      ["GET", `/api/pages/${page.inA}`],
-      ["GET", `/api/databases/${page.items}/rows/${page.inA}`],
-      ["PATCH", `/api/databases/${page.items}/rows/${page.inA}`],
-      ["POST", `/api/databases/${page.items}/rows`],
-      ["POST", `/api/databases/${page.items}/rows/${page.inA}/duplicate`],
-    ] as const) {
-      const answer = await app.inject({ method, url, headers, ...(method !== "GET" && { payload: {} }) });
-      expect([answer.statusCode, answer.json().error], url).toEqual([403, "mobile_route_not_allowed"]);
+    const [status, body] = await upload("E", inA);
+    expect(status, body as string).toBe(200);
+    expect(cell(JSON.parse(body as string).pageId, column.project)).toEqual([page.a]);
+    const before = everything();
+    expect(refusal(await copy("E", page.inB))).toEqual(refusal(await copy("E", randomUUID())));
+    for (const pageType of ["notebook", "whiteboard"] as const) {
+      const hidden = (await surface("E", pageType, { [column.project]: [page.b] })).told;
+      expect(hidden[0], pageType).toBe(400);
+      expect(hidden, pageType).toEqual((await surface("E", pageType, { [column.project]: [randomUUID()] })).told);
+      expect((await surface("E", pageType, {})).told[0], pageType).toBe(400);
     }
-    // Cells of an item they may edit: the same questions as in the browser.
-    const cells = (values: object) => command("row.setCells", { id: page.inA, databaseId: page.items, values });
-    const hidden = refusal(await cells({ [column.blockedBy]: { add: [page.inB] } }));
-    expect(hidden[0]).toBe("refused");
-    expect(refusal(await cells({ [column.blockedBy]: { add: [randomUUID()] } }))).toEqual(hidden);
-    expect(refusal(await cells({ [column.blockedBy]: { add: [more.ofViewed] } })).slice(0, 1)).toEqual(["refused"]);
-    expect(refusal(await cells({ [column.project]: { remove: [page.a] } })).slice(0, 1)).toEqual(["refused"]);
+    const hidden = await upload("E", { [column.project]: [page.b] });
+    expect(hidden[0]).toBe(400);
+    expect(hidden).toEqual(await upload("E", { [column.project]: [randomUUID()] }));
+    expect((await upload("E", {}))[0]).toBe(400);
+    for (const account of ["G", "V", "S"] as const) {
+      expect((await copy(account, page.inA)).outcome, account).toBe("refused");
+      const { told } = await surface(account, "notebook", inA);
+      expect(told[0], account).toBe(404);
+      expect(told, account).toEqual((await surface(account, "notebook", inA, randomUUID())).told);
+      const sent = await upload(account, inA);
+      expect(sent[0], account).toBe(404);
+      expect(sent, account).toEqual(await upload(account, inA, randomUUID()));
+    }
     expect(everything()).toBe(before);
-    expect((await cells({ [column.blockedBy]: { add: [page.moved] } })).outcome).toBe("applied");
-    ok(await tracker.client.O.patch(`/api/databases/${page.items}/rows/${page.inA}`, { values: { [column.blockedBy]: { remove: [page.moved] } } }));
-    // The same request is a valid one: the owner's device makes the notebook.
-    expect((await surface("O", page.items, "notebook"))[0]).toBe(200);
   });
 
-  it("W16: closed to a device that makes a row from a template, first and again", async () => {
+  it("W16: a device makes a row from a template of a project of theirs, and is told nothing of another one", async () => {
     const { client, column, page } = tracker;
-    const { id: templateId } = ok(await client.O.post(`/api/databases/${page.items}/templates`, {})).template;
-    ok(await client.O.patch(`/api/databases/${page.items}/rows/${templateId}`, { title: "Of A", values: { [column.project]: [page.a] } }));
-    for (const account of ["E", "G"] as const) {
-      const { headers, incarnation } = await deviceOf(account);
-      const make = async (databaseId: string) => {
-        const answer = await app.inject({
-          method: "POST",
-          url: `/api/mobile/v1/content/templates/rows?databaseId=${databaseId}`,
-          headers: { ...headers, "idempotency-key": timeOrderedId(), "x-nibloft-generation": incarnation },
-          payload: { title: "New", templateId, values: {} },
-        });
-        withoutTrace(tracker, answer.body, "device template");
-        return `${answer.statusCode} ${answer.body}`;
-      };
-      const before = everything();
-      const asked = await make(page.items);
-      expect(asked, account).toMatch(/^404 /);
-      expect(asked, account).toBe(await make(randomUUID()));
-      expect(everything(), account).toBe(before);
+    const template = async (project: string) => {
+      const { id } = ok(await client.O.post(`/api/databases/${page.items}/templates`, {})).template;
+      ok(await client.O.patch(`/api/databases/${page.items}/rows/${id}`, { title: "Like this", values: { [column.project]: [project] } }));
+      return id as string;
+    };
+    const [ofA, ofB] = [await template(page.a), await template(page.b)];
+    const make = async (account: Account, templateId: string, databaseId = page.items) => {
+      const { headers } = await deviceOf(account);
+      const answer = await app.inject({
+        method: "POST",
+        url: `/api/mobile/v1/content/templates/rows?databaseId=${databaseId}`,
+        headers: { ...headers, "idempotency-key": timeOrderedId(), "x-nibloft-generation": incarnation },
+        payload: { title: "New", templateId, values: { [column.project]: [page.a] } },
+      });
+      look(account, answer.body, "device template");
+      return [answer.statusCode, answer.body] as [number, string];
+    };
+    const [status, body] = await make("E", ofA);
+    expect(status, body).toBe(200);
+    app.db.update(pages).set({ defaultTemplateId: ofB }).where(eq(pages.id, page.items)).run();
+    const listed = await app.inject({
+      method: "GET",
+      url: `/api/mobile/v1/content/templates/rows?databaseId=${page.items}&limit=50&offset=0`,
+      headers: await tracker.device("E"),
+    });
+    app.db.update(pages).set({ defaultTemplateId: null }).where(eq(pages.id, page.items)).run();
+    withoutTrace(tracker, listed.body, "templates");
+    expect(listed.body).toContain(ofA);
+    expect(listed.body).not.toContain(ofB);
+    const before = everything();
+    const hidden = await make("E", ofB);
+    expect(hidden[0]).toBeGreaterThanOrEqual(400);
+    expect(hidden).toEqual(await make("E", randomUUID()));
+    for (const account of ["G", "V", "S"] as const) {
+      const asked = await make(account, ofA);
+      expect(asked[0], account).toBe(404);
+      expect(asked, account).toEqual(await make(account, ofA, randomUUID()));
     }
-    ok(await client.O.request("DELETE", `/api/pages/${templateId}`));
+    expect(everything()).toBe(before);
+    for (const id of [ofA, ofB]) ok(await client.O.request("DELETE", `/api/pages/${id}`));
   });
 
   it("closed to a quick note, from the browser, an API token, an assistant and a device", async () => {
@@ -1391,16 +1446,21 @@ describe(line("Files, pictures, drawings, notes on files"), () => {
     expect(says(await make("E", more.viewed))).toEqual(like(refusals.editor()));
     for (const id of [page.b, randomUUID()]) expect(says(await make("E", id))).toEqual(like(refusals.unknown()));
     for (const account of ["G", "V", "S"] as const) expect(says(await make(account, page.a))).toEqual(says(await make(account, page.a, randomUUID())));
-    // The one route here that takes a device too: closed to a part there, like the device's own way to upload.
-    const headers = { ...(await tracker.device("E")), "content-type": `multipart/form-data; boundary=${boundary}` };
-    const onDevice = (databaseId: string) => {
-      const payload = form({ databaseId, props: JSON.stringify({ [column.project]: [page.a] }) }, pdf, "File.pdf");
-      return app.inject({ method: "POST", url: "/api/file-pages", headers: { ...headers, "idempotency-key": randomUUID() }, payload });
-    };
-    const asked = says(await onDevice(page.items));
-    expect(asked[0]).toBe(404);
-    expect(asked).toEqual(says(await onDevice(randomUUID())));
     expect(everything()).toBe(before);
+    // The one route here that takes a device too.
+    const onDevice = async (account: Account, project: string, databaseId = page.items) => {
+      const payload = form({ databaseId, props: JSON.stringify({ [column.project]: [project] }) }, pdf, "File.pdf");
+      const headers = { ...(await tracker.device(account)), "content-type": `multipart/form-data; boundary=${boundary}`, "idempotency-key": randomUUID() };
+      const answer = await app.inject({ method: "POST", url: "/api/file-pages", headers, payload });
+      look(account, answer.body, "file page");
+      return answer;
+    };
+    const sent = await onDevice("E", page.a);
+    expect(sent.statusCode, sent.body).toBe(201);
+    const after = everything();
+    for (const id of [page.b, randomUUID()]) expect(says(await onDevice("E", id))).toEqual(like(refusals.unknown()));
+    for (const account of ["G", "V", "S"] as const) expect(says(await onDevice(account, page.a))).toEqual(says(await onDevice(account, page.a, randomUUID())));
+    expect(everything()).toBe(after);
   });
 
   it("are read by who reads the item, and unknown to everybody else", async () => {

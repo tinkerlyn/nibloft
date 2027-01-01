@@ -945,7 +945,7 @@ export async function createDatabaseRow(req: FastifyRequest, reply: FastifyReply
   if (offline) {
     const notify = !fromAutomation(req);
     const response = db.transaction(
-      (tx) => recheckRequest(tx, req, () => recordChanges(tx, requestChange(req), () => createOfflineSurfaceRow(tx, offline, databaseId, input, notify, !!req.mobilePrincipal))),
+      (tx) => recheckRequest(tx, req, () => recordChanges(tx, requestChange(req), () => createOfflineSurfaceRow(tx, offline, databaseId, input, notify))),
       { behavior: "immediate" },
     );
     req.creationReplay = response.replayed;
@@ -958,8 +958,7 @@ export async function createDatabaseRow(req: FastifyRequest, reply: FastifyReply
   const previous = findCreation(db, receipt);
   if (previous) return replay(previous);
   let stored: ProseMirrorNode | null = null;
-  // Devices have no copy of a part yet, and make no rows in one.
-  const row = { ...input, pageType: type, databaseId, userId: user.id, whole: !!req.mobilePrincipal };
+  const row = { ...input, pageType: type, databaseId, userId: user.id };
   const invalidTypedBody = type && type !== "document" && (raw?.markdown !== undefined || raw?.content !== undefined);
   if (mobile || invalidTypedBody) {
     const { template } = standardRowTemplate(db, row);

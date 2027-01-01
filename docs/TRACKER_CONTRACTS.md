@@ -2302,13 +2302,19 @@ what doesn't exist, before anything else is said of the request.
   a single row in the browser: `createIn` and `accessPropertyId`; `limits` (`CellLimits`) with the columns they can't write
   (`fixed`), those that can't lose an entry (`kept`) and whether only readers can be named (`readers`). Templates have their
   `project`. A page has `mayTrash` where the role on it doesn't say it. On the web `rowRights.ts` reads all of it.
-- **Devices** have a copy of a part since C28.8. What makes, places or copies a row there asks for an editor of the whole
-  database (`whole`), and answers a partial editor as if there were none. Cells of a row go through `prepareRowEdit` like
-  everywhere else.
+- **Devices** have a copy of a part and the same rules since C28.8: their commands go through `requireRowMaker`, `prepareRowEdit`
+  and `checkPlace` like everything else. A command is answered with a reason and the words of the refusal, without its code, and
+  "not found" is `no_permission` there.
+- **What a command is compared with** is what the person is sent (`target()` in `commands/revisions.ts`, `viewState` and
+  `positionState` in `commands/database.ts`). A relation to a database they don't read as a whole has a proof of the entries they
+  are sent alone; so have the settings of a view and the place of a row, for who has no role on the database. A column they
+  aren't sent has no proof. So a change to what is hidden is no conflict, and the write keeps the hidden part. A new kind of
+  value that can have hidden parts gets its proof in the same way.
+- **A command sent again** after its row left is answered without a value of the row (`replayPageCommand`).
 - A new way of writing a row gets its lines in `project-leaks-writes.test.ts` (server): in the browser, with an API token, through
-  an assistant and with a button.
+  an assistant, with a button and with an iPad's commands. Proofs and conflicts are in `project-leaks-commands.test.ts`.
 
-**Filled in by** C28.4. C28.5 (buttons: people, hidden columns, refusals). C28.8 opens the device's commands.
+**Filled in by** C28.4. C28.5 (buttons: people, hidden columns, refusals). C28.8 (the device's commands).
 
 ## Order of changes
 

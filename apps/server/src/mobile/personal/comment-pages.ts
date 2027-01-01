@@ -19,6 +19,27 @@ import { commentState, threadState } from "./targets.js";
 const headPosition = /^([A-Za-z0-9_-]{22})\.([1-9][0-9]{0,15})\.(0|[1-9][0-9]{0,15})$/;
 const threadRowid = sql<number>`"comment_threads".rowid`;
 
+/** All that somebody is sent of the comments of a page, when they are given only those since `start`. */
+function threadsSince(db: DbLike, { user, sessionId }: MobilePrincipal, pageId: string, incarnation: string, secret: string, start: number | null) {
+  if (start === null) return [];
+  const revisions = createRevisions({ userId: user.id, sessionId, incarnation }, secret);
+  const found = db
+    .select()
+    .from(commentThreads)
+    .where(and(eq(commentThreads.pageId, pageId), threadsGiven(user.id, start)))
+    .orderBy(threadRowid)
+    .all();
+  return found.flatMap((thread) => {
+    const row = givenThread(db, user.id, thread, start);
+    if (!row) return [];
+    const list = listComments(db, { userId: user.id, threads: [row.id], start, order: "place" }).map(({ row: comment }) => comment);
+    const ids = list.map(({ id }) => id);
+    const names = commentNames(db, [...list.map(({ authorId }) => authorId), ...(row.resolvedBy ? [row.resolvedBy] : [])]);
+    const projected = projectCommentThread(row, list, names, filesOfComments(db, ids), reactionsOfComments(db, ids));
+    return [[projected, list.map(({ syncClock }) => syncClock), threadState(db, revisions, row).snapshot()]];
+  });
+}
+
 function commentHead(db: DbLike, principal: MobilePrincipal, id: string, generation: string, secret: string) {
   const { role } = commentPageAccess(db, principal.user.id, id, false);
   const position = db.get<{ seq: string; identity: string }>(sql`
@@ -27,8 +48,10 @@ function commentHead(db: DbLike, principal: MobilePrincipal, id: string, generat
   `)!;
   // All comments are sent again when the reader's past of the page begins elsewhere: somebody showed them what was before.
   const start = historyStart(db, principal.user.id, id);
+  // It follows the comments that the reader is given, which for some begin later.
+  const given = start === 0 ? position : { identity: position.identity, threads: threadsSince(db, principal, id, generation, secret, start) };
   const sequence = createHmac("sha256", secret)
-    .update(JSON.stringify(["personal-comment-head-v2", principal.user.id, principal.sessionId, generation, id, role, position, ...(start ? [start] : [])]))
+    .update(JSON.stringify(["personal-comment-head-v2", principal.user.id, principal.sessionId, generation, id, role, given, ...(start ? [start] : [])]))
     .digest("base64url")
     .slice(0, 22);
   return { sequence, role };

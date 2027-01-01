@@ -36,8 +36,8 @@ export interface Line {
   expected: Partial<Record<keyof typeof columns, string | 404>>;
   /** Absent, and without a `suite`: `project-leaks.test.ts` has the tests of this line, under the same name. */
   pending?: Package;
-  /** "writes": `project-leaks-writes.test.ts` has them; "past": `project-leaks-past.test.ts`; "finds": `project-leaks-finds.test.ts`; "live": `project-leaks-live.test.ts`; "device": `project-leaks-device.test.ts`; "copy": `project-leaks-copy.test.ts`. */
-  suite?: "writes" | "past" | "finds" | "live" | "device" | "copy";
+  /** "writes": `project-leaks-writes.test.ts` has them; "past": `project-leaks-past.test.ts`; "finds": `project-leaks-finds.test.ts`; "live": `project-leaks-live.test.ts`; "device": `project-leaks-device.test.ts`; "copy": `project-leaks-copy.test.ts`; "commands": `project-leaks-commands.test.ts`. */
+  suite?: "writes" | "past" | "finds" | "live" | "device" | "copy" | "commands";
   routes?: string[];
 }
 
@@ -570,11 +570,9 @@ export const matrix: Line[] = [
     },
   },
   {
-    // `commands/revisions` still gives the cells of a readable item as they are stored: with the ids of hidden items in its
-    // relations, and of columns that are left out.
     place: "The iPad's commands, conflicts and what it could not send",
     expected: { a: "yes", b: 404, none: 404, points: "answer without it", moved: "refused, no server values", ended: "refused, no server values" },
-    pending: "C28.8",
+    suite: "commands",
     routes: [
       "POST /api/mobile/v1/commands",
       "GET /api/mobile/v1/commands/revisions",
@@ -587,7 +585,7 @@ export const matrix: Line[] = [
   {
     place: "Version text of a relation cell",
     expected: { a: "yes", points: "the same as without the hidden one; not computable from a known id", ended: "none", writes: "a hidden change: no conflict" },
-    pending: "C28.8",
+    suite: "commands",
   },
   {
     place: "New item and bulk edit",

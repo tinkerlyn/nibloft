@@ -28,8 +28,6 @@ interface FileDestination {
   workspaceId?: string;
   parentId?: string | null;
   databaseId?: string;
-  /** Into a database, only for editors of the whole of it: see `requireRowMaker`. */
-  whole?: boolean;
 }
 
 interface NewFilePage extends FileDestination {
@@ -89,9 +87,9 @@ export function insertFilePageRecord(db: DbLike, input: FilePageInput) {
   return page;
 }
 
-export function checkFileDestination(db: DbLike, { userId, workspaceId, parentId, databaseId, whole }: FileDestination) {
+export function checkFileDestination(db: DbLike, { userId, workspaceId, parentId, databaseId }: FileDestination) {
   if (databaseId) {
-    const { page } = requireRowMaker(db, userId, databaseId, whole);
+    const { page } = requireRowMaker(db, userId, databaseId);
     if (getChain(db, page.id).at(-1)?.parentId !== null) throw notFound();
     if (workspaceId !== undefined && page.workspaceId !== workspaceId) throw notFound();
     return page.workspaceId;
@@ -115,7 +113,7 @@ export function insertFilePage(tx: DbLike, input: NewFilePage) {
   const workspaceId = checkFileDestination(tx, input);
   assertPageTypeCreatable(tx, "file");
   const page = databaseId
-    ? insertRow(tx, { id, databaseId, userId, title, icon, values: input.props ?? {}, pageType: "file", whole: input.whole })
+    ? insertRow(tx, { id, databaseId, userId, title, icon, values: input.props ?? {}, pageType: "file" })
     : tx
         .insert(pages)
         .values({

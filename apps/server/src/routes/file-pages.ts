@@ -95,7 +95,7 @@ export const filePageRoutes: FastifyPluginAsync = async (app) => {
             input = readFields(fields);
             if (!existing) {
               assertPageTypeCreatable(db, "file");
-              checkFileDestination(db, { ...input, userId: user.id, whole: !!req.mobilePrincipal });
+              checkFileDestination(db, { ...input, userId: user.id });
             }
           } catch (err) {
             part.file.resume();
@@ -146,7 +146,7 @@ export const filePageRoutes: FastifyPluginAsync = async (app) => {
       const pageCount = await validateFilePagePdf(file, size);
       assertConnected();
       const attachment: StoredPdf = { id, filename, mimeType: "application/pdf", pageCount, size, sha256 };
-      const workspaceId = checkFileDestination(db, { ...input, userId: user.id, whole: !!req.mobilePrincipal });
+      const workspaceId = checkFileDestination(db, { ...input, userId: user.id });
       reservation = beginStorageWrite(db, { id, workspaceId, accountId: user.id, bytes: size });
       attemptedPut = true;
       if ((await store.putFile(id, file, attachment.mimeType)) !== size || (await store.size(id)) !== size) {
@@ -163,7 +163,7 @@ export const filePageRoutes: FastifyPluginAsync = async (app) => {
             if (localPageId && (reservedPageId(tx, localPageId) || tx.select({ id: pages.id }).from(pages).where(eq(pages.id, localPageId)).get())) {
               throw new HttpError(409, "page_id_unavailable", t("error.surfacePageIdUnavailable"));
             }
-            const made = { ...input, id: localPageId ?? randomUUID(), userId: user.id, title, attachment, whole: !!req.mobilePrincipal };
+            const made = { ...input, id: localPageId ?? randomUUID(), userId: user.id, title, attachment };
             page = recordChanges(tx, requestChange(req), () => insertFilePage(tx, made));
             consumeStorage(tx, { id, workspaceId: page.workspaceId, bytes: size });
           } catch (err) {

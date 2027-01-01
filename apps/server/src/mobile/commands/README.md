@@ -93,7 +93,7 @@ The browser sidebar shows Move for pages and databases in trees the user can org
 
 Adding a favourite requires read access to a live page. Removing one only changes the caller's own list, including a retained favourite the caller can no longer read. Reordering favourites only touches the caller's existing favourites. Space reorder keeps only IDs in the caller's visible spaces. Device sidebar commands and their revision reads reject hidden synced-block pages, as the browser routes do.
 
-Trash and restore require full page access. Trash refuses the caller's Home. Restore requires a directly trashed page. A regular page whose parent is in Trash returns to the space root. A row needs its live database. Shares, descendants and favourites follow the browser's visibility rules. Duplicate requires a readable source and editor access to its parent, or the right to create a root in its space. It refuses standalone row duplication and the caller's Home. It copies nested pages, database rows, files and supported typed bodies using the browser's copy rules. These sidebar actions can run on locked pages.
+Trash and restore require full page access; an editor of a row can move it to Trash where the browser lets them. Trash refuses the caller's Home. Restore requires a directly trashed page. A regular page whose parent is in Trash returns to the space root. A row needs its live database. Shares, descendants and favourites follow the browser's visibility rules. Duplicate requires a readable source and editor access to its parent, or the right to create a root in its space. It refuses standalone row duplication and the caller's Home. It copies nested pages, database rows, files and supported typed bodies using the browser's copy rules. These sidebar actions can run on locked pages.
 
 ## Permanent delete, page appearance and row copies
 
@@ -194,7 +194,8 @@ When discovery advertises `operations.commands.rowPlace`, a `row.setCells` comma
 `after` or right `before` another live row of the database (not both, and not with `fileUploadId`). Older servers refuse the
 fields. The place needs no revision, so it can be queued offline: it is applied to the order as it is on arrival, and the
 last one to arrive holds. Cells and place are applied together or not at all, as one operation of the change record. With
-`values: {}` and `base: {}` only the place changes, also on a row locked by itself. It needs an editor of the whole database.
+`values: {}` and `base: {}` only the place changes, also on a row locked by itself. It needs an editor of the
+database, or of a project that rows can be made in ([part of a database](#a-part-of-a-database)).
 A target that is in Trash, in another database, unreadable, unknown or the row itself answers `refused: unknown_place`, and the
 cells are not applied either: send them again in a new command without the place, or with another row to go beside.
 Once a device's copy of the database has the new order, `settledCommands` names the command. Until then, lay the place over the
@@ -224,9 +225,22 @@ blank, as rows of the app up to 0.6.0 do, and so does a Notebook, Whiteboard or 
 - **The row arrives in any case.** If the template can't be copied (no storage left, a page in it that the account can't
   read), the row gets its title and cells without files, or starts blank. What is wrong with the row itself is refused as before.
 
+### A part of a database
+
+With access to projects (`partialDatabases`, off), an account can have some rows of a database and no role on it. Its commands
+follow the [rules of the browser](../../../../../docs/TRACKER_CONTRACTS.md#writing-with-rights-on-a-part).
+
+- `row.create`, `row.duplicate`, `row.move`, a place in `row.setCells`, `POST /surfaces/rows`, files as rows and rows from templates
+  need an editor of the project the row is in. `view.*` works on a page the account edits, for views that name nothing hidden.
+- `GET /commands/revisions` names the columns the account is sent, and no others. A `rowPosition` has the position 0 and a revision
+  that follows the parent they are sent. The revisions of a view are of the settings as they are sent.
+- `page.trash` and the `lifecycle` revision of a row need an editor of it, as in the browser. To restore one takes full access.
+- A replay after the row left the account's part of the database keeps `applied`, with empty `target.fields`. One that had
+  conflicted is refused with `no_permission`, and so is every replay once the account has no part of the database any more.
+
 ### Links
 
-The value and the revision of a relation cell are those of the cell as the device's copy has it, without linked rows that are in the trash or that the account can't read. A list written on that base replaces the entries the device has seen, and the server keeps the others. If a linked row goes to the trash after the base was read, the base is still good; if one comes back, or somebody links or unlinks a row, the edit conflicts.
+The value and the revision of a relation cell are those of the cell as the device's copy has it, without linked rows that are in the trash or that the account can't read. For a related database that the account doesn't read as a whole, the revision is of the entries it is sent alone: it changes with those entries only. An earlier form is accepted too. A list written on that base replaces the entries the device has seen, and the server keeps the others. If a linked row goes to the trash after the base was read, the base is still good; if one comes back, or somebody links or unlinks a row, the edit conflicts.
 
 When discovery advertises `operations.commands.linkChanges`:
 
@@ -332,7 +346,7 @@ An exact repeat of a view or property creation after signing in again returns `a
 | Source views, properties and the presentation document | Database editor or full access and an unlocked database. |
 | Linked views | Read both pages and edit either the database or the host page. The host must be unlocked. |
 | Two-way relation creation | Also edit the unlocked related database. One-way creation requires read access to the related database. |
-| Manual row order | Edit both the database and row. The database and row may be locked. |
+| Manual row order | Edit both the database and row, or the row and its project. The database and row may be locked. |
 | Sub-item parent | Edit both the database and row, with the row unlocked. Sub-items must be enabled. The browser's relation validation and backlink updates apply. |
 
 Roles can come from the space or a page share. Viewer, commenter, row-only access and lost grants do not authorize a database edit. A guest with the required page grants can use the same commands as a member. Access and lock refusals use `no_permission` and `locked`. An invalid base, payload, move or unsupported size uses `validation`.

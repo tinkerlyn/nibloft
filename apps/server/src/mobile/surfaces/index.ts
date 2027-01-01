@@ -204,7 +204,7 @@ export const mobileArea: MobileArea = {
           const actor = writeActor(req);
           const intent = createIntent(req, body, actor, databaseId);
           const input = parseBody(createRowInput, body);
-          return recordChanges(tx, requestChange(req), () => createOfflineSurfaceRow(tx, intent, databaseId, input, true, true));
+          return recordChanges(tx, requestChange(req), () => createOfflineSurfaceRow(tx, intent, databaseId, input, true));
         }, immediate);
         const response = await savedRow(req, databaseId, id, replayed);
         if (!replayed) await dispatchSurfaceRowCreation(app, req);

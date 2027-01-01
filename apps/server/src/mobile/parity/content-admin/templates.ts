@@ -1,11 +1,11 @@
 import { t } from "@nibloft/shared";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import { openedDatabase, templatesOfPart } from "../../../database-part.js";
 import { findRowTemplate, listRowTemplates } from "../../../databases.js";
 import type { Db, DbLike } from "../../../db/index.js";
 import { HttpError, notFound, parseBody } from "../../../http.js";
 import { toSummary } from "../../../pages.js";
 import { requirePageRole } from "../../../permissions.js";
-import { requireDatabase } from "../../../row-creation.js";
 import { createDatabaseRow } from "../../../routes/databases.js";
 import { applyPageTemplate, createPage, listPageTemplates } from "../../../routes/pages.js";
 import { enqueueEffect, wakeCommandEffects } from "../../commands/effects.js";
@@ -64,7 +64,7 @@ export function mobileRowTemplateReceipt(req: FastifyRequest, reply: FastifyRepl
     req,
     reply,
     (tx, saved) => {
-      requireDatabase(tx, userId, databaseId, "viewer");
+      openedDatabase(tx, userId, databaseId);
       if (requirePageRole(tx, userId, saved.id, "viewer").page.parentId !== databaseId) throw notFound();
     },
     { databaseId, body: req.body },
@@ -106,9 +106,15 @@ export function templateRoutes(app: FastifyInstance) {
     const { databaseId, limit, offset } = parseBody(listRowQuery, req.query);
     return app.db.transaction((tx) => {
       recheckMobileAccess(tx, req);
-      const { page } = requireDatabase(tx, req.mobilePrincipal!.user.id, databaseId, "viewer");
-      const templates = listRowTemplates(tx, databaseId, { limit: limit + 1, offset });
-      const activeDefault = page.defaultTemplateId ? findRowTemplate(tx, databaseId, page.defaultTemplateId) : undefined;
+      const opened = openedDatabase(tx, req.mobilePrincipal!.user.id, databaseId);
+      const { page } = opened;
+      const theirs = opened.kind === "part" ? templatesOfPart(tx, opened) : undefined;
+      const templates = theirs?.slice(offset, offset + limit + 1) ?? listRowTemplates(tx, databaseId, { limit: limit + 1, offset });
+      const activeDefault = theirs
+        ? theirs.find(({ id }) => id === page.defaultTemplateId)
+        : page.defaultTemplateId
+          ? findRowTemplate(tx, databaseId, page.defaultTemplateId)
+          : undefined;
       return {
         templates: templates.slice(0, limit),
         nextOffset: templates.length > limit ? offset + limit : null,
