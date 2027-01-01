@@ -1,7 +1,9 @@
-import { startSetupInput } from "@nibloft/shared/tracker-setup";
+import { adoptDraftInput } from "@nibloft/shared/tracker-adopt";
+import { continueSetupInput, startSetupInput } from "@nibloft/shared/tracker-setup";
 import { createTrackerInput, PRODUCT_MANAGEMENT, setTrackerColumnInput, updateTrackerInput, type TrackerDatabases } from "@nibloft/shared/trackers";
 import { eq } from "drizzle-orm";
 import type { FastifyRequest } from "fastify";
+import { adoptable, compare } from "./adopt-comparison.js";
 import { audit } from "./audit.js";
 import { requestChange } from "./change-context.js";
 import type { DbLike } from "./db/index.js";
@@ -11,7 +13,7 @@ import { notFound, parseBody } from "./http.js";
 import { recordChanges } from "./row-changes.js";
 import type { FeatureUse, SpaceFeature, Thing } from "./space-features.js";
 import { partProgress } from "./tracker-progress.js";
-import { continueSetup, forgetSetup, setupsIn, spaceOfSetup, startSetup } from "./tracker-setup.js";
+import { accessOfSetup, continueSetup, forgetSetup, setupsIn, spaceOfSetup, startSetup } from "./tracker-setup.js";
 import {
   createTracker,
   removeTracker,
@@ -146,7 +148,31 @@ export const productManagement: SpaceFeature = {
       path: "/setups/:setupId/continue",
       things: { setupId: spaceOfSetup },
       role: "full",
-      handler: async (use, req) => ({ setup: await continueSetup(by(use, req), setupOf(req)) }),
+      handler: async (use, req) => ({ setup: await continueSetup(by(use, req), setupOf(req), parseBody(continueSetupInput, req.body ?? {}).seen) }),
+    },
+    {
+      // Who would get access to items, to look at before the setup's last step is turned on.
+      method: "GET",
+      path: "/setups/:setupId/access",
+      things: { setupId: spaceOfSetup },
+      role: "full",
+      handler: (use, req) => ({ access: accessOfSetup(by(use, req), setupOf(req)) ?? null }),
+    },
+    {
+      // The databases that a tracker could be made of.
+      method: "GET",
+      path: "/spaces/:spaceId/adoptable",
+      things: { spaceId: "space" },
+      role: "full",
+      handler: (use, req) => adoptable(req.server.db, use),
+    },
+    {
+      // What that would do, with what is chosen so far. It changes nothing.
+      method: "POST",
+      path: "/spaces/:spaceId/comparison",
+      things: { spaceId: "space" },
+      role: "full",
+      handler: (use, req) => ({ comparison: compare(req.server.db, use, parseBody(adoptDraftInput, req.body)) }),
     },
     {
       method: "DELETE",

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { setTimeout } from "node:timers/promises";
-import { SETUP_STEPS, type NewTrackerInput } from "@nibloft/shared/tracker-setup";
+import type { NewTrackerInput } from "@nibloft/shared/tracker-setup";
 import { sql } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { linkChildPage } from "../src/collab.js";
@@ -44,15 +44,16 @@ describe("stopped and continued", () => {
 
   it("after any step, nothing is missing and nothing is there twice", async () => {
     const parent = async (into: string) => ok(await anna.post("/api/pages", { workspaceId: into, title: "Team" })).page.id as string;
-    await setUp({ ...ALL, parentId: await parent(space) });
+    const { steps } = await setUp({ ...ALL, parentId: await parent(space) });
+    const names = steps.map(({ name }) => name);
     const whole = contentsOf(space);
     expect(whole).toContain("WEB-1");
-    for (const step of SETUP_STEPS.filter((name) => name !== "sharing")) {
+    for (const step of names.filter((name) => name !== "sharing")) {
       const into = await newSpace();
       const repair = breakStep(step);
       const stopped = await setUp({ ...ALL, parentId: await parent(into) }, { into });
       expect([stopped.state, stopped.failed?.step, stopped.offers], step).toEqual(["stopped", step, []]);
-      expect(stopped.steps.filter(({ state }) => state === "done")).toHaveLength(SETUP_STEPS.indexOf(step));
+      expect(stopped.steps.filter(({ state }) => state === "done")).toHaveLength(names.indexOf(step));
       expect(await waiting(into), step).toEqual([stopped]);
       repair();
       const setup = await goOn(stopped.id);

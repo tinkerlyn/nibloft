@@ -264,7 +264,10 @@ export function insertRowTemplate(tx: DbLike, userId: string, databaseId: string
   return id;
 }
 
-export function writeRowEdit(tx: DbLike, userId: string, databaseId: string, rowId: string, edit: ReturnType<typeof prepareRowEdit>) {
+/**
+ * `together`: a column whose other side the caller writes for many rows at once (`syncTwinsOfNewRows`), not here for each of them.
+ */
+export function writeRowEdit(tx: DbLike, userId: string, databaseId: string, rowId: string, edit: ReturnType<typeof prepareRowEdit>, together?: string) {
   const { properties, values, title } = edit;
   const current = tx.select({ props: pages.props }).from(pages).where(eq(pages.id, rowId)).get()!;
   const before = { ...(current.props ?? {}) } as Record<string, CellValue>;
@@ -283,7 +286,8 @@ export function writeRowEdit(tx: DbLike, userId: string, databaseId: string, row
     .where(eq(pages.id, rowId))
     .run();
   for (const p of properties) {
-    if (p.type === "relation" && p.id in values) syncTwin(tx, p, rowId, (before[p.id] as string[] | null) ?? [], (props[p.id] as string[] | null) ?? []);
+    if (p.type === "relation" && p.id in values && p.id !== together)
+      syncTwin(tx, p, rowId, (before[p.id] as string[] | null) ?? [], (props[p.id] as string[] | null) ?? []);
   }
   // Rows waiting on this one follow its dates, when the database asks for it.
   shiftDependents(tx, databaseId, properties, rowId, before, props, () => movableRows(tx, userId, databaseId));

@@ -331,3 +331,5 @@ Newest last. Keep this list up to date with each significant change.
 - 2027-01-01: a pull request with the key of an item in its branch, title or description is linked with that item by itself, for the projects
   listed for its repository. The item's card shows its state, and its status can change when one is opened and when the last one is merged.
   "Link item" offers the last pull requests, and the menu of an item copies a name for its branch.
+- 2027-01-01: Product management can also use databases that are there. It shows what the columns would mean and what would be added
+  before anything is written, renames and deletes nothing and keeps every value. Items can keep the numbers they have as their ID.

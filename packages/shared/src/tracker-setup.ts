@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { projectKeySchema } from "./row-keys.js";
+import { adoptInput, type NamedItems } from "./tracker-adopt.js";
 
 /**
  * Setting up a tracker of the feature "Product management" (docs/TRACKER_CONTRACTS.md, "Setting up a tracker"): what is asked, and
@@ -53,11 +54,17 @@ export type NewTrackerInput = z.input<typeof newTrackerInput>;
 export type NewTrackerAnswers = z.output<typeof newTrackerInput>;
 
 /** `id`: made by whoever starts it, so that a request sent twice starts one setup. Each kind has its own answers. */
-export const startSetupInput = z.discriminatedUnion("kind", [z.strictObject({ id: z.uuid(), kind: z.literal("new"), answers: newTrackerInput })]);
+export const startSetupInput = z.discriminatedUnion("kind", [
+  z.strictObject({ id: z.uuid(), kind: z.literal("new"), answers: newTrackerInput }),
+  z.strictObject({ id: z.uuid(), kind: z.literal("adopt"), answers: adoptInput }),
+]);
 export type StartSetup = z.input<typeof startSetupInput>;
 export type SetupKind = z.output<typeof startSetupInput>["kind"];
 
-/** In the order they are done. Each has a name for people: `trackerSetup.step.<name>`. */
+/** Body of `continue`. `seen`: the `fingerprint` of the list of people, for a step that asks for it. */
+export const continueSetupInput = z.strictObject({ seen: z.string().max(100).optional() });
+
+/** Each kind of setup has its own of them, in its own order. Each has a name for people: `trackerSetup.step.<name>`. */
 export const SETUP_STEPS = [
   "databases",
   "columns",
@@ -65,6 +72,7 @@ export const SETUP_STEPS = [
   "links",
   "numbers",
   "project",
+  "assign",
   "templates",
   "views",
   "layouts",
@@ -75,7 +83,7 @@ export const SETUP_STEPS = [
 ] as const;
 export type SetupStepName = (typeof SETUP_STEPS)[number];
 
-/** "open": it can't be done on this server yet. The setup is finished without it, and offers it once it can be done. */
+/** "open": it, or a part of it, can't be done yet. The setup is finished without it, and offers it once it can be done. */
 export type SetupStepState = "waiting" | "done" | "open";
 
 export interface TrackerSetupInfo {
@@ -93,6 +101,8 @@ export interface TrackerSetupInfo {
   failed?: { step: SetupStepName; message: string };
   /** Steps left open that can be done now. */
   offers: SetupStepName[];
+  /** Items that the step `assign` has left as they were, because they were locked. */
+  left?: NamedItems;
   trackerId: string;
   /** What to open when it is finished: the database of the work items, whose first view is the board. */
   opens: string;

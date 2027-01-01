@@ -121,6 +121,8 @@ export function createDatabaseProperty(
   id: string,
   input: z.infer<typeof createPropertyInput>,
   pluginType: PluginTypeLookup,
+  /** False: the caller says how an ID column counts, in the same transaction, before it gives out any number. */
+  { number = true } = {},
 ) {
   const { page: database } = requireDatabase(db, userId, databaseId, "editor", { structure: true });
   const config = withStoredMeaning({ ...defaultPropertyConfig(input.type), ...input.config });
@@ -176,7 +178,7 @@ export function createDatabaseProperty(
         })
         .run();
     }
-    if (input.type === "unique_id") tidying("column", () => settleKeys(tx, databaseId));
+    if (input.type === "unique_id" && number) tidying("column", () => settleKeys(tx, databaseId));
   });
   return { property: columnAsSent(db, userId, databaseId, id) };
 }

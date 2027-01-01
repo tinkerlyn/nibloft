@@ -53,7 +53,7 @@ describe("a new tracker", () => {
   it("with the default answers: a board with the first item WEB-1, and no pause", async () => {
     const setup = await setUp();
     expect([setup.state, setup.failed, setup.name]).toEqual(["finished", undefined, "Web"]);
-    expect(setup.steps.map(({ name }) => name)).toEqual(SETUP_STEPS.filter((name) => name !== "roadmap"));
+    expect(setup.steps.map(({ name }) => name)).toEqual(SETUP_STEPS.filter((name) => name !== "roadmap" && name !== "assign"));
 
     const [tracker] = await trackerList();
     expect(tracker).toMatchObject({ id: setup.trackerId, title: "Web", taskList: true });

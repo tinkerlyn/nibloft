@@ -10,6 +10,17 @@ import { holdsUp, progressOf, roleProperty, rowState } from "./subitems.js";
  * for each role stands in `LINK_ROLES`. See docs/TRACKER_CONTRACTS.md, "Meanings of columns".
  */
 
+/** What the column of each role is called when it is made, by its text. */
+export const LINK_COLUMN_NAMES = {
+  parent: "subItems.parentColumn",
+  children: "subItems.childrenColumn",
+  blockedBy: "dependencies.blockedByColumn",
+  blocks: "dependencies.blocksColumn",
+  duplicates: "duplicates.duplicatesColumn",
+  duplicatedBy: "duplicates.duplicatedByColumn",
+  related: "related.column",
+} as const satisfies Record<LinkRole, string>;
+
 /** The roles of each kind's columns, in the order the columns are made. `related` is one column, its own other side. */
 export const LINK_KINDS = {
   subItems: ["parent", "children"],

@@ -70,6 +70,7 @@ interface Operation {
   rows: Map<string, { before: RowState | null; source: ChangeSource }>;
   /** New rows aren't complete at its end. */
   unfinished: boolean;
+  quiet: boolean;
   /** Columns that this operation changed or deleted, as they were: what the cells meant until then. */
   formerColumns: Map<string, StoredColumn>;
 }
@@ -118,19 +119,22 @@ function recorderOf(db: DbLike): Recorder {
  * unless somebody changed the row in between. Handlers of events are asked about it by `finishRows`. Until then it is noted
  * in `unannounced_rows`, in the transaction that adds it, so that nothing is lost: whoever changes the row first has them
  * asked before (`write`), and what a stop of the server leaves is asked about at the next start (`announceRowsLeftBehind`).
+ *
+ * `quiet` is for what somebody has agreed to for a whole database at once (setting up a tracker): it is in the record like any change,
+ * and handlers are told that nobody wants a notice of each row (`RowOffer.quiet`).
  */
 export function recordChanges<T>(
   tx: DbLike,
   given: ChangeContext,
   run: () => T,
-  { immediate = false, unfinished = false }: { immediate?: boolean; unfinished?: boolean } = {},
+  { immediate = false, unfinished = false, quiet = false }: { immediate?: boolean; unfinished?: boolean; quiet?: boolean } = {},
 ): T {
   const recorder = recorderOf(tx);
   if (current?.recorder === recorder) return run();
   const context = atLeastAsFar(given);
   const recorded = recorder.client.transaction(() => {
     const outer = current;
-    const operation: Operation = { recorder, tx, context, source: context.source, rows: new Map(), unfinished, formerColumns: new Map() };
+    const operation: Operation = { recorder, tx, context, source: context.source, rows: new Map(), unfinished, quiet, formerColumns: new Map() };
     current = operation;
     try {
       const result = run();
@@ -285,7 +289,7 @@ function prepareWriter(client: Database.Database) {
     return rows.length === PORTION;
   };
 
-  const write = ({ tx, context, rows, unfinished, formerColumns }: Operation) => {
+  const write = ({ tx, context, rows, unfinished, quiet, formerColumns }: Operation) => {
     if (!rows.size) return;
     const offer = handlers.askAboutRows(tx, context.depth);
     const { operationId, depth, causeId, actorId, executor } = context;
@@ -414,6 +418,7 @@ function prepareWriter(client: Database.Database) {
         databaseId: after.databaseId,
         rowId,
         cells,
+        ...(quiet && { quiet }),
         get before() {
           return before && (earlier ??= cellsOf(before));
         },

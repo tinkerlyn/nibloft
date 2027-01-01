@@ -42,11 +42,11 @@ import { createTracker, resolveTracker, setTrackerColumn } from "./trackers.js";
  * it makes is ordinary in every way: made through the same functions as by hand, and everything can be changed or deleted.
  */
 
-type Work = SetupWork<NewTrackerAnswers>;
+export type Work = SetupWork<NewTrackerAnswers>;
 type Part = Exclude<TrackerPart, "initiatives">;
 
 /** The words of whoever started the setup. */
-const say = (key: keyof NewTrackerText, params: Record<string, string> = {}) =>
+export const say = (key: keyof NewTrackerText, params: Record<string, string> = {}) =>
   NEW_TRACKER_TEXT[currentLocale()][key].replace(/\{(\w+)\}/g, (whole, name: string) => params[name] ?? whole);
 
 // --- What there is, by the answers ------------------------------------------------------------------
@@ -57,7 +57,7 @@ interface Option {
   color: OptionColor;
   group?: StatusGroup;
 }
-interface Column {
+export interface Column {
   key: string;
   name: keyof NewTrackerText;
   type: Exclude<PropertyType, "title">;
@@ -114,7 +114,7 @@ const hasBacklog = ({ way }: NewTrackerAnswers) => way !== "general";
 /** Where something happens that not everybody sees: a question of software. */
 const asksEnvironment = ({ way }: NewTrackerAnswers) => way !== "general";
 
-function columnsOf(part: Part, answers: NewTrackerAnswers): Column[] {
+export function columnsOf(part: Part, answers: NewTrackerAnswers): Column[] {
   const { way, estimate, sprints, releases } = answers;
   switch (part) {
     case "items":
@@ -185,6 +185,19 @@ function columnsOf(part: Part, answers: NewTrackerAnswers): Column[] {
   }
 }
 
+/** The answers of a new tracker with these parts, for one that is made of databases that are there (adopt-tracker.ts). */
+export const likeNew = (given: Pick<NewTrackerAnswers, "sprints" | "releases"> & Partial<NewTrackerAnswers>): NewTrackerAnswers => ({
+  name: "",
+  project: { name: "", key: "" },
+  way: "software",
+  estimate: "points",
+  roadmap: false,
+  parentId: null,
+  ...given,
+});
+/** The types of work of a software team, by which those of an adopted database are found. */
+export const usualTypes = TYPES.software.map(({ key }) => key);
+
 /** Projects, sprints and releases before the items, which point to them. */
 const partsOf = ({ sprints, releases }: NewTrackerAnswers): Part[] => [
   "projects",
@@ -203,7 +216,7 @@ const idsOf = (work: Pick<Work, "id">) => {
 // --- What an owner changed meanwhile -------------------------------------------------------------------
 
 /** Neither in the trash nor gone. */
-const isThere = (db: DbLike, pageId: string) => {
+export const isThere = (db: DbLike, pageId: string) => {
   const chain = getChain(db, pageId);
   return chain.length > 0 && !isTrashed(chain);
 };
@@ -223,7 +236,7 @@ function requireParts(tx: DbLike, { workspaceId, id }: Work, parts: readonly Par
  * What the columns of the setup still are. While it is stopped, an owner may delete one, give it another type or take an option
  * out: the steps that follow leave it out of what they make, and never put it back.
  */
-function whatIsLeft(db: DbLike, work: Pick<Work, "id" | "answers">) {
+export function whatIsLeft(db: DbLike, work: Pick<Work, "id" | "answers">) {
   const of = idsOf(work);
   const planned = new Map<string, Column>();
   const columns = new Map<string, DatabaseProperty>();
@@ -281,50 +294,57 @@ function makeDatabases(tx: DbLike, work: Work) {
   insertPage(tx, root, userId, { workspaceId, parentId, title: name, icon: "🧭" });
   if (answers.roadmap) makeRoadmapPage(tx, work, root);
   const shown: Part[] = (["items", "projects", "sprints", "releases"] as const).filter((part) => partsOf(answers).includes(part));
-  for (const part of shown) {
-    const title = say(part);
-    const taken = tx
-      .select({ id: pages.id })
-      .from(pages)
-      .where(and(eq(pages.workspaceId, workspaceId), eq(pages.kind, "database"), eq(pages.title, title), isNull(pages.deletedAt)))
-      .limit(1)
-      .get();
-    const above = part === "releases" && answers.roadmap ? id("roadmap") : root;
-    createDatabase(tx, {
-      workspaceId,
-      parentId: above,
-      userId,
-      title: taken ? say("titled", { title, tracker: name }) : title,
-      position: nextPosition(tx, workspaceId, above),
-      bare: { id: id(part), icon: ICONS[part], titleId: id(`${part}.title`), titleName: say("name") },
-    });
-    createDatabaseView(tx, userId, id(part), id(`view.${part}.all`), { name: say("all"), type: "table", config: {} });
-  }
+  for (const part of shown) makeDatabase(tx, work, part, part === "releases" && answers.roadmap ? id("roadmap") : root);
   const links = shown.map((part) => (part === "releases" && answers.roadmap ? "roadmap" : part));
   writeInitialContent(tx, root, doc(p(say("overview")), ...links.map((name) => p(pageLink(id(name))))));
 }
 
-const noPlugins = () => undefined;
-function makeColumns(tx: DbLike, work: Work) {
+/** One database with its first view. `work.answers.name` tells it from one of the same name. */
+export function makeDatabase(tx: DbLike, { workspaceId, userId, answers, id }: Work, part: Part, above: string | null) {
+  const title = say(part);
+  const taken = tx
+    .select({ id: pages.id })
+    .from(pages)
+    .where(and(eq(pages.workspaceId, workspaceId), eq(pages.kind, "database"), eq(pages.title, title), isNull(pages.deletedAt)))
+    .limit(1)
+    .get();
+  createDatabase(tx, {
+    workspaceId,
+    parentId: above,
+    userId,
+    title: taken ? say("titled", { title, tracker: answers.name }) : title,
+    position: nextPosition(tx, workspaceId, above),
+    bare: { id: id(part), icon: ICONS[part], titleId: id(`${part}.title`), titleName: say("name") },
+  });
+  createDatabaseView(tx, userId, id(part), id(`view.${part}.all`), { name: say("all"), type: "table", config: {} });
+}
+
+export const noPlugins = () => undefined;
+const makeColumns = (tx: DbLike, work: Work) => {
+  for (const part of partsOf(work.answers)) addColumns(tx, work, part, columnsOf(part, work.answers));
+};
+
+/** `nameOf`: what each is to be called, if not as in a new tracker. */
+export function addColumns(tx: DbLike, work: Work, part: Part, columns: readonly Column[], nameOf = ({ name }: Column) => say(name)) {
   const of = idsOf(work);
-  for (const part of partsOf(work.answers))
-    for (const { key, name, type, options, to, config } of columnsOf(part, work.answers)) {
-      const made = options?.map((option) => ({
-        id: of(part, key, option.key),
-        name: say(option.key),
-        color: option.color,
-        ...(option.group && { group: option.group }),
-      }));
-      const sizes = name === "size" ? SIZES.map((size) => ({ id: of(part, key, size), name: size, color: "gray" as const })) : undefined;
-      createDatabaseProperty(
-        tx,
-        work.userId,
-        of.database(part),
-        of(part, key),
-        { name: say(name), type, config: { ...config, ...((made ?? sizes) && { options: made ?? sizes }), ...(to && { databaseId: of.database(to) }) } },
-        noPlugins,
-      );
-    }
+  for (const column of columns) {
+    const { key, name, type, options, to, config } = column;
+    const made = options?.map((option) => ({
+      id: of(part, key, option.key),
+      name: say(option.key),
+      color: option.color,
+      ...(option.group && { group: option.group }),
+    }));
+    const sizes = name === "size" ? SIZES.map((size) => ({ id: of(part, key, size), name: size, color: "gray" as const })) : undefined;
+    createDatabaseProperty(
+      tx,
+      work.userId,
+      of.database(part),
+      of(part, key),
+      { name: nameOf(column), type, config: { ...config, ...((made ?? sizes) && { options: made ?? sizes }), ...(to && { databaseId: of.database(to) }) } },
+      noPlugins,
+    );
+  }
 }
 
 /** Makes them a tracker, and says what its columns mean: the items become a task list, too. What somebody has chosen already stays. */
@@ -361,7 +381,7 @@ function numberByProject(tx: DbLike, work: Work) {
   });
 }
 
-function makeProject(tx: DbLike, work: Work) {
+export function makeProject(tx: DbLike, work: Work) {
   const { name, key } = work.answers.project;
   insertRow(tx, {
     id: work.id("project"),
@@ -377,7 +397,7 @@ function makeProject(tx: DbLike, work: Work) {
  * it gets a key. Each is called like its type, and so is what is made from it until somebody names it: a template has no other name.
  * The one for projects gives a new project its first status, and says what its key is for.
  */
-function makeTemplates(tx: DbLike, work: Work) {
+export function makeTemplates(tx: DbLike, work: Work, isWanted = (_part: Part) => true) {
   const { userId, answers, id } = work;
   const { usual } = KINDS[answers.way];
   const { has, cells } = whatIsLeft(tx, work);
@@ -402,12 +422,14 @@ function makeTemplates(tx: DbLike, work: Work) {
       .set({ defaultTemplateId: id(`template.${key}`) })
       .where(and(eq(pages.id, id(part)), isNull(pages.defaultTemplateId)))
       .run();
-  TYPES[answers.way].forEach(({ key }, position) => {
-    // A type that somebody took out needs no template.
-    if (has("items", "type") && !has("items", "type", key)) return;
-    make("items", key, position, { type: key, status: "todo", project: [id("project")] }, key === usual ? undefined : texts[key]);
-    if (key === usual) makeUsual("items", key);
-  });
+  if (isWanted("items"))
+    TYPES[answers.way].forEach(({ key }, position) => {
+      // A type that somebody took out needs no template.
+      if (has("items", "type") && !has("items", "type", key)) return;
+      make("items", key, position, { type: key, status: "todo", project: [id("project")] }, key === usual ? undefined : texts[key]);
+      if (key === usual) makeUsual("items", key);
+    });
+  if (!isWanted("projects")) return;
   const hint = has("projects", "key") ? [{ type: "callout", attrs: { emoji: "🔑" }, content: [p(say("projectKey"))] }, p()] : undefined;
   make("projects", "project", 0, { status: "planned" }, hint);
   makeUsual("projects", "project");
@@ -425,11 +447,12 @@ function showing(properties: readonly DatabaseProperty[], ids: readonly string[]
 }
 const CLOSED: StatusCategory[] = ["done", "cancelled"];
 
-function makeViews(tx: DbLike, work: Work) {
+export function makeViews(tx: DbLike, work: Work, isWanted = (_part: Part, _key: string) => true) {
   const { userId, answers } = work;
   const of = idsOf(work);
   const { has, fitting } = whatIsLeft(tx, work);
   const make = (part: Part, key: string, name: keyof NewTrackerText, type: ViewType, columns: string[], config: ViewConfig = {}) => {
+    if (!isWanted(part, key)) return;
     const shown = showing(
       listProperties(tx, of.database(part)),
       columns.map((column) => of(part, column)),
@@ -560,7 +583,7 @@ const progress = (): KnownSection => ({
   fallback: say("progressOff"),
 });
 
-function makeLayouts(tx: DbLike, work: Work) {
+export function makeLayouts(tx: DbLike, work: Work, isWanted = (_part: Part) => true) {
   const { userId, answers } = work;
   const { broken, whole } = KINDS[answers.way];
   const of = idsOf(work);
@@ -585,7 +608,7 @@ function makeLayouts(tx: DbLike, work: Work) {
   });
   /** Not where somebody has arranged the pages meanwhile: theirs stay. */
   const save = (part: Part, arrange: () => { layouts: PresentationLayout[]; properties?: PresentationDocument["properties"] }) => {
-    if (storedPresentation(tx, of.database(part)).version) return;
+    if (!isWanted(part) || storedPresentation(tx, of.database(part)).version) return;
     savePresentation(tx, userId, of.database(part), { baseVersion: 0, document: { format: 1, properties: {}, ...arrange() } });
   };
 

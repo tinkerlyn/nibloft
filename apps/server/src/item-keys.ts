@@ -62,7 +62,7 @@ export function nextNumber(db: DbLike, databaseId: string, propertyId: string, p
     .from(idCounters)
     .where(and(eq(idCounters.propertyId, propertyId), eq(idCounters.prefix, prefix)))
     .get();
-  if (counter) return { ...counter, stored: true };
+  if (counter) return { ...counter, next: prefix ? freeNumber(db, propertyId, prefix, counter.next) : counter.next, stored: true };
   let highest: number | null | undefined;
   if (prefix) {
     // "." comes right after "-".
@@ -86,6 +86,18 @@ export function nextNumber(db: DbLike, databaseId: string, propertyId: string, p
       .get()?.value;
   }
   return { next: (highest ?? 0) + 1, projectId: null, stored: false };
+}
+
+/** A number from here on that no key has yet: old IDs can be ahead of a counter, where a tracker was made of a database that had some. */
+function freeNumber(db: DbLike, propertyId: string, prefix: string, from: number): number {
+  const has = db
+    .select({ number: itemKeys.number })
+    .from(itemKeys)
+    .where(and(eq(itemKeys.propertyId, propertyId), eq(itemKeys.key, placeholder("key"))))
+    .prepare();
+  let number = from;
+  while (has.get({ key: `${prefix}-${number}` })) number++;
+  return number;
 }
 
 /** Counters only go up. */
@@ -258,7 +270,8 @@ function settleByProject(tx: DbLike, databaseId: string, propertyId: string, num
         else {
           let counter = counters.get(by);
           if (!counter) counters.set(by, (counter = { next: nextNumber(tx, databaseId, propertyId, by).next, projectId }));
-          const number = counter.next++;
+          const number = freeNumber(tx, propertyId, by, counter.next);
+          counter.next = number + 1;
           key = keys.give(row.id, { key: `${by}-${number}`, number, projectId });
         }
       }
@@ -527,8 +540,9 @@ export function addKeys(db: DbLike, properties: DatabaseProperty[], rows: Pick<D
 
 /**
  * The keys that rows had before (WEB-1 of an item that is APP-3 now), for a copy that finds rows by them without the
- * server: exactly those by which `findByKey` finds the row for this reader (`mayKnowFormerKey`). Only for the columns given:
- * whoever isn't sent a column isn't told its keys. Nobody is shown them as the row's own.
+ * server: those by which `findByKey` finds the row for this reader (`mayKnowFormerKey`). What a column showed before it counted by
+ * project is found by the server alone for somebody with a part of the database. Only for the columns given: whoever isn't sent a
+ * column isn't told its keys. Nobody is shown them as the row's own.
  */
 export function formerKeys(db: DbLike, databaseId: string, columns: DatabaseProperty[], rowIds: string[], canRead: CanRead): Map<string, string[]> {
   const former = new Map<string, string[]>();

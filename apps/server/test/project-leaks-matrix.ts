@@ -921,10 +921,13 @@ export const aside: Record<string, string[]> = {
     "PUT /api/features/product_management/trackers/:trackerId/columns",
     "GET /api/features/product_management/databases/:databaseId",
   ),
-  "Setting up a tracker, for the owners of its space (tracker-setup-rights.test.ts)": routes(
+  "Setting up a tracker, for the owners of its space (tracker-setup-rights.test.ts, adopt-comparison.test.ts)": routes(
     "GET, POST /api/features/product_management/spaces/:spaceId/setups",
     "POST /api/features/product_management/setups/:setupId/continue",
     "DELETE /api/features/product_management/setups/:setupId",
+    "GET /api/features/product_management/setups/:setupId/access",
+    "GET /api/features/product_management/spaces/:spaceId/adoptable",
+    "POST /api/features/product_management/spaces/:spaceId/comparison",
   ),
   "Numbers of the items that the reader may read (tracker-setup-rights.test.ts)": routes("GET /api/features/product_management/progress/:pageId"),
   "GitHub repositories of a space: which there are, for its members, the rest for its owners (github.test.ts, github-keys.test.ts)": routes(

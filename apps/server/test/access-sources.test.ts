@@ -40,6 +40,7 @@ const shares: Record<string, [count: number, reason: string]> = {
     8,
     "Tells who gains or loses a share; who has one at all, and on which pages, before the role on what changed is asked; and who has one in a space where a feature was switched, to ask again (somebody who reads by an access column holds one: of the project, in that space)",
   ],
+  "src/project-access.ts": [10, "Lists who a project itself is shared with, for an owner, before access to the items follows their project"],
   "src/guest-policy-sql.ts": [2, "In which spaces guests have something: a project and its items are in one"],
   "src/machine/team-access.ts": [4, "Removes the shares of somebody who leaves a team"],
   "src/mobile/catalog/projection.ts": [2, "In which order the iPad's sidebar lists what is shared"],

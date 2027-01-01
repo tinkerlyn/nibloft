@@ -1,5 +1,5 @@
-import { useId, useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useId, useRef, useState, type ReactNode } from "react";
+import { Link, useNavigate } from "react-router-dom";
 import { t } from "@nibloft/shared";
 import {
   DEFAULT_CHOICES,
@@ -11,35 +11,80 @@ import {
   type WayOfWorking,
 } from "@nibloft/shared/tracker-setup";
 import { projectKeySchema } from "@nibloft/shared/row-keys";
+import type { NamedItems } from "@nibloft/shared/tracker-adopt";
+import { lazyPart, LoadFailed, usePart } from "../components/LazyPart";
 import { Button, CancelButton, ErrorText, Field, Modal, Select, useModalClose } from "../components/ui";
 import { useWorkspacePolicy } from "../lib/client-policy";
 import { useWorkspacePages, useWorkspaces } from "../lib/queries";
+import { code } from "../lib/screens";
 import { pageTitle } from "../lib/tree";
-import { usePublicLink, useSetup, useSetups } from "./api";
+import { usePublicLink, useSetup, useSetupAccess, useSetups } from "./api";
+
+const ADOPT = code(() => import("./Adopt"));
+const AgreeToAccess = lazyPart(ADOPT, (m) => m.AgreeToAccess);
 
 /** Setting up a tracker: the dialog that asks, and what there is to say of setups that stopped (apps/server/src/tracker-setup.ts). */
 
 /** The button that opens the dialog, for owners of the space. */
 export function SetUpTracker({ workspaceId, first }: { workspaceId: string; first: boolean }) {
   const [open, setOpen] = useState(false);
+  const [way, setWay] = useState<Way>("new");
+  const ways = <Ways way={way} onChange={setWay} />;
   return (
     <>
       <Button type="button" className="touch:min-h-11" onClick={() => setOpen(true)}>
         {t("trackerSetup.title")}
       </Button>
       {open && (
-        <Modal title={t("trackerSetup.title")} onClose={() => setOpen(false)} trapFocus>
-          <Questions workspaceId={workspaceId} first={first} onClose={() => setOpen(false)} />
+        <Modal title={t("trackerSetup.title")} onClose={() => setOpen(false)} trapFocus wide={way === "existing"}>
+          {way === "new" ? (
+            <Questions workspaceId={workspaceId} first={first} ways={ways} onClose={() => setOpen(false)} />
+          ) : (
+            <Existing workspaceId={workspaceId} ways={ways} onClose={() => setOpen(false)} />
+          )}
         </Modal>
       )}
     </>
   );
 }
 
-const HELP = "mt-1 block text-xs text-neutral-500";
-const LABEL = "mb-1 block text-sm font-medium text-neutral-700 dark:text-neutral-300";
+/** Its code is loaded when it is chosen. Without it, the other way can still be taken. */
+function Existing(props: { workspaceId: string; ways: ReactNode; onClose: () => void }) {
+  const { module, failure, trying, retry } = usePart(ADOPT);
+  if (module) return <module.Adopt {...props} />;
+  return (
+    <div className="space-y-4">
+      {props.ways}
+      {failure ? <LoadFailed failure={failure} trying={trying} onRetry={retry} /> : <p className="text-sm text-neutral-500">{t("common.loading")}</p>}
+    </div>
+  );
+}
 
-function Questions({ workspaceId, first, onClose }: { workspaceId: string; first: boolean; onClose: () => void }) {
+type Way = "new" | "existing";
+const WAYS = { new: "adopt.wayNew", existing: "adopt.wayExisting" } as const;
+
+/** New databases, or those that are there (Adopt.tsx). */
+function Ways({ way, onChange }: { way: Way; onChange: (way: Way) => void }) {
+  const name = useId();
+  return (
+    <fieldset data-setup-ways>
+      <legend className={LABEL}>{t("adopt.way")}</legend>
+      <div className="flex flex-wrap gap-x-5 gap-y-1">
+        {(["new", "existing"] as const).map((option) => (
+          <label key={option} className="flex cursor-pointer items-center gap-2 touch:min-h-11">
+            <input type="radio" name={name} className="shrink-0 accent-blue-600" value={option} checked={way === option} onChange={() => onChange(option)} />
+            {t(WAYS[option])}
+          </label>
+        ))}
+      </div>
+    </fieldset>
+  );
+}
+
+export const HELP = "mt-1 block text-xs text-neutral-500";
+export const LABEL = "mb-1 block text-sm font-medium text-neutral-700 dark:text-neutral-300";
+
+function Questions({ workspaceId, first, ways, onClose }: { workspaceId: string; first: boolean; ways: ReactNode; onClose: () => void }) {
   const close = useModalClose(onClose);
   const navigate = useNavigate();
   const ids = useId();
@@ -101,6 +146,7 @@ function Questions({ workspaceId, first, onClose }: { workspaceId: string; first
         submit();
       }}
     >
+      {ways}
       <p className="text-neutral-600 dark:text-neutral-300">{t("trackerSetup.intro")}</p>
       <Field label={t("trackerSetup.name")} value={name} onChange={(e) => setName(e.target.value)} required maxLength={100} autoFocus />
       <div className="grid grid-cols-[1fr_7rem] gap-x-3">
@@ -200,7 +246,7 @@ function Questions({ workspaceId, first, onClose }: { workspaceId: string; first
   );
 }
 
-function Check({ label, help, checked, onChange }: { label: string; help?: string; checked: boolean; onChange: (checked: boolean) => void }) {
+export function Check({ label, help, checked, onChange }: { label: string; help?: string; checked: boolean; onChange: (checked: boolean) => void }) {
   return (
     <label className="flex items-start gap-2 touch:min-h-11">
       <input type="checkbox" className="mt-0.5 h-4 w-4 shrink-0 accent-blue-600" checked={checked} onChange={(e) => onChange(e.target.checked)} />
@@ -213,7 +259,7 @@ function Check({ label, help, checked, onChange }: { label: string; help?: strin
 }
 
 /** A setup that stopped: where, why, and the two ways on. */
-function Stopped({
+export function Stopped({
   setup,
   workspaceId,
   onDone,
@@ -241,7 +287,7 @@ function Stopped({
       {now.failed && <p>{now.failed.message}</p>}
       <ErrorText error={goOn.error ?? forget.error} />
       <div className="flex flex-wrap gap-2">
-        <Button type="button" disabled={pending} onClick={() => then(goOn.mutateAsync(setup.id), onDone)}>
+        <Button type="button" disabled={pending} onClick={() => then(goOn.mutateAsync({ id: setup.id }), onDone)}>
           {t(goOn.isPending ? "trackerSetup.working" : "trackerSetup.continue")}
         </Button>
         <Button
@@ -257,31 +303,108 @@ function Stopped({
   );
 }
 
+/** Items by name, each a link to its page. */
+export function Items({ items: { total, rows } }: { items: NamedItems }) {
+  return (
+    <>
+      <ul className="list-inside list-disc">
+        {rows.map(({ id, title }) => (
+          <li key={id}>
+            <Link to={`/page/${id}`} className="underline">
+              {pageTitle(title)}
+            </Link>
+          </li>
+        ))}
+      </ul>
+      {total > rows.length && <p>{t("adopt.andMore", { count: total - rows.length })}</p>}
+    </>
+  );
+}
+
+/** A setup that is finished and has left some items as they were. */
+export function Left({ setup: { name, left }, onOpen }: { setup: TrackerSetupInfo; onOpen: () => void }) {
+  return (
+    <div className="space-y-2 text-sm" role="status" data-setup-left>
+      <p>{t("adopt.left", { name, count: left!.total })}</p>
+      <Items items={left!} />
+      <p>{t("adopt.leftHow")}</p>
+      <Button type="button" onClick={onOpen}>
+        {t("common.open")}
+      </Button>
+    </div>
+  );
+}
+
 /** What the setups of a space have left: those that stopped, and a step that this server can do only now. */
 export function Setups({ workspaceId }: { workspaceId: string }) {
   const navigate = useNavigate();
   const { data: setups } = useSetups(workspaceId, true);
   // One that somebody's request is at right now is no business of this screen: it will be finished, or stopped, in a moment.
   const left = setups?.filter(({ state }) => state !== "running") ?? [];
-  return left.map((setup) =>
-    setup.state === "stopped" ? (
-      <Stopped key={setup.id} setup={setup} workspaceId={workspaceId} onDone={({ state, opens }) => state === "finished" && navigate(`/page/${opens}`)} />
-    ) : (
-      <Offer key={setup.id} setup={setup} workspaceId={workspaceId} />
-    ),
+  const [finished, setFinished] = useState<TrackerSetupInfo>();
+  const done = (setup: TrackerSetupInfo) => {
+    if (setup.state !== "finished") return;
+    if (setup.left) setFinished(setup);
+    else navigate(`/page/${setup.opens}`);
+  };
+  return (
+    <>
+      {finished && <Left setup={finished} onOpen={() => navigate(`/page/${finished.opens}`)} />}
+      {left.map((setup) =>
+        setup.state === "stopped" ? (
+          <Stopped key={setup.id} setup={setup} workspaceId={workspaceId} onDone={done} />
+        ) : (
+          <Offer key={setup.id} setup={setup} workspaceId={workspaceId} />
+        ),
+      )}
+    </>
   );
 }
 
 function Offer({ setup, workspaceId }: { setup: TrackerSetupInfo; workspaceId: string }) {
   const { goOn } = useSetup(workspaceId);
+  if (setup.offers.includes("assign"))
+    return (
+      <div className="space-y-2 rounded-md border border-neutral-200 p-3 text-sm dark:border-neutral-800" data-setup-assign={setup.id}>
+        {setup.left && <p>{t("adopt.offerLeft", { name: setup.name, count: setup.left.total })}</p>}
+        {goOn.data?.failed && <ErrorText error={goOn.data.failed.message} />}
+        <ErrorText error={goOn.error} />
+        <Button type="button" variant="ghost" disabled={goOn.isPending} onClick={() => goOn.mutate({ id: setup.id })}>
+          {t("adopt.offerLeftAccept")}
+        </Button>
+      </div>
+    );
   return (
     <div className="space-y-2 rounded-md border border-neutral-200 p-3 text-sm dark:border-neutral-800" data-setup-offer={setup.id}>
       <p>{t("trackerSetup.offer", { name: setup.name })}</p>
       {goOn.data?.failed && <ErrorText error={goOn.data.failed.message} />}
       <ErrorText error={goOn.error} />
-      <Button type="button" variant="ghost" disabled={goOn.isPending} onClick={() => goOn.mutate(setup.id)}>
-        {t("trackerSetup.offerAccept")}
-      </Button>
+      {setup.kind === "adopt" ? (
+        <WithList setup={setup} goOn={goOn} />
+      ) : (
+        <Button type="button" variant="ghost" disabled={goOn.isPending} onClick={() => goOn.mutate({ id: setup.id })}>
+          {t("trackerSetup.offerAccept")}
+        </Button>
+      )}
     </div>
+  );
+}
+
+/** Databases that were there may have projects that people have: they are named first. */
+function WithList({ setup: { id }, goOn }: { setup: TrackerSetupInfo; goOn: ReturnType<typeof useSetup>["goOn"] }) {
+  const { data: access, isFetching, error } = useSetupAccess(id);
+  return (
+    <>
+      <ErrorText error={error} />
+      {access && (
+        <AgreeToAccess
+          access={access}
+          // Still offered after they agreed: somebody was added or taken away meanwhile, and the list is the new one.
+          isChanged={!!goOn.data?.offers.includes("sharing")}
+          disabled={goOn.isPending || isFetching}
+          onAgree={() => goOn.mutate({ id, seen: access.fingerprint })}
+        />
+      )}
+    </>
   );
 }

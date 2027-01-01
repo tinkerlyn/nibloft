@@ -205,6 +205,7 @@ function aboutRows(tx: DbLike) {
     if (intoNewDatabase(change)) return null;
     const automatic = isAutomatic(change);
     if (made && actorId && !automatic && MADE_BY_HAND.has(source)) watchByItself(tx, rowId, [actorId], "created", at);
+    if (change.quiet) return null;
 
     let doer: string | null | undefined;
     const others = (list: string[]) => (list.length ? list.filter((id) => id !== (doer === undefined ? (doer = doerOf(tx, change)) : doer)) : []);

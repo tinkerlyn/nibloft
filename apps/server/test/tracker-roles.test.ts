@@ -308,6 +308,9 @@ describe("who is told", () => {
       [`POST /spaces/${space}/setups`]: 404,
       [`POST /setups/${web.id}/continue`]: 404,
       [`DELETE /setups/${web.id}`]: 404,
+      [`GET /setups/${web.id}/access`]: 404,
+      [`GET /spaces/${space}/adoptable`]: 404,
+      [`POST /spaces/${space}/comparison`]: 404,
       [`GET /progress/${web.items}`]: 200,
       // Of GitHub repositories, members hear which there are (github.test.ts).
       [`GET /spaces/${space}/github`]: 200,

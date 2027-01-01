@@ -335,7 +335,13 @@ and the questions' defaults: `@nibloft/shared/tracker-setup`.
 - **A step that can't be done yet**, by this server or with what there is, says so with `possible(db, work)`. It is then `open`,
   the setup is finished without it, and `offers` names it once it can be done. `continue` does it. So far this is `sharing`: the
   column of the project [gives access](#access-to-rows), while sharing single projects is switched on for the server and the
-  column is there and holds one project.
+  column is there and holds one project. A step with `agreed(db, work, seen)` also needs somebody to have seen what it does: see
+  below.
+- **A step that has left something** says so by what its `run` returns: new answers, which are stored. It stays `open` and is offered
+  once `possible` says that it can go on. `left` of the plan names these items in the setup's answer.
+- **Nobody is told of each item.** A setup writes its changes with `quiet` (`recordChanges`). They are in the activity like any other,
+  which leaves out ID columns as always;
+  handlers get `RowOffer.quiet`, and notices, and with them e-mail and push, leave such a change out.
 - **An owner's changes win.** Between two steps anything can be changed or deleted. A step of `new-tracker.ts` takes what is there
   from `whatIsLeft` and leaves out what needs a missing column or option; a stored presentation, a default template, a meaning,
   a numbering, a column that gives access and a view that somebody touched stay. It can't do without its databases: `requireParts`
@@ -353,15 +359,18 @@ and the questions' defaults: `@nibloft/shared/tracker-setup`.
 | --- | --- |
 | `GET /spaces/:spaceId/setups` | those with something left to do: stopped, or with an offer |
 | `POST /spaces/:spaceId/setups` | `{ id, kind, answers }`, answers missing get the defaults; does all of it and answers `{ setup }` |
-| `POST /setups/:setupId/continue` | goes on where it stopped, or does what is offered |
+| `POST /setups/:setupId/continue` | goes on where it stopped, or does what is offered; `{ seen }` where that needs a list to be seen |
+| `GET /setups/:setupId/access` | `{ access }`: who would get access to items through which project, or null |
+| `GET /spaces/:spaceId/adoptable` | `{ databases, suggested }`: those the person can read, each that can't be used with its `refusal` |
+| `POST /spaces/:spaceId/comparison` | a draft; `{ comparison }`: what would be done. It writes nothing |
 | `DELETE /setups/:setupId` | forgets the setup; what it made stays |
 
 `GET /progress/:pageId`, for readers of a project, sprint or release, is `{ done, started, total, cancelled, databaseId }`
 of the items the person may read, or null.
 
-**To add another way of setting up**, such as from databases that are there: its answers in `startSetupInput`, its steps in a
-file of its own as a `SetupPlan`, and a line in `PLANS` (`tracker-setup.ts`). A step with a new name needs the name in
-`SETUP_STEPS` and a text `trackerSetup.step.<name>` in all languages. `new-tracker.ts` is the first plan.
+**To add another way of setting up**: its answers in `startSetupInput`, its steps in a file of its own as a `SetupPlan`, and a
+line in `PLANS` (`tracker-setup.ts`). A step with a new name needs the name in `SETUP_STEPS` and a text
+`trackerSetup.step.<name>` in all languages. There are two: `new-tracker.ts`, and `adopt-tracker.ts` for databases that are there.
 
 **Decisions**
 
@@ -374,7 +383,59 @@ file of its own as a `SetupPlan`, and a line in `PLANS` (`tracker-setup.ts`). A 
 
 **iPad.** What is made is made of ordinary databases, so the app shows it. The setup isn't in the app yet.
 
-**Filled in by** P1.1.
+**Filled in by** P1.1; using existing databases by P1.2.
+
+### Using existing databases
+
+**For.** A tracker of databases that people have, without a value, name, view, layout or template of theirs becoming another.
+
+**Shape.** The client holds a draft (`adoptDraftInput` in `@nibloft/shared/tracker-adopt`): the databases, and only what somebody
+chose themselves. The server answers a comparison (`adopt-comparison.ts`): the same answers complete, with its suggestions; what
+fits each column; what is added and what stays unused; what can't be done and why, with the rows; and `basis`, which stands for all
+of it. The setup (`kind: "adopt"`) is started with these `answers` and that `basis`.
+
+**Rules**
+
+- **The comparison is made again when the setup starts.** Another `basis` is refused with 409 `tracker_comparison_changed`, and
+  nothing is written: the client shows the new one. A column, an option, a view or a project that changed gives another basis. An
+  item that somebody adds doesn't, unless it changes what was shown by name.
+- **Nothing is guessed silently.** A column is suggested by its type and name, in all languages of the app. If several fit equally
+  well, `choice` is missing and the comparison is `blocked` until somebody chooses; starting it is 409 `adopt_blocked`.
+- **Which databases.** In this space, each once, unlocked, editable by the person and in no other tracker. Otherwise 404 for what
+  they can't read and 409 `database_locked`, `database_no_edit` or `database_in_tracker` for the rest. Each step asks again for
+  each database, also `assign`, which writes in portions of 50 items.
+- **Steps that could touch a cell run in `addingOnly`**: every value there was has to be there afterwards, and a list may only have
+  got longer. Otherwise nothing of the step is kept. Problems that the comparison names are found by trying a change and undoing it.
+- **What somebody changed since the start stays**: a meaning that another column got, and the category of an option.
+- **A setup is refused when it goes on** (409 `tracker_setup_replaced`) if one of its databases is in a tracker that it didn't make: it
+  would add everything a second time. It can only be discarded.
+- **Locked items get no project and locked projects no key.** `assign` leaves locked items, remembers them in its answers (`locked`) and
+  offers them, and only them, once one is unlocked. What the server works out is written to them all the same, as everywhere: the ID of an
+  item that has a project, also in place of a number in the ID column that it can't keep, and the other side of a link.
+- **Numbers that items keep** are planned by `planNumbers` (`adopt-numbers.ts`), which the comparison and the step `numbers` both
+  call, and given by `claimKeys` (`wished-keys.ts`) once the ID column counts by project and before it gives out any, with the rules of
+  [keys that an import brings](#row-keys). Of two items that claim one, the one that was found by it until now keeps it; otherwise
+  the one in the trash gives way, then the later one. The text or number column they came from isn't changed.
+- **An ID that found an item goes on finding it, and no other item ever gets it.** That holds in links, texts, search, MCP and the
+  API, for items in the trash too, and whatever the key of a project is. So the former texts of an ID column (TASK-12) are
+  reserved before any number is given out, also where a project's key is the same as the prefix, without moving the counters: a counter
+  passes over a number whose key is there (`freeNumber`). Whoever may read an item finds it by what its own column showed, also
+  with only a part of the database: that names no project.
+- **An ID that two databases have shown stays unclear.** Where one item has to be meant (links, a request that takes a row, MCP), a text that the
+  column itself showed counts as much as a present key (`theOne` in `key-lookup.ts`), so adopting one of the databases doesn't make TASK-1
+  the other one's item. The price: if somebody gives a new database the old prefix, its first IDs are unclear there as well.
+- **A key that IDs of another database in the space begin with** isn't suggested for a project, and is refused (`used`) if IDs are
+  wanted: one ID would mean two items.
+- **Where each project goes on** is in `numbers.counts`: its highest number, the next one, and `stray` for numbers far above the rest
+  (`strayNumbers`). A project in `numbers.leaveOut` doesn't keep those: such an item gets a new number, and its old one stays as a former key.
+- **Access is given only to a list that was seen.** `projectAccess` (`project-access.ts`) names who would get the items of which
+  project, also those who can read all items and would get to write, and how many items each project will have then, with a
+  `fingerprint` of people, groups and invitations with their roles. Saying yes sends it as `share`, or later as
+  `seen` of `continue`. If the list is another one by then, the step stays `open` and the offer shows the new list.
+
+**To be told of more columns**: a meaning added to `TRACKER_MEANINGS` needs its names in `adopt-names.ts`.
+
+**Filled in by** P1.2. Sharing in the settings of a database (C28.9) can show the same list.
 
 ## GitHub repositories
 
@@ -926,7 +987,8 @@ Related rows are in an answer only if the reader may read them, and their keys c
   accepts other letters, so an old key can look different from `rowKeySchema`: it is found, never sent in `keys`.
 - *`item_keys` holds "12", not "TASK-12", for plain columns* (C1.1; the plan expected the whole text). When `numberBy`
   is switched on, the old texts are therefore written with their prefix as old keys, in capitals ("Task" and `TASK` are
-  the same key), except where a project has that prefix.
+  the same key). When somebody switches it on by hand, this leaves out a prefix that a project has as its key; a tracker made
+  of databases that are there [reserves those too](#using-existing-databases).
 - *Switching off* gives a row the number `item_keys` has for it from before, else the next one. Where rows without a
   project counted on with the prefix of the column, they keep these numbers, and no other row gets them. Keys stay reserved,
   and switching on again gives them back.
@@ -943,7 +1005,8 @@ it the column is left out and named, as the iPad's import expects.
 and they may read that project; an empty project counts as hidden, and so does one in the trash. `mayKnowFormerKey`
 (`item-keys.ts`) is the one function for it, for what a row's `keys` holds and for what a typed key finds. Prefixes and
 "next number" only for readable projects. The key of a hidden row gets the same answer as one that never existed, and a
-refusal names the key and nothing else. Search shows cell text only from the columns they are sent.
+refusal names the key and nothing else. One exception: what the ID column itself showed before it counted by project (TASK-12) finds
+the row for everybody who may read it, as it did before; it is still not sent in `keys`. Search shows cell text only from the columns they are sent.
 
 **Finding by key** (C1.3). `findByKey` (`apps/server/src/key-lookup.ts`) is the one place that says what a typed key
 finds for a person; the route `GET /api/items/by-key/:key`, search, the routes that take a row and the MCP tools go
