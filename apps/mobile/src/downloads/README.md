@@ -91,7 +91,7 @@ when typing starts on a page whose rows were all sent, and once more when the se
 the body a draft needs to go over to the native editor. In between there is nothing to learn, and the page is checked at
 most once in 10 seconds. It used to be checked after every keystroke: 29 requests in the first three seconds of typing,
 which used up the 30 Document requests a minute that the typing itself is sent with (checks have had an allowance of their own since), so that a new page's text reached the
-server about a minute late. A page an editing session holds is not checked at all; the session reads the page itself.
+server about a minute late. A check that typing asked for stays due when the page's row or version changes meanwhile. A page an editing session holds is not checked at all; the session reads the page itself.
 
 ## Body adapters
 

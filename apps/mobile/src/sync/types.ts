@@ -21,6 +21,7 @@ import type {
   MobileChangeCursor,
   MobileCommand,
   MobileDatabaseCommand,
+  MobileNewRow,
   MobileSidebarCommand,
   MobilePageCommand,
   MobileGalleryCommand,
@@ -173,7 +174,11 @@ export interface SyncTransport {
   supportsGallery?(nested?: boolean): boolean;
   checkGalleryAccess?(session: string, nested?: boolean): Promise<"no_permission" | "gallery_unavailable" | undefined>;
   commands(
-    input: { incarnation: string; commands: (MobileCommand | MobileSidebarCommand | MobilePageCommand | MobileGalleryCommand | PropertyCommand | ViewCommand | PresentationCommand)[] },
+    input: {
+      incarnation: string;
+      commands: (MobileCommand | MobileSidebarCommand | MobilePageCommand | MobileGalleryCommand | PropertyCommand | ViewCommand | PresentationCommand)[];
+      newRows?: MobileNewRow[];
+    },
     session?: string,
     guard?: Pick<RequestOptions, "beforeSend">,
   ): Promise<CommandResults>;
@@ -210,6 +215,8 @@ export interface SyncTransport {
   supportsRowPlace?(): boolean;
   /** Whether a relation cell in `row.setCells` can be a change of links (`commands.linkChanges`). */
   supportsLinkChanges?(): boolean;
+  /** Whether new rows get the default template of their database, when the batch says what was written on them (`commands.rowTemplates`). */
+  supportsRowTemplates?(): boolean;
   revalidateCellSupport?(): Promise<unknown>;
   /** The present state of a column, or of the columns' order when `id` is the database itself. */
   propertyRevision?(databaseId: string, id: string, session: string): Promise<MobileCommandTarget & { incarnation: string }>;

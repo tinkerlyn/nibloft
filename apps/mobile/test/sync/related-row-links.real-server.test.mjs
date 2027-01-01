@@ -83,24 +83,34 @@ it("locks a dependent link draft when access to create its row is lost", async (
   expect(await engine.sync()).toEqual({ phase: "idle" });
   expect(await engine.readNotSent()).toEqual([]);
   expect(await replica.read("SELECT command->>'type' AS type FROM sync_outbox WHERE state <> 'applied' ORDER BY sequence")).toEqual([
-    { type: "row.create" }, { type: "row.setCells" },
+    { type: "row.create" },
+    { type: "row.setCells" },
   ]);
   expect(await engine.discardNotSent(id)).toBe(false);
   expect((await browser.get(targetDb + "/rows/" + newId)).statusCode).toBe(404);
   expect(ok(await browser.get(route)).row.values[relation.id] ?? null).toBeNull();
 });
 
-it("recovers both commands after the create-and-link reply was lost and the replica reopens", async () => {
+it("recovers both commands after the replies to the new row and to its link were lost and the replica reopens", async () => {
   const s = await relatedSetup();
   const { id, newId } = await newLink(s);
-  s.f.dropReply();
-  expect(await s.engine.sync()).toMatchObject({ phase: "retry" });
-  await s.replica.close();
-  const { engine } = await s.f.open(s.credentials);
-  s.f.skew(10_000);
+  let { engine, replica } = s;
+  // The link goes in a request of its own, after the one that makes the row, which may copy files of a template.
+  for (const [lose, skew] of [
+    [s.f.dropReply, 10_000],
+    [() => s.f.onReply(s.f.dropReply), 30_000],
+  ]) {
+    lose();
+    expect(await engine.sync()).toMatchObject({ phase: "retry" });
+    await replica.close();
+    ({ engine, replica } = await s.f.open(s.credentials));
+    s.f.skew(skew);
+  }
   expect(await engine.sync()).toEqual({ phase: "idle" });
   expect(await engine.readNotSent()).toEqual([]);
-  expect(s.f.calls[0].response.outcomes).toEqual(s.f.calls[1].response.outcomes);
-  expect(s.f.calls[1].response.outcomes.at(-1)).toMatchObject({ id, outcome: "applied" });
+  const answers = s.f.calls.map(({ response }) => response.outcomes);
+  expect(answers).toMatchObject([[{ outcome: "applied" }], [{ outcome: "applied" }], [{ id, outcome: "applied" }], [{ id, outcome: "applied" }]]);
+  expect(answers[1]).toEqual(answers[0]);
+  expect(answers[3]).toEqual(answers[2]);
   expect(ok(await s.browser.get(s.route)).row.values[s.relation.id]).toEqual([newId]);
 });

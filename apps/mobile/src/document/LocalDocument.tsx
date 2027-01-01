@@ -135,6 +135,12 @@ function MountedDraft({ store, identity, pageId, children, waiting: forBody, edi
         hidden.current = !value;
         if (value) base.current = value.base;
         setDraft(value);
+        // Formatted text came for an empty field, which goes from the screen, and nobody is in it then: the draft may go
+        // over to the editor.
+        if (focused.current && value?.issue === "rich" && !value.text) {
+          focused.current = false;
+          return read();
+        }
       } else if (hidden.current) {
         if (!value) return setDraft(undefined);
         // The text as typed, on the base it was typed on. Recovered text stands alone: the field also held the page's.

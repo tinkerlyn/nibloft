@@ -42,12 +42,14 @@ import {
   type MobileCatalogEntry,
   type MobileCommandOutcome,
   type MobileCommandTarget,
+  type MobileNewRow,
 } from "../reuse/contracts";
 import { ConnectionError } from "../connection/errors";
 import type { ReadTransaction, Replica, Task, WriteTransaction } from "../storage";
 import { frameKey, purgeConfirmedPermanentDelete, readCatalogState, readFrames } from "./catalog";
 import { compareEdit, editedValues, equalValue, fieldValues, matchesIntent, projectedFields, stillAsSeen, type FieldValues } from "./editValues";
 import { dropFollower, refusedFollower } from "./followedStatus";
+import { roomForRow, writtenOnRow } from "./newRows";
 import { dropPlace, forgetsPlace, rowPlace, withoutBase, withoutPlace } from "./rowPlace";
 import type { CommandContext, CommandDraft, CommandResults, JournalCommand, LocalEffect, NotSent, PageFrame, RevisionObservation, SyncServices, SyncTransport } from "./types";
 
@@ -84,7 +86,13 @@ type CommandProof = {
   adopted_bases: string | null;
   row_revisions: string | null;
 };
-export type Dispatch = { entry: Entry; command: JournalCommand; adoptedRowBases?: Record<string, string> };
+export type Dispatch = {
+  entry: Entry;
+  command: JournalCommand;
+  adoptedRowBases?: Record<string, string>;
+  /** For a new row, when the server makes it from a template: what was written on it so far. */
+  newRow?: MobileNewRow;
+};
 
 const pending = (entry: Entry) => entry.state === "queued" || entry.state === "sent";
 const change = { table: "sync_outbox" };
@@ -239,7 +247,8 @@ function payloadBytes(value: string) {
 }
 
 const maxPayload = 256 * 1024;
-const batchBytes = (incarnation: string, commands: JournalCommand[]) => payloadBytes(JSON.stringify({ incarnation, commands }));
+const batchBytes = (incarnation: string, commands: JournalCommand[], newRows: MobileNewRow[] = []) =>
+  payloadBytes(JSON.stringify({ incarnation, commands, ...(newRows.length && { newRows }) }));
 
 /**
  * A view keeps the conditions this app doesn't know, as a newer server or browser wrote them: the schema would drop what it
@@ -1064,11 +1073,13 @@ export async function planBatch(
   const newId = () => uuid7(services.randomBytes(16), now);
   const exactCellDependencies = services.transport?.supportsExactCellDependencies?.() === true;
   const exactCellBases = services.transport?.supportsExactCellBases?.() === true;
+  const rowTemplates = services.transport?.supportsRowTemplates?.() === true;
   const atomicRowWires = new Set<string>();
   const waitingForReplay = new Set<string>();
   const spans = twinSpans(entries);
   const twinReceipts = twinProofs(entries, proofs, exactCellBases);
   let preparesFiles = false;
+  const newRows: MobileNewRow[] = [];
   const displaced: Entry[] = [];
 
   for (const planned of entries) {
@@ -1817,13 +1828,17 @@ export async function planBatch(
       rejected.set(id, "content_too_large");
       continue;
     }
-    if (batchBytes(context.generation, [...batch.map((next) => next.command), wire]) > maxPayload) break;
+    const newRow = rowTemplates && wire.type === "row.create" ? roomForRow(entries.map((next) => next.command), wire.payload.id) : undefined;
+    const rows = newRow ? [...newRows, newRow] : newRows;
+    if (batch.length && batchBytes(context.generation, [...batch.map((next) => next.command), wire], rows) > maxPayload) break;
     const orderSize = wire.type === "favorites.reorder" ? wire.payload.pageIds.length : wire.type === "spaces.reorder" ? wire.payload.workspaceIds.length : 0;
     if (reorderedIds + orderSize > MOBILE_COMMAND_REORDER_IDS_MAX) break;
     reorderedIds += orderSize;
     const dispatch = { entry, command: wire, adoptedRowBases };
     batch.push(dispatch);
-    preparesFiles ||= MOBILE_COMMAND_FILE_PREPARATION.some((type) => type === wire.type);
+    if (newRow) newRows.push(newRow);
+    // A server that makes new rows blank has no files to copy for them.
+    preparesFiles ||= (wire.type !== "row.create" || rowTemplates) && MOBILE_COMMAND_FILE_PREPARATION.some((type) => type === wire.type);
     selected.set(id, dispatch);
     if (legacyFreshChain) atomicRowWires.add(id);
     if (creation(command)) creates.set(targetId(command), entry);
@@ -1933,7 +1948,8 @@ export async function planBatch(
         );
       }
     }
-    for (const { entry, command, adoptedRowBases } of batch) {
+    for (const dispatch of batch) {
+      const { entry, command, adoptedRowBases } = dispatch;
       const replaced = command.id !== (entry.wire_command?.id ?? entry.id);
       const result = yield* tx.run(
         change,
@@ -1953,6 +1969,7 @@ export async function planBatch(
         cancelled.add(entry.id);
         continue;
       }
+      if (rowTemplates && command.type === "row.create") dispatch.newRow = yield* writtenOnRow(tx, command.payload.id);
       if (adoptedRowBases !== entry.effect.adoptedRowBases) yield* saveAdoptedRowBases(tx, entry.id, adoptedRowBases);
       if (atomicRowWires.has(entry.id)) {
         yield* tx.run(change, "UPDATE sync_outbox SET effect = json_set(effect, '$.atomicRowWire', ?) WHERE id = ?", [command.id, entry.id]);
@@ -1967,6 +1984,12 @@ export async function planBatch(
   if (coverToPrepare) scheduleCover?.(coverToPrepare);
   if (filesToSend) sendFiles?.(filesToSend);
   return batch.filter(({ entry }) => !cancelled.has(entry.id));
+}
+
+/** What goes with the commands of a batch about its new rows. Without it, in a request that has no room left, they start blank. */
+export function newRowsOf(incarnation: string, batch: Dispatch[]): { newRows?: MobileNewRow[] } {
+  const newRows = batch.flatMap(({ newRow }) => newRow ?? []);
+  return newRows.length && batchBytes(incarnation, batch.map(({ command }) => command), newRows) <= maxPayload ? { newRows } : {};
 }
 
 function adoptedCreate(dispatch: Dispatch, outcome: MobileCommandOutcome) {

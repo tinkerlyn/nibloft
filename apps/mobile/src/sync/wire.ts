@@ -23,7 +23,7 @@ import { timerRoutes } from "../plugins/timer/core/wire";
 import { checkStorageRetry, storageChanged } from "../policy/member-storage";
 import { personalTransport } from "./personal/wire";
 import type { SyncTransport } from "./types";
-import type { MobileDeviceCommand } from "../reuse/contracts";
+import type { MobileDeviceCommand, MobileNewRow } from "../reuse/contracts";
 
 /** Commands that can add, free or move files between teams. A Files cell counts when it adds an uploaded file. */
 const storageCommands: ReadonlySet<string> = new Set<MobileDeviceCommand["type"]>([
@@ -66,7 +66,7 @@ export function connectionTransport(connection: ConnectionClient, identity: Acco
   };
 
   async function commands(
-    input: { incarnation: string; commands: MobileDeviceCommand[] },
+    input: { incarnation: string; commands: MobileDeviceCommand[]; newRows?: MobileNewRow[] },
     session?: string,
     guard?: Pick<RequestOptions, "signal" | "beforeSend">,
   ) {
@@ -179,6 +179,7 @@ export function connectionTransport(connection: ConnectionClient, identity: Acco
     supportsFileCellUpload,
     supportsRowPlace: () => operations()?.commands?.rowPlace === true,
     supportsLinkChanges: () => operations()?.commands?.linkChanges === true,
+    supportsRowTemplates: () => operations()?.commands?.rowTemplates === true,
     async revalidateCellSupport() {
       try {
         await connection.checkServerProfile(identity);

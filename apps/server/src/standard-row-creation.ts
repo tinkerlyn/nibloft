@@ -1,5 +1,5 @@
 import { eq } from "drizzle-orm";
-import { withStartingStatus, type CellValue } from "@nibloft/shared";
+import { ROW_TEXT, withStartingStatus, type CellValue, type DatabaseProperty } from "@nibloft/shared";
 import type { ChangeContext } from "@nibloft/shared/row-events";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { queueRowCreation } from "./automations.js";
@@ -9,7 +9,7 @@ import { findRowTemplate, listsOfOwnedRows } from "./databases.js";
 import { notFound } from "./http.js";
 import { withoutNumbers } from "./item-keys.js";
 import { assertJsonPageType } from "./page-creation.js";
-import { initJsonBody } from "./page-types.js";
+import { initJsonBody, isTypedPage } from "./page-types.js";
 import { nextPosition } from "./pages.js";
 import { recordChanges } from "./row-changes.js";
 import { finishRow, insertRow, prepareRow, projectWanted, type NewRow } from "./row-creation.js";
@@ -18,7 +18,15 @@ import { checkRoleLinks } from "./subitems.js";
 import { newUnreservedPageId } from "./page-ids.js";
 import { copyTree } from "./templates.js";
 
-export type StandardRow = Omit<NewRow, "id"> & { templateId?: string | null };
+export type StandardRow = Omit<NewRow, "id"> & {
+  templateId?: string | null;
+  /**
+   * For a row that a device has already, as a Document: the fields written there since it was made (`title`, `p:<column>`,
+   * `ROW_TEXT`), which follow it. They win, so a template leaves them out, and its text too where the page has some. One that
+   * is no Document gives its cells only.
+   */
+  written?: readonly string[];
+};
 export type StandardRowWrite = (tx: DbLike) => string;
 type Commit<T> = { value: T; created: boolean };
 
@@ -71,6 +79,42 @@ export function templateRowValues(
   return withStartingStatus(sent, props, new Set([...Object.keys(props), ...Object.keys(values)]));
 }
 
+/** Whether the title of a row was written on its device: by itself, or as the cell it also is. */
+const titleWritten = ({ written }: StandardRow, properties: DatabaseProperty[]) =>
+  !!written && (written.includes("title") || properties.some(({ id, type }) => type === "title" && written.includes("p:" + id)));
+
+/** The cells of a template without those written on the row meanwhile. */
+function presetCells({ written }: StandardRow, props: unknown) {
+  const cells = { ...(props as Record<string, CellValue> | null) };
+  for (const field of written ?? []) if (field.startsWith("p:")) delete cells[field.slice(2)];
+  return cells;
+}
+
+/** What `withStandardRowCreation` copies of a template for a row that a device has already. All of it: undefined. */
+function partOf(db: DbLike, { written }: StandardRow, templateId: string): "frame" | "cells" | undefined {
+  if (!written) return undefined;
+  const template = db.select({ kind: pages.kind, pageType: pages.pageType }).from(pages).where(eq(pages.id, templateId)).get()!;
+  return isTypedPage(template) ? "cells" : written.includes(ROW_TEXT) ? "frame" : undefined;
+}
+
+/** The cells a row gets with its template, before it is there. */
+export function plannedRowValues(tx: DbLike, row: StandardRow & { templateId: string }, prepared: ReturnType<typeof prepareRow>) {
+  const template = tx.select({ props: pages.props }).from(pages).where(eq(pages.id, row.templateId)).get();
+  return templateRowValues(tx, row.userId, row.databaseId, prepared, presetCells(row, template?.props), prepared.values);
+}
+
+/** A row with the cells of its template, for when the rest of it can't be copied: without text, cover and files. */
+export function writeTemplateCells(tx: DbLike, row: StandardRow & { templateId: string }, id: string) {
+  const prepared = prepareRow(tx, { ...row, id });
+  const { properties } = prepared;
+  const values = plannedRowValues(tx, row, prepared);
+  for (const prop of properties) if (prop.type === "file" && !Object.hasOwn(prepared.values, prop.id)) delete values[prop.id];
+  checkRoleLinks(tx, row.databaseId, properties, id, values);
+  const title = row.title ?? (titleWritten(row, properties) ? undefined : findRowTemplate(tx, row.databaseId, row.templateId)?.title);
+  insertRow(tx, { ...row, id, title }, { ...prepared, values: { ...prepared.values, ...values } });
+  return id;
+}
+
 /** Stage optional template files, then use the same row write in the caller's transaction. */
 export async function withStandardRowCreation<T>(
   app: FastifyInstance,
@@ -101,6 +145,7 @@ export async function withStandardRowCreation<T>(
     rootId,
     position: nextPosition(db, database.workspaceId, databaseId),
     userId,
+    only: partOf(db, input, template.id),
     requireParent: (tx) => requireRowMaker(tx, userId, databaseId, input.whole).page,
     onFilesCopied: app.extractor.wake,
     onCreate(tx, copiedId) {
@@ -109,10 +154,10 @@ export async function withStandardRowCreation<T>(
       const prepared = prepareRow(tx, row);
       const { properties, values, title } = prepared;
       const copy = tx.select({ props: pages.props, title: pages.title }).from(pages).where(eq(pages.id, copiedId)).get()!;
-      const props = templateRowValues(tx, userId, databaseId, prepared, copy.props as Record<string, CellValue> | null, values);
+      const props = templateRowValues(tx, userId, databaseId, prepared, presetCells(input, copy.props), values);
       checkRoleLinks(tx, databaseId, properties, copiedId, props);
       tx.update(pages)
-        .set({ props, title: title ?? input.title ?? copy.title })
+        .set({ props, title: title ?? input.title ?? (titleWritten(input, properties) ? "" : copy.title) })
         .where(eq(pages.id, copiedId))
         .run();
       finishRow(tx, row, properties, props);

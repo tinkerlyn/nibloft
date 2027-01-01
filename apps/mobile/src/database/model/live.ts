@@ -27,7 +27,7 @@ export type LiveViewer = {
   lost: () => void;
 };
 type Outcome = "current" | "superseded" | "unavailable";
-type Copy = { selection: DatabaseSelection; viewers: Set<LiveViewer>; due: number; failures: number; misses: number };
+type Copy = { selection: DatabaseSelection; viewers: Set<LiveViewer>; due: number; failures: number; misses: number; again?: boolean };
 type Dependencies = {
   /** The app is in front, with a connection to the account's server. */
   ready: () => boolean;
@@ -84,6 +84,16 @@ export class LiveCopies {
       if (this.asking?.copy === watched) this.asking.controller.abort();
       this.schedule();
     };
+  }
+
+  /** Something of this database changed on the server just now: its copies are asked about at once, and then as before. */
+  soon(databaseId: string) {
+    for (const copy of this.copies.values()) {
+      if (copy.selection.databaseId !== databaseId || copy.failures || copy.misses) continue;
+      if (this.asking?.copy === copy) copy.again = true;
+      else copy.due = this.now();
+    }
+    this.schedule();
   }
 
   /** The app came to the front or left it, or the connection came or went: stop at once, or catch up once. */
@@ -143,7 +153,8 @@ export class LiveCopies {
     if (outcome === "current") {
       copy.failures = copy.misses = 0;
       const pause = Math.min(slowest, RESTRAINT * (at - started));
-      copy.due = at + Math.max(liveTiming.interval, liveTiming.spacing * this.copies.size, pause);
+      copy.due = copy.again ? at : at + Math.max(liveTiming.interval, liveTiming.spacing * this.copies.size, pause);
+      copy.again = false;
     } else if (controller.signal.aborted) copy.due = at;
     else if (failure !== undefined) copy.due = at + this.pauseAfter(failure, ++copy.failures);
     else if (outcome === "superseded" && ++copy.misses < maxMisses) copy.due = at + liveTiming.spacing;

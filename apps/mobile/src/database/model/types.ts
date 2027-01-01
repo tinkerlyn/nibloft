@@ -70,6 +70,7 @@ export type DatabaseTransport = {
   activity?(ask: { rowId: string; filter: ActivityFilter; cursor: string | null }, session: string, signal?: AbortSignal): Promise<ActivityPage>;
   /** The server advertises `operations.commands.rowPlace`: `row.setCells` takes a row's place in the manual order. */
   supportsRowPlace?(): boolean;
+  supportsRowTemplates?(): boolean;
   /** The server advertises `operations.commands.linkChanges`: a relation cell can be written as the links to add and to remove. */
   supportsLinkChanges?(): boolean;
   /** The server advertises `operations.database.itemKeys`: keys by project are set up and looked up from the device. */
