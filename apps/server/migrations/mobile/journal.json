@@ -40,5 +40,6 @@
   "0040_s24_comment_reactions",
   "0041_s25_push_kinds",
   "0042_s26_project_journal",
-  "0043_s27_single_items"
+  "0043_s27_single_items",
+  "0044_s28_database_copies"
 ]

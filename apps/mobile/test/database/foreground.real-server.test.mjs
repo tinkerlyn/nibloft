@@ -53,7 +53,8 @@ it("keeps the database editor grant for Date writes when the row also grants ful
   }
   const checkpoints = await replica.read("SELECT state->>'$.watermark.seq' AS seq FROM database_selections WHERE database_id = ?", [database.id]);
   expect(checkpoints).toHaveLength(2);
-  expect(checkpoints[0].seq).toBe(checkpoints[1].seq);
+  // Nothing changed between the two: the number tells which was loaded later.
+  expect(checkpoints[0].seq).not.toBe(checkpoints[1].seq);
   const window = await page.readRowWindow(row.id);
   expect((await direct.readRowWindow(row.id)).info.schema.role).toBe("full");
   await model.setCells(parent, row.id, { [property.id]: { start: "2026-10-25" } }, { checkAdvancedChoices: true });

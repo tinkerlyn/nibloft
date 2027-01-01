@@ -63,7 +63,10 @@ interface Checkpoint extends Environment {
   digestAt: number;
   mode: Mode;
   scope: Scope;
+  /** As the device has it: numbered for its person alone. */
   watermark: MobileDatabasePage["watermark"];
+  /** Where the clock of all databases stood, for the receipts of commands. An older checkpoint has it in its watermark. */
+  seq?: string;
   count: number;
   frameCount: number;
   /** Of the related databases, what `CanRead.grants` said: a share of some rows that ends is noticed too. */
@@ -113,6 +116,8 @@ const accessFailure = (error: unknown) => error instanceof HttpError && error.st
 const byteLength = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
 const throttled = (until: number, now: number) =>
   new HttpError(429, "too_many_requests", t("error.tooManyRequests"), { retryAfter: Math.max(1, Math.ceil((until - now) / 1000)) });
+
+const readAt = (checkpoint: Checkpoint) => checkpoint.seq ?? checkpoint.watermark.seq;
 
 function replyPage(checkpoint: Checkpoint, cursor: MobileDatabaseCursor, changes: MobileDatabaseChange[] = []): MobileDatabasePage {
   return {
@@ -256,7 +261,7 @@ export function createDatabaseStore(db: Db, secret: string, options: StoreOption
     principal: MobilePrincipal,
     selection: DatabaseSelection,
     scope: ReturnType<typeof selectionAccess>,
-    watermark: Checkpoint["watermark"],
+    generation: string,
     position: ReturnType<typeof versions.position>,
     now: number,
     mode: Mode,
@@ -400,7 +405,9 @@ export function createDatabaseStore(db: Db, secret: string, options: StoreOption
       digestAt,
       mode,
       scope: { role: scope.role, canEditViews: scope.canEditViews },
-      watermark,
+      // A device orders its copies of the same rows by this number. Without operations nothing is sent, and it stays.
+      watermark: previous && !operations.length ? previous.checkpoint.watermark : { incarnation: generation, seq: versions.nextCopy(principal.user.id) },
+      seq: position.seq,
       count: operations.length,
       frameCount,
       permissions: recorded,
@@ -443,7 +450,6 @@ export function createDatabaseStore(db: Db, secret: string, options: StoreOption
       const catalog = versions.clock();
       const generation = catalog.incarnation;
       const position = versions.position();
-      const watermark = { incarnation: generation, seq: position.seq };
       const selectionKey = createHash("sha256").update(JSON.stringify(selection)).digest("base64url");
       const key: [string, string] = [principal.sessionId, selectionKey];
       const codec = catalogCursors(JSON.stringify([secret, "database", selection]));
@@ -459,7 +465,7 @@ export function createDatabaseStore(db: Db, secret: string, options: StoreOption
         const actor = { userId: principal.user.id, sessionId: principal.sessionId, incarnation: generation };
         return propertyRevisions({ tx, actor, revisions: createRevisions(actor, secret) }, selection.databaseId);
       }
-      function finish(page: MobileDatabasePage, checkpoint: Checkpoint, changed?: Proofs, seq = checkpoint.watermark.seq) {
+      function finish(page: MobileDatabasePage, checkpoint: Checkpoint, changed?: Proofs, seq = readAt(checkpoint)) {
         const final = withReceipts(page, seq);
         if (page.more) return final;
         const proofs = (provesProperties && currentProofs(checkpoint)) || changed;
@@ -487,7 +493,7 @@ export function createDatabaseStore(db: Db, secret: string, options: StoreOption
         }
         if (!checkpoint) throw reset("projection_unavailable", generation);
         if (after > checkpoint.count) throw invalid();
-        if (BigInt(checkpoint.watermark.seq) > BigInt(position.seq)) throw reset("cursor_ahead", generation);
+        if (BigInt(readAt(checkpoint)) > BigInt(position.seq)) throw reset("cursor_ahead", generation);
       }
 
       let scope: ReturnType<typeof selectionAccess>;
@@ -595,7 +601,7 @@ export function createDatabaseStore(db: Db, secret: string, options: StoreOption
               if (batch) batch.checkpoint = advanced;
               return finish(replyPage(advanced, cursor!), advanced, undefined, position.seq);
             }
-            const built = build(tx, principal, selection, scope, watermark, position, now, mode, key, { checkpoint, id: applied });
+            const built = build(tx, principal, selection, scope, generation, position, now, mode, key, { checkpoint, id: applied });
             observeMobileWatermark(db, catalog);
             if (!built.checkpoint.count) {
               // Wire frames stayed equal. Advance the head, including any metadata-only changes, without publishing a new cursor.
@@ -616,7 +622,7 @@ export function createDatabaseStore(db: Db, secret: string, options: StoreOption
           after = 0;
         }
       } else {
-        batch = build(tx, principal, selection, scope, watermark, position, now, mode, key);
+        batch = build(tx, principal, selection, scope, generation, position, now, mode, key);
         observeMobileWatermark(db, catalog);
         id = cache(batch);
       }

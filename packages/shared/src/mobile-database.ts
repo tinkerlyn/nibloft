@@ -199,6 +199,7 @@ export function mobileViewMembershipBasis(config: Pick<DatabaseViewInfo["config"
 /** The ETag of a membership reply: its views' revisions in request order. */
 export const mobileDatabaseMembershipTag = (revisions: readonly string[]) => `"${revisions.join(".")}"`;
 
+/** Which of two copies is newer: `seq` counts what this person's devices were sent, and only says something beside another of theirs. */
 export interface MobileDatabaseWatermark {
   incarnation: string;
   seq: string;
