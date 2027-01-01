@@ -76,6 +76,7 @@ export default {
     eas: { projectId: "24abf76e-158a-41bd-b253-bb47f3bdfabc" },
   },
   ios: {
+    icon: "./assets/icon.png",
     bundleIdentifier,
     ...(push && { entitlements: { "aps-environment": environment === "sandbox" ? "development" : "production" } }),
     buildNumber: process.env.NIBLOFT_IOS_BUILD_NUMBER || "1",
