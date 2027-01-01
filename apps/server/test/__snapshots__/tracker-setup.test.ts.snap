@@ -1,0 +1,120 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`a new tracker > with other answers: general, points, true, true, true 1`] = `
+{
+  "estimate": "Points",
+  "parts": [
+    "items",
+    "projects",
+    "sprints",
+    "releases",
+  ],
+  "roadmap": true,
+  "views": [
+    "Board",
+    "Sprint planning",
+    "My items",
+    "Calendar",
+    "By project",
+    "All",
+  ],
+}
+`;
+
+exports[`a new tracker > with other answers: general, undefined, undefined, undefined, undefined 1`] = `
+{
+  "estimate": undefined,
+  "parts": [
+    "items",
+    "projects",
+  ],
+  "roadmap": false,
+  "views": [
+    "Board",
+    "My items",
+    "Calendar",
+    "By project",
+    "All",
+  ],
+}
+`;
+
+exports[`a new tracker > with other answers: product, hours, true, true, true 1`] = `
+{
+  "estimate": "Hours",
+  "parts": [
+    "items",
+    "projects",
+    "sprints",
+    "releases",
+  ],
+  "roadmap": true,
+  "views": [
+    "Board",
+    "Backlog",
+    "Sprint planning",
+    "My items",
+    "By release",
+    "By project",
+    "All",
+  ],
+}
+`;
+
+exports[`a new tracker > with other answers: product, undefined, undefined, undefined, undefined 1`] = `
+{
+  "estimate": "Size",
+  "parts": [
+    "items",
+    "projects",
+    "releases",
+  ],
+  "roadmap": false,
+  "views": [
+    "Board",
+    "Backlog",
+    "My items",
+    "By release",
+    "By project",
+    "All",
+  ],
+}
+`;
+
+exports[`a new tracker > with other answers: software, none, true, false, undefined 1`] = `
+{
+  "estimate": undefined,
+  "parts": [
+    "items",
+    "projects",
+    "sprints",
+  ],
+  "roadmap": false,
+  "views": [
+    "Board",
+    "Backlog",
+    "Sprint planning",
+    "My items",
+    "By project",
+    "All",
+  ],
+}
+`;
+
+exports[`a new tracker > with other answers: software, sizes, false, false, true 1`] = `
+{
+  "estimate": "Size",
+  "parts": [
+    "items",
+    "projects",
+  ],
+  "roadmap": false,
+  "views": [
+    "Board",
+    "Backlog",
+    "My items",
+    "By project",
+    "All",
+  ],
+}
+`;

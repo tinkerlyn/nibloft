@@ -187,7 +187,7 @@ const lasting = () => [shown.all().find(({ nodeName }) => nodeName === "TEXTAREA
 it("has the header, the text and both columns as the layout says, with the title above all of it", async () => {
   const side = [list("Beside", "due")];
   await open(arrange([list("Main", "state")], side, { pinned: ["notes", "state"] }));
-  const main = ["title notes", "title state", "main state", "TEXT", "backlinks", "activity", "side due", "side notes"];
+  const main = ["title notes", "title state", "main state", "TEXT", "backlinks", "activity", "side due"];
   expect(order()).toEqual(["cover", "icon", "TITLE", ...main]);
   const [title, text] = lasting();
   const moves = [title!.moves, text!.moves];
@@ -199,7 +199,8 @@ it("has the header, the text and both columns as the layout says, with the title
   ];
   for (const [header, above] of looks) {
     await save(arrange([list("Main", "state")], side, header));
-    expect(order()).toEqual([...above, ...main.slice(2)]);
+    // No longer under the title, the notes are among those without a section.
+    expect(order()).toEqual([...above, ...main.slice(2), "side notes"]);
   }
   await save(null);
   expect(order()).toEqual(["cover", "icon", "TITLE", ...ids.map((id) => `main ${id}`), "TEXT", "backlinks", "activity"]);

@@ -132,6 +132,12 @@ function rereadActivity(qc: QueryClient, databaseId: string) {
     void reread(qc, queryKey);
 }
 
+/** How much of a project, a sprint or a release is done (trackers/Progress.tsx), on screen: of one's own changes too, as the server counts. */
+function rereadProgress(qc: QueryClient, databaseId: string) {
+  const counts = ({ state }: { state: { data: unknown } }) => (state.data as { databaseId: string } | null | undefined)?.databaseId === databaseId;
+  for (const { queryKey } of qc.getQueryCache().findAll({ queryKey: ["tracker-progress"], type: "active", predicate: counts })) void reread(qc, queryKey);
+}
+
 export const refreshSharingViews = (qc: QueryClient) =>
   Promise.all([
     qc.resetQueries({ queryKey: teamDirectoryKey }),
@@ -153,6 +159,7 @@ export function refreshGrantAccess(qc: QueryClient) {
     qc.invalidateQueries({ queryKey: ["database"] }),
     qc.invalidateQueries({ queryKey: ["database-row"] }),
     qc.resetQueries({ queryKey: ["activity"] }),
+    qc.invalidateQueries({ queryKey: ["tracker-progress"] }),
     qc.resetQueries({ queryKey: ["page-files"] }),
     qc.invalidateQueries({ queryKey: ["page-links"] }),
     qc.invalidateQueries({ queryKey: ["web-links"] }),
@@ -283,6 +290,7 @@ export function useLiveEvents(signedIn: boolean, accountId?: string) {
         rereadActivity(qc, event.pageId);
         // The same of a linked item.
         void reread(qc, ["page-links"]);
+        rereadProgress(qc, event.pageId);
         // Of one's own changes too: only the database shows them already.
         for (const { queryKey } of qc.getQueryCache().findAll({ predicate: linksToRowsOf(event.pageId) })) void reread(qc, queryKey);
       } else if (event.type === "presentation") {

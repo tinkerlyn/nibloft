@@ -1,6 +1,7 @@
 import { createElement, lazy, useEffect, useState, type ComponentType } from "react";
-import type { LucideIcon } from "lucide-react";
-import type { PublicUser } from "@nibloft/shared";
+import { Compass, type LucideIcon } from "lucide-react";
+import { t, type PublicUser } from "@nibloft/shared";
+import type { PRODUCT_MANAGEMENT } from "@nibloft/shared/trackers";
 import { featureOn, featureOnAnywhere } from "./features";
 import { moduleOn } from "./modules";
 
@@ -136,8 +137,20 @@ export interface FeaturePlace {
   Screen: ComponentType<{ workspaceId: string }>;
 }
 
-/** The places of all features. They show in the sidebar under their space and in the command palette. None so far. */
-export const featurePlaces: FeaturePlace[] = [];
+const TRACKERS_IN: typeof PRODUCT_MANAGEMENT = "product_management";
+const trackersPage = code(() => import("../trackers/TrackersPage"));
+
+/** The places of all features. They show in the sidebar under their space and in the command palette. */
+export const featurePlaces: FeaturePlace[] = [
+  {
+    feature: TRACKERS_IN,
+    path: "trackers",
+    title: () => t("trackers.title"),
+    icon: Compass,
+    part: trackersPage,
+    Screen: screen(trackersPage, (m) => m.TrackersPage),
+  },
+];
 
 /** Something a feature draws inside one of the app's places. */
 export interface FeaturePart<P> {
@@ -171,7 +184,15 @@ export interface SpaceProps {
   spaceName: string;
 }
 
-export const featureSections: FeatureSection[] = [];
+export const featureSections: FeatureSection[] = [
+  {
+    feature: TRACKERS_IN,
+    name: "progress",
+    title: () => t("trackerSetup.progress"),
+    prints: true,
+    part: code(() => import("../trackers/Progress").then((m) => m.Progress)),
+  },
+];
 export const featureTaskGroups: FeaturePart<SpaceProps>[] = [];
 export const featureWidgets: FeaturePart<SpaceProps>[] = [];
 

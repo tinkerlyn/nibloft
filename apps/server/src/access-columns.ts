@@ -8,6 +8,9 @@ import { notFound } from "./http.js";
 import { getPageRole, partialDatabases, requirePageRole } from "./permissions.js";
 import { requireDatabase, requireRow } from "./row-creation.js";
 
+/** Whether access can follow a relation on this server: single projects can be shared then. */
+export const canShareProjects = () => partialDatabases.on;
+
 /**
  * Lets access to the rows of a database follow one of its relations: whoever has a share of the row a relation points to
  * gets access to the rows that point there (`effective_page_access`). With null, access no longer follows any.

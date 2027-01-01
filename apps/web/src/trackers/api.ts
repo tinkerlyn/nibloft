@@ -1,9 +1,12 @@
+import type { PublicLinkInfo } from "@nibloft/shared";
 import { PRODUCT_MANAGEMENT, type TrackerDatabaseInfo, type TrackerInfo } from "@nibloft/shared/trackers";
-import { useQuery } from "@tanstack/react-query";
+import type { PartProgress, StartSetup, TrackerSetupInfo } from "@nibloft/shared/tracker-setup";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, ApiError } from "../lib/api";
 
 /** The routes of the feature "Product management" (apps/server/src/product-management.ts). */
 export const TRACKERS = "trackers";
+const PROGRESS = "tracker-progress";
 export const path = (rest: string) => `/features/${PRODUCT_MANAGEMENT}${rest}`;
 
 export const useTrackers = (workspaceId: string) =>
@@ -32,3 +35,57 @@ export const useTrackerDatabase = (databaseId: string): TrackerDatabaseInfo | nu
     refetchOnMount: "always",
     retry: false,
   }).data;
+
+// --- Setting one up ---
+
+const setupsKey = (workspaceId: string) => [TRACKERS, "setups", workspaceId];
+
+/** Setups with something left to do. For owners of the space only: nobody else is told. */
+export const useSetups = (workspaceId: string, owner: boolean) =>
+  useQuery({
+    queryKey: setupsKey(workspaceId),
+    queryFn: async () => (await api<{ setups: TrackerSetupInfo[] }>(path(`/spaces/${workspaceId}/setups`))).setups,
+    enabled: owner,
+    refetchOnMount: "always",
+  });
+
+/** The public link of the page a new tracker is to go below. For owners of the space; none without a page. */
+export const usePublicLink = (pageId: string) =>
+  useQuery({
+    queryKey: ["public-link", pageId],
+    queryFn: async () => (await api<{ link: PublicLinkInfo | null }>(`/pages/${pageId}/public-link`)).link,
+    enabled: !!pageId,
+    refetchOnMount: "always",
+    retry: false,
+    gcTime: 0,
+  });
+
+/** Starts a setup, goes on with one, or forgets it. The answer says how far it came: one that stops isn't an error of the request. */
+export function useSetup(workspaceId: string) {
+  const qc = useQueryClient();
+  const settled = () =>
+    Promise.all([
+      qc.invalidateQueries({ queryKey: [TRACKERS] }),
+      // Also without the stream that tells of changes: the new pages are in the sidebar.
+      qc.invalidateQueries({ queryKey: ["pages", workspaceId] }),
+      qc.invalidateQueries({ queryKey: ["databases"] }),
+    ]);
+  const start = useMutation({
+    mutationFn: async (body: StartSetup) => (await api<{ setup: TrackerSetupInfo }>(path(`/spaces/${workspaceId}/setups`), { method: "POST", body })).setup,
+    onSettled: settled,
+  });
+  const goOn = useMutation({
+    mutationFn: async (id: string) => (await api<{ setup: TrackerSetupInfo }>(path(`/setups/${id}/continue`), { method: "POST" })).setup,
+    onSettled: settled,
+  });
+  const forget = useMutation({ mutationFn: (id: string) => api(path(`/setups/${id}`), { method: "DELETE" }), onSettled: settled });
+  return { start, goOn, forget };
+}
+
+/** How much is done of a project, a sprint or a release. Read again when items change (lib/live.ts). */
+export const useProgress = (pageId: string) =>
+  useQuery({
+    queryKey: [PROGRESS, pageId],
+    queryFn: async () => (await api<{ progress: PartProgress | null }>(path(`/progress/${pageId}`))).progress,
+    refetchOnMount: "always",
+  });

@@ -922,6 +922,12 @@ export const aside: Record<string, string[]> = {
     "PUT /api/features/product_management/trackers/:trackerId/columns",
     "GET /api/features/product_management/databases/:databaseId",
   ),
+  "Setting up a tracker, for the owners of its space (tracker-setup-rights.test.ts)": routes(
+    "GET, POST /api/features/product_management/spaces/:spaceId/setups",
+    "POST /api/features/product_management/setups/:setupId/continue",
+    "DELETE /api/features/product_management/setups/:setupId",
+  ),
+  "Numbers of the items that the reader may read (tracker-setup-rights.test.ts)": routes("GET /api/features/product_management/progress/:pageId"),
   "Whether a feature is on for a page, to whoever can read the page (space-features.test.ts)": routes("GET /api/features/product_management/on/:pageId"),
   "The app itself": routes(
     "GET /api/branding",

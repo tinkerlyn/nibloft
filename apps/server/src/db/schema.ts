@@ -13,9 +13,10 @@ import {
   text,
   uniqueIndex,
 } from "drizzle-orm/sqlite-core";
-import type { CoverCredit, FeatureNoticePrefs, ReactionSign, WatchNoticeKind, WatchPrefs, WatchReason } from "@nibloft/shared";
+import type { CoverCredit, FeatureNoticePrefs, Locale, ReactionSign, WatchNoticeKind, WatchPrefs, WatchReason } from "@nibloft/shared";
 import type { PresentationDocument } from "@nibloft/shared/presentation";
 import type { EndedBy, TrackerMeaning } from "@nibloft/shared/trackers";
+import type { SetupKind, SetupStepName, SetupStepState } from "@nibloft/shared/tracker-setup";
 import type { ProseMirrorNode } from "../collab.js";
 import type { HistoryRetentionPreview } from "../history-retention.js";
 import type { NoticeContent } from "../notices.js";
@@ -1127,6 +1128,30 @@ export const trackerDatabases = sqliteTable(
     ended: text("ended", { mode: "json" }).$type<Partial<Record<TrackerMeaning, { name: string; by: EndedBy }>>>().notNull().default({}),
   },
   (t) => [uniqueIndex("tracker_databases_part_idx").on(t.trackerId, t.part)],
+);
+
+/** Setups of trackers, with what each has done so far (tracker-setup.ts): what was interrupted goes on from there. */
+export const trackerSetups = sqliteTable(
+  "tracker_setups",
+  {
+    /** Made by whoever starts it. The ids of everything it creates follow from it. */
+    id: text("id").primaryKey(),
+    workspaceId: text("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    /** Which plan of steps it follows. */
+    kind: text("kind").$type<SetupKind>().notNull(),
+    /** As that plan understands them. */
+    answers: text("answers", { mode: "json" }).$type<unknown>().notNull(),
+    /** The language of who started it: what it creates is named in it, whoever continues. */
+    locale: text("locale").$type<Locale>().notNull(),
+    steps: text("steps", { mode: "json" }).$type<{ name: SetupStepName; state: SetupStepState }[]>().notNull(),
+    failed: text("failed", { mode: "json" }).$type<{ step: SetupStepName; message: string }>(),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (t) => [index("tracker_setups_workspace_idx").on(t.workspaceId)],
 );
 
 /** What a plugin keeps for one user (e.g. their account on another service), encrypted. */

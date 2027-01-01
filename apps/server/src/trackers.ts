@@ -182,6 +182,13 @@ const columnsInfo = (tracker: Tracker, found: ResolvedPart): TrackerPartInfo["co
     return { meaning, ...(column && { column: named(column) }), ...(pause && { pause }), fitting: fittingColumns(tracker, found, wanted).map(named) };
   });
 
+/** What a tracker is called: as the page that its work items are on, or else as these. For who can read them. */
+function titleOf(db: DbLike, userId: string, { databaseId, title, pause }: ResolvedPart): string {
+  const above = pause?.reason === "moved" ? null : getPageMeta(db, databaseId)?.parentId;
+  const page = above && getPageRole(db, userId, above) ? getPageMeta(db, above) : undefined;
+  return (page?.kind === "page" && page.title) || title;
+}
+
 /** A tracker for somebody who has a role on its databases; nothing for anybody else. */
 export function trackerInfo(db: DbLike, userId: string, tracker: Tracker): TrackerInfo | undefined {
   const { id, parts } = tracker;
@@ -190,7 +197,7 @@ export function trackerInfo(db: DbLike, userId: string, tracker: Tracker): Track
   const { items } = parts;
   return {
     id,
-    title: items?.title ?? "",
+    title: items ? titleOf(db, userId, items) : "",
     taskList: !!items && !!taskColumns(items),
     parts: TRACKER_PARTS.map((part): TrackerPartInfo => {
       const found = parts[part];
@@ -213,14 +220,13 @@ export function trackerDatabaseInfo(db: DbLike, userId: string, databaseId: stri
     const hidden = other && !getPageRole(db, userId, other.databaseId, { includeTrashed: true });
     return { ...column, ...(pause && { pause: hidden ? { part: pause.part, reason: "no_database" } : pause }) };
   };
-  return { part, ...(items && getPageRole(db, userId, items.databaseId) && { title: items.title }), columns: columnsInfo(tracker, found).map(told) };
+  return { part, ...(items && getPageRole(db, userId, items.databaseId) && { title: titleOf(db, userId, items) }), columns: columnsInfo(tracker, found).map(told) };
 }
 
 // --- Changes, each in a transaction of the caller -------------------------------------------------
 
 /** Makes a tracker of these databases. The caller has asked for the rights on them. */
-export function createTracker(tx: DbLike, workspaceId: string, databases: TrackerDatabases): string {
-  const id = randomUUID();
+export function createTracker(tx: DbLike, workspaceId: string, databases: TrackerDatabases, id: string = randomUUID()): string {
   tx.insert(trackers).values({ id, workspaceId }).run();
   setTrackerDatabases(tx, id, databases);
   return id;

@@ -301,13 +301,13 @@ it("pins properties under the title, in the order chosen, as long as nothing hid
   const due = { Due: { start: "2026-01-01" } };
   expect(drawn({ Project: "web", ...due })).toEqual([
     ["Browser", "Due", "Project", "New"],
-    ["# Plan", "Project", "Due", "# Web", "Browser", "# More", "New"],
+    ["# Plan", "Project", "Due", "# Web", "Browser"],
     "1",
   ]);
   // Its condition isn't met, or it is empty where its section shows it only when filled: neither here nor there.
-  expect(drawn({ Project: "app", Browser: "kept" })).toEqual([["Project", "New"], ["# Plan", "Project", "# More", "New"], "3"]);
+  expect(drawn({ Project: "app", Browser: "kept" })).toEqual([["Project", "New"], ["# Plan", "Project"], "3"]);
   // The page itself shows only what has a value.
-  expect(drawn({ Project: "web", New: "x" }, "filled")).toEqual([["Project", "New"], ["# Plan", "Project", "# More", "New"], "2"]);
+  expect(drawn({ Project: "web", New: "x" }, "filled")).toEqual([["Project", "New"], ["# Plan", "Project"], "2"]);
   // A condition on the whole section holds for the header too.
   const whole = structuredClone(arranged);
   Object.assign(whole.layouts[0]!.tabs[0]!.main[0]!, { when: web });

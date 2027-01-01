@@ -550,6 +550,19 @@ const inTabs = () =>
   ]);
 const said = () => text(must(items, having("aria-live", "polite"), "live"));
 
+it("calls the section of a feature by its name, and that of a plugin by the plugin", () => {
+  const document = stored("Plan");
+  const filled = (id: string, pluginId: string) => ({ id, kind: "plugin", title: "", folded: false, pluginId, name: "progress", fallback: "" });
+  document.layouts[0]!.tabs[0]!.main.push(filled("ours", "product_management") as never, filled("theirs", "weather") as never);
+  forget();
+  kept({ version: 1, document });
+  redraw();
+  const names = findAll(items, having("aria-label", "Name of the section")).map(({ props }) => props.placeholder);
+  expect(names.slice(-2)).toEqual(["Progress", "weather"]);
+  expect(text(items)).toContain("Filled by the plugin “weather”.");
+  expect(text(items)).not.toContain("product_management");
+});
+
 it("gives the page tabs, names and orders them, and moves sections between them and their columns", async () => {
   forget();
   kept({ version: 1, document: stored("Plan") });

@@ -191,16 +191,26 @@ export function purgeOrphanViews(db: Db, now = Date.now()): number {
   return db.$client.prepare(`DELETE FROM database_views WHERE orphaned_at IS NOT NULL AND orphaned_at < ?`).run(now - ORPHAN_VIEW_DAYS * 86_400_000).changes;
 }
 
-/** Creates the page holding the database, its title column and a first table view. */
-export function createDatabase(db: Db, input: { workspaceId: string; parentId: string | null; title: string; position: number; userId: string }) {
+/**
+ * Creates the page holding the database, its title column and a first table view. `bare`, for what makes its own columns and
+ * views: under this id, and with the title column alone, under this name.
+ */
+export function createDatabase(
+  db: DbLike,
+  input: { workspaceId: string; parentId: string | null; title: string; position: number; userId: string; bare?: { id: string; icon: string; titleId: string; titleName: string } },
+) {
   const parent = input.parentId ? getPageMeta(db, input.parentId) : undefined;
   if (parent) assertMayHaveChildren(parent);
   return db.transaction((tx) => {
-    const id = randomUUID();
+    const { bare } = input;
+    const id = bare?.id ?? randomUUID();
     tx.insert(pages)
-      .values({ id, kind: "database", workspaceId: input.workspaceId, parentId: input.parentId, title: input.title, position: input.position, createdBy: input.userId })
+      .values({ id, kind: "database", workspaceId: input.workspaceId, parentId: input.parentId, title: input.title, icon: bare?.icon, position: input.position, createdBy: input.userId })
       .run();
-    tx.insert(databaseProperties).values({ id: randomUUID(), databaseId: id, name: t("database.defaultTitle"), type: "title", position: 0 }).run();
+    tx.insert(databaseProperties)
+      .values({ id: bare?.titleId ?? randomUUID(), databaseId: id, name: bare?.titleName ?? t("database.defaultTitle"), type: "title", position: 0 })
+      .run();
+    if (bare) return id;
     tx.insert(databaseProperties).values({ id: randomUUID(), databaseId: id, name: t("database.defaultTags"), type: "multi_select", config: { options: [] }, position: 1 }).run();
     tx.insert(databaseViews).values({ id: randomUUID(), databaseId: id, name: t("view.defaultTable"), type: "table", position: 0 }).run();
     return id;
