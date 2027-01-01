@@ -2,7 +2,7 @@ import { Extension, getChangedRanges, type Editor } from "@tiptap/core";
 import type { Node as PMNode } from "@tiptap/pm/model";
 import type { EditorState, Transaction } from "@tiptap/pm/state";
 import { absolutePositionToRelativePosition, relativePositionToAbsolutePosition, ySyncPluginKey, yUndoPluginKey } from "@tiptap/y-tiptap";
-import type { RelativePosition, UndoManager, XmlFragment, Doc } from "yjs";
+import { createRelativePositionFromJSON, type RelativePosition, type UndoManager, type XmlFragment, type Doc } from "yjs";
 import { LINK_LOOKUP_MAX, type KeyedItem } from "@nibloft/shared";
 import { NOT_AN_EDIT } from "./blockAttrs";
 
@@ -74,6 +74,28 @@ function placeOf(state: EditorState, anchor: RelativePosition | null): number | 
   return pos === null ? null : pos - 1;
 }
 
+/** Who else has the text open, as its connection tells: where their cursors are. */
+export interface Awareness {
+  getStates: () => Map<number, { cursor?: { anchor: unknown; head: unknown } | null }>;
+  on: (event: "change", run: () => void) => void;
+  off: (event: "change", run: () => void) => void;
+}
+
+/**
+ * Whether somebody else's cursor is in this block of text, or what they selected reaches into it. One that can't be found
+ * may be there.
+ */
+function othersIn(state: EditorState, awareness: Awareness | null | undefined, start: number, end: number): boolean {
+  const b = binding(state);
+  if (!b || !awareness) return false;
+  const place = (at: unknown) => relativePositionToAbsolutePosition(b.doc, b.type, createRelativePositionFromJSON(at), b.mapping);
+  return [...awareness.getStates()].some(([client, { cursor }]) => {
+    if (client === b.doc.clientID || !cursor) return false;
+    const [anchor, head] = [place(cursor.anchor), place(cursor.head)];
+    return anchor === null || head === null || (Math.min(anchor, head) <= end && Math.max(anchor, head) >= start);
+  });
+}
+
 export interface KeyLinkOptions {
   /** The page of the text: an item isn't linked to itself. */
   pageId: string;
@@ -81,6 +103,7 @@ export interface KeyLinkOptions {
   find: (keys: string[]) => Promise<KeyedItem[]>;
   /** Called before their links are put in. */
   onFound: (items: KeyedItem[]) => void;
+  awareness?: Awareness | null;
 }
 
 interface Turned {
@@ -92,23 +115,30 @@ interface Turned {
 interface Place {
   key: string;
   anchor: RelativePosition | null;
+  /** What the key names, once that is known. */
+  item?: KeyedItem;
 }
 
 interface KeyLinkStorage {
   turned: Turned[];
-  /** Asked for, with no answer yet. */
-  waiting: Set<Place[]>;
+  /** Asked for, with no answer yet; or to become a link when nobody else is in the paragraph any more. */
+  waiting: Set<Place>;
   /** Turned back into text, and where. */
   kept: Place[];
   /** The text before the last change that came from Yjs: an undo, or somebody else's. */
   before: PMNode | null;
   release?: () => void;
+  leave?: () => void;
 }
 
 /**
  * Keys written in a text (WEB-12) become links once they name an item that the writer can read. It is a step of its own in
  * the undo history: undo, or Backspace right after the link, gives the text back, which then stays text. All other keys stay
  * as they are, without a word on whether there is such an item.
+ *
+ * A link cuts the text of its paragraph in two, for which Yjs writes the second part anew: what somebody else is typing there
+ * at that moment would be lost or end up elsewhere. So a key waits while another person's cursor is in its paragraph. What they
+ * typed in a browser arrives before the word that their cursor has left.
  */
 export const KeyLinks = Extension.create<KeyLinkOptions, KeyLinkStorage>({
   name: "keyLinks",
@@ -120,41 +150,59 @@ export const KeyLinks = Extension.create<KeyLinkOptions, KeyLinkStorage>({
   addStorage() {
     return { turned: [], waiting: new Set(), kept: [], before: null };
   },
+  onCreate() {
+    const { editor, storage, options } = this;
+    const { awareness } = options;
+    if (!awareness) return;
+    let soon: ReturnType<typeof setTimeout> | undefined;
+    // Each move of a cursor comes here, one's own too, which may be in the middle of a change of the text.
+    const moved = () => {
+      if (!storage.waiting.size) return;
+      soon ??= setTimeout(() =>
+        whenComposed(editor, () => {
+          soon = undefined;
+          turn(editor, storage, awareness);
+        }),
+      );
+    };
+    awareness.on("change", moved);
+    storage.leave = () => {
+      clearTimeout(soon);
+      awareness.off("change", moved);
+    };
+  },
   onTransaction({ editor, transaction: tr }) {
     if (tr.getMeta(ySyncPluginKey)?.isChangeOrigin) {
       if (tr.docChanged) this.storage.before = tr.before;
       return;
     }
     if (!editor.isEditable) return;
-    const written = finishedKeys(tr).filter(
-      ({ key, from }) => !this.storage.kept.some((kept) => kept.key === key && placeOf(editor.state, kept.anchor) === from),
-    );
+    const written = finishedKeys(tr).filter((key) => !isKept(editor.state, this.storage, key));
     if (!written.length) return;
-    const places = written.map(({ key, from }) => ({ key, anchor: anchorAt(editor.state, from) }));
-    const keys = [...new Set(places.map(({ key }) => key))];
     const { waiting } = this.storage;
-    waiting.add(places);
-    let answers = Math.ceil(keys.length / LINK_LOOKUP_MAX);
-    const answered = () => void (--answers || waiting.delete(places));
+    const places = written.map(({ key, from }): Place => ({ key, anchor: anchorAt(editor.state, from) }));
+    for (const place of places) waiting.add(place);
+    const keys = [...new Set(places.map(({ key }) => key))];
     for (let i = 0; i < keys.length; i += LINK_LOOKUP_MAX) {
       const asked = keys.slice(i, i + LINK_LOOKUP_MAX);
-      this.options.find(asked).then(
-        (items) => {
-          const found = new Map(items.filter(({ page }) => page.id !== this.options.pageId).map((item) => [item.asked, item]));
-          if (!found.size) return answered();
-          this.options.onFound([...found.values()]);
-          whenComposed(editor, () => {
-            turn(editor, this.storage, places, found);
-            answered();
-          });
-        },
-        // Offline, or refused: it stays text.
-        answered,
-      );
+      const answered = (items: KeyedItem[]) => {
+        const found = new Map(items.filter(({ page }) => page.id !== this.options.pageId).map((item) => [item.asked, item]));
+        for (const place of places)
+          if (asked.includes(place.key)) {
+            place.item = found.get(place.key);
+            if (!place.item) waiting.delete(place);
+          }
+        if (!found.size) return;
+        this.options.onFound([...found.values()]);
+        whenComposed(editor, () => turn(editor, this.storage, this.options.awareness));
+      };
+      // Offline, or refused: it stays text.
+      this.options.find(asked).then(answered, () => answered([]));
     }
   },
   onDestroy() {
     this.storage.release?.();
+    this.storage.leave?.();
   },
   addKeyboardShortcuts() {
     return {
@@ -169,6 +217,10 @@ export const KeyLinks = Extension.create<KeyLinkOptions, KeyLinkStorage>({
   },
 });
 
+/** Turned back into text by its writer. */
+const isKept = (state: EditorState, storage: KeyLinkStorage, { key, from }: WrittenKey) =>
+  storage.kept.some((kept) => kept.key === key && placeOf(state, kept.anchor) === from);
+
 const undoOf = (editor: Editor): UndoManager | undefined => yUndoPluginKey.getState(editor.state)?.undoManager;
 
 /** Changing the text while a word is being composed (accents, phone keyboards) would interrupt it. */
@@ -178,30 +230,33 @@ export function whenComposed(editor: Editor, run: () => void) {
   editor.view.dom.addEventListener("compositionend", () => setTimeout(() => whenComposed(editor, run), 50), { once: true });
 }
 
-function turn(editor: Editor, storage: KeyLinkStorage, places: Place[], found: Map<string, KeyedItem>) {
+/** Makes links of the keys that name an item, but for those in a paragraph where somebody else is. */
+function turn(editor: Editor, storage: KeyLinkStorage, awareness: Awareness | null | undefined) {
   if (editor.isDestroyed || !editor.isEditable) return;
   const { state } = editor;
   const link = state.schema.nodes.pageLink!;
   const tr = state.tr;
   const keys: string[] = [];
-  const spots = places.flatMap(({ key, anchor }) => {
-    const from = placeOf(state, anchor);
-    return found.has(key) && from !== null && from > 0 && from < state.doc.content.size ? [{ key, from }] : [];
-  });
+  const spots = [...storage.waiting].flatMap((place) => (place.item ? [{ place, item: place.item, from: placeOf(state, place.anchor) ?? 0 }] : []));
   // The last first: those before it stay where they are.
-  for (const { key, from } of spots.sort((a, b) => b.from - a.from)) {
-    const $from = state.doc.resolve(from);
+  let last = Infinity;
+  for (const { place, item, from } of spots.sort((a, b) => b.from - a.from)) {
+    const $from = from > 0 && from < state.doc.content.size ? state.doc.resolve(from) : null;
     // Only what is still the same key: somebody may have gone on writing.
-    const written = $from.parent.isTextblock && keysIn($from.parent, $from.start()).find((k) => k.from === from && k.key === key);
-    if (!written || !$from.parent.canReplaceWith($from.index(), $from.index(), link)) continue;
-    tr.replaceWith(from, written.to, link.create({ pageId: found.get(key)!.page.id }, null, $from.marksAcross(state.doc.resolve(written.to)) ?? undefined));
-    keys.push(key);
+    const written = $from?.parent.isTextblock && keysIn($from.parent, $from.start()).find((k) => k.from === from && k.key === place.key);
+    if ($from && written && othersIn(state, awareness, $from.start(), $from.end())) continue;
+    storage.waiting.delete(place);
+    // Waiting twice when the character after it was typed again.
+    if (!$from || !written || from === last || isKept(state, storage, written) || !$from.parent.canReplaceWith($from.index(), $from.index(), link)) continue;
+    tr.replaceWith(from, written.to, link.create({ pageId: item.page.id }, null, $from.marksAcross(state.doc.resolve(written.to)) ?? undefined));
+    keys.push(place.key);
+    last = from;
   }
   if (!keys.length) return;
   const undo = undoOf(editor);
   undo?.stopCapturing();
   // A link splits the text in Yjs: what comes after it is written anew, and the anchors there are lost.
-  const others = [...storage.kept, ...[...storage.waiting].flat()].map((place) => ({ place, at: placeOf(state, place.anchor) }));
+  const others = [...storage.kept, ...storage.waiting].map((place) => ({ place, at: placeOf(state, place.anchor) }));
   editor.view.dispatch(tr.setMeta("preventAutolink", true).setMeta(NOT_AN_EDIT, true));
   for (const { place, at } of others) if (at !== null) place.anchor = anchorAt(editor.state, tr.mapping.map(at));
   undo?.stopCapturing();

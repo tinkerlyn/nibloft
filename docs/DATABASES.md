@@ -256,6 +256,10 @@ Write a key in a page, `WEB-12` and then a space, a punctuation mark or a new li
 item's key, title and status. So do the keys in a text you paste. Undo, or Backspace right after it, gives you the key
 back as plain text, and it stays that way. You can also find the item with "@", by its key or its title.
 
+While somebody else's cursor is in the same paragraph, the key stays text, so that nothing they are writing is disturbed. It
+becomes a link once they have left the paragraph, if you still have the page open. Otherwise it stays text: type the space
+after it again, or choose the item with "@".
+
 The link follows the item: a new title, another status or the key it gets in another project show at once. The item lists
 the page under its backlinks. Keys work the same way in comments. Someone who can't read the item sees that there is a link, but not its key, title or status.
 A key of no item you can read stays plain text, and so do keys in small letters and keys in code. The iPad app

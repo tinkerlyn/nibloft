@@ -136,7 +136,11 @@ later while somebody keeps typing.
 A link to an item with a key shows its key and its status too. They are looked up like the title and never stored:
 `item-links.ts` on the server, `items` beside the content in the web's answers. See
 [TRACKER_CONTRACTS.md](TRACKER_CONTRACTS.md#row-keys), "Keys in texts". In the editor, `keyLinks.ts` turns a key that
-somebody typed or pasted into such a link, as a step of its own in the undo history.
+somebody typed or pasted into such a link, as a step of its own in the undo history. It waits while somebody else's cursor is
+in the same paragraph, as far as the connection tells (Yjs awareness): a link cuts the shared text of the paragraph in two,
+and Yjs can only do that by writing the second part anew, which loses or misplaces what others are typing there. Links
+chosen with "@", dates, equations and new lines do the same and don't wait. An attempt to take the letters of others along
+instead cost whole paragraphs when a link was undone and made again; `test/besideALink.test.ts` has what has to stay whole.
 
 The text of a comment is a small part of Markdown (or plain text) that `packages/shared/src/comment-format.ts` reads and
 writes; every list of comments comes from `comments.ts` on the server, and the web draws them with `comments/FormattedComment.tsx`,
