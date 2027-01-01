@@ -144,6 +144,8 @@ export function refreshGrantAccess(qc: QueryClient) {
   void refreshClientPolicy(true).then(() => flush(true));
   return Promise.all([
     qc.invalidateQueries({ queryKey: keys.workspaces }),
+    // Whether a feature is on for a page shared with somebody who isn't in its space (components/PluginSections.tsx).
+    qc.invalidateQueries({ queryKey: ["feature-page"] }),
     qc.resetQueries({ queryKey: teamWorkspacesKey }),
     qc.invalidateQueries({ queryKey: ["page"] }),
     // Which rows, options and names one gets hangs on what one may open elsewhere.

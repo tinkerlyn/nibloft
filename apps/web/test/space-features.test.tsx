@@ -24,7 +24,13 @@ import { placeRoutes } from "../src/routes";
 
 const registered = vi.hoisted(() => [] as (() => Action[])[]);
 
-vi.mock("../src/places", () => ({ PageSkeleton: () => <p>grey shapes</p>, HomePage: () => null, WorkspacePage: () => <p>the settings of the space</p> }));
+vi.mock("../src/places", async () => ({
+  PageSkeleton: () => <p>grey shapes</p>,
+  HomePage: () => null,
+  WorkspacePage: () => <p>the settings of the space</p>,
+  UnavailablePage: (await import("../src/pages/UnavailablePage")).UnavailablePage,
+}));
+vi.mock("../src/components/SidebarLayout", () => ({ MenuButton: () => null }));
 vi.mock("../src/dialogs", () => ({}));
 for (const page of ["GraphPage", "AccountPage"]) vi.doMock(`../src/pages/${page}`, () => ({ [page]: () => null }));
 vi.mock("../src/lib/session", () => ({ useSession: () => ({ user: { id: "alice", name: "Alice", role: "member" } }), getSessionUser: () => null }));
@@ -87,9 +93,18 @@ it("have their place in the spaces where they are on, and nowhere else", async (
   const routes = <Routes>{placeRoutes({ role: "member" })}</Routes>;
   await preloadPlace("/");
   expect(await draw("/workspace/a/board", routes)).toContain("the board of a");
-  expect(await draw("/workspace/b/board", routes)).not.toContain("the board");
-  // Somebody who isn't in A, or has a single page of it, isn't told about A at all.
-  expect(await draw("/workspace/a/board", routes, knows(B))).not.toContain("the board");
+  /** The one sentence, and nothing of the feature. */
+  const nothing = async (path: string, client?: QueryClient) => {
+    const html = await draw(path, routes, client);
+    expect(html, path).toContain(t("feature.unavailable").replaceAll("'", "&#x27;"));
+    expect(html, path).not.toContain("the board");
+    return html;
+  };
+  const off = await nothing("/workspace/b/board");
+  // Somebody who isn't in A, or has a single page of it, isn't told about A at all: the same as where it is off, and as an
+  // address that no feature has.
+  for (const other of [await nothing("/workspace/a/board", knows(B)), await nothing("/workspace/b/roadmap"), await nothing("/workspace/x/board")])
+    expect(other).toBe(off);
   // Until the spaces are known, nothing is said.
   expect(await draw("/workspace/a/board", routes, new QueryClient())).toContain("grey shapes");
   expect(await draw("/workspace/a", routes)).toContain("the settings of the space");

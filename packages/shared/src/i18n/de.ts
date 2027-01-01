@@ -1849,6 +1849,8 @@ export const de: Catalogue = {
   "export.error": "FEHLER",
   "export.file": "Datei",
   "export.filesFolder": "Dateien",
+  "feature.partFailed": "Dieser Teil kann wegen eines Fehlers in der App nicht angezeigt werden. Der Rest der Seite funktioniert weiterhin.",
+  "feature.unavailable": "Hier gibt es nichts: Diese Seite gehört zu einer Funktion, die in diesem Bereich ausgeschaltet ist, oder zu einem Bereich, in dem du nicht Mitglied bist.",
   "favorites.add": "Zu Favoriten hinzufügen",
   "favorites.remove": "Aus Favoriten entfernen",
   "favorites.title": "Favoriten",

@@ -237,8 +237,9 @@ The document of `PUT /api/databases/:id/presentation` holds one or more layouts.
   database's own views, or one made for the section by `POST /api/databases/:databaseId/views` with
   `"owner": { "pageId": "<the database whose rows are arranged>", "blockId": "<id of the section>" }`.
 - You don't get sections that show a database you can't open. They stay in the document when you save it.
-- A section `{ "id", "kind": "plugin", "title", "folded": false, "pluginId", "name", "fallback" }` is kept for a plugin (`name`: which of its sections). For now, its title and the
-  sentence `fallback` stand on the page.
+- A section `{ "id", "kind": "plugin", "title", "folded": false, "pluginId", "name", "fallback" }` is what a plugin or a
+  [feature for spaces](PLUGINS.md#features-for-spaces) shows there (`pluginId`: its id, `name`: which of its sections). Where it
+  doesn't (off, not allowed, not installed), its title and the sentence `fallback` stand on the page.
 - The ids are yours to choose, up to 64 characters. Those of tabs are in addresses (`?tab=`), so keep them.
 
 ### Kinds of links between rows

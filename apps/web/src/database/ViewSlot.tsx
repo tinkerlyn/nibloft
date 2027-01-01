@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from "react";
-import { t } from "@nibloft/shared";
 import type { KnownSection, ViewSection } from "@nibloft/shared/presentation";
 import { lazyPart } from "../components/LazyPart";
 import { usePrinting } from "../lib/print";
@@ -40,18 +39,4 @@ function ViewSlot({ section, row }: { section: ViewSection; row: RowPage }) {
       {near || printing ? <LateView section={section} pageId={row.rowId} /> : WAITING}
     </div>
   );
-}
-
-/** What a plugin is to show. Plugins can't yet: its name stands there, and what to do without it. */
-export function PluginSections({ sections }: Props) {
-  return sections.map((section) => {
-    if (section.kind !== "plugin") return null;
-    const name = section.title || section.pluginId;
-    return (
-      <section key={section.id} aria-label={name} className="mt-4 text-sm" data-plugin-section={section.pluginId}>
-        <h2 className="font-medium">{name}</h2>
-        <p className="text-neutral-500">{section.fallback || t("arrange.pluginOff", { name })}</p>
-      </section>
-    );
-  });
 }

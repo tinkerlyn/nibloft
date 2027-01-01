@@ -73,7 +73,10 @@ import { closeSuggestions } from "../editor/suggestion";
 import { DatabaseTable } from "../database/DatabaseTable";
 import { PinnedProperties } from "../database/PinnedProperties";
 import { useRowPage } from "../database/rowPage";
-import { PluginSections, ViewSections } from "../database/ViewSlot";
+import { SpaceParts } from "../components/FeatureParts";
+import { featureWidgets } from "../lib/screens";
+import { PluginSections } from "../components/PluginSections";
+import { ViewSections } from "../database/ViewSlot";
 import { RowPropertyList, useRowContents } from "../database/RowProperties";
 import { dbKey } from "../database/hooks";
 import { Popover } from "../database/Popover";
@@ -459,6 +462,7 @@ function PageView({ page, opened }: { page: PageDetail; opened: number }) {
           <>
             <h1 className="text-3xl font-bold sm:text-4xl">{greeting(user?.name ?? "")}</h1>
             <p className="mt-2 text-sm text-neutral-500">{t("home.hint")}</p>
+            <SpaceParts parts={featureWidgets} className="mt-4 print:hidden" />
           </>
         ) : (
           // The title is always the second here: an arrangement that comes while somebody types leaves it alone.
@@ -526,7 +530,10 @@ function PageView({ page, opened }: { page: PageDetail; opened: number }) {
                   )
                 : undefined,
             view: (sections) => <ViewSections sections={sections} row={row} />,
-            plugin: (sections) => <PluginSections sections={sections} />,
+            // Of a template there is none: it isn't an item.
+            plugin: page.template
+              ? undefined
+              : (sections) => <PluginSections sections={sections} row={row} workspaceId={page.workspaceId} canEdit={canEdit} />,
             comments: () => (
               <CommentDraftsContext.Provider value={drafts.current}>
                 {/* The page isn't rearranged while somebody writes here. */}

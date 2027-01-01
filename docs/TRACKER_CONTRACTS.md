@@ -582,9 +582,11 @@ columns hidden.
     never sooner than the server wants (`Retry-After`). Its settings are changed on the web. The iPad's editor
     lists such sections and keeps them when it saves (C6.4).
   - *Not there:* on public pages, and on row templates (no row names one).
-- *A `plugin` section* (C5) has a title, the id of a plugin, which of its sections it is (`name`) and the sentence to show without it (`fallback`). It is accepted and kept
-  everywhere. Until plugins can show something there (E4), the web shows the title and that sentence, or that it isn't available. "Customise page"
-  lists one that is there and doesn't offer to add one.
+- *A `plugin` section* (C5) has a title, the id of a plugin or of a feature for spaces, which of its sections it is (`name`) and
+  the sentence to show without it (`fallback`). It is accepted and kept everywhere. The web draws what the feature or the plugin
+  declares for that id and name ([Places in the web app](PLUGINS.md#places-in-the-web-app)); without one, and where it is off or not
+  allowed, the title and that sentence, or that it isn't available. It is on public pages and on row templates in neither case,
+  and on paper only where its declaration says so. "Customise page" lists one that is there and doesn't offer to add one.
 - *Pages whose body fills the window* (files, notebooks, whiteboards) have a bar with icon and title instead of a header: pinned
   properties and the side column stand in their details, one below the other, and `icon` and `cover` say nothing there. With tabs,
   the body fills the text's tab, and that tab's other sections are the details.

@@ -8,9 +8,9 @@ import type { LinkProvider } from "./link-providers.js";
 import { HttpError, notFound, requireUser } from "./http.js";
 import { getWorkspaceRole, requirePageRole } from "./permissions.js";
 import { checkSetting, settingValues, shownSettings, type SettingValue } from "./plugin-settings.js";
-import { pluginsAllowed, requirePlugins } from "./plugin-policy.js";
+import { pluginsAllowed, pluginsAllowedIn, requirePlugins } from "./plugin-policy.js";
 import type { PluginManager } from "./plugins.js";
-import { workspaceScope } from "./policy.js";
+import { scopeKey, workspaceScope, workspaceScopes } from "./policy.js";
 import { productManagement } from "./product-management.js";
 import { decryptSecret, encryptSecret, secretKey } from "./secrets.js";
 
@@ -24,7 +24,7 @@ import { decryptSecret, encryptSecret, secretKey } from "./secrets.js";
  * timers and event handlers are only reached through this file, which asks it each time.
  */
 
-/** Everything of a feature that runs on the server. Its places in the web app: `featurePlaces` in apps/web/src/lib/screens.ts. */
+/** Everything of a feature that runs on the server. Its places in the web app: apps/web/src/lib/screens.ts ("Places of features"). */
 export interface SpaceFeature {
   /** As in its manifest and in policies. Stored with each space: never rename it. */
   id: string;
@@ -83,6 +83,13 @@ const ROLE_IN_SPACE: Record<WorkspaceRole, PageRole> = { owner: "full", editor: 
 
 const PREFIX = "/api/features/";
 
+/**
+ * Every feature has it: whether it is on for this page, to whoever can read the page. Members of the space are told so by
+ * the list of spaces; somebody with a single shared page asks this, for a section of the feature on that page, and hears
+ * nothing else about the space. Off for any reason is the 404 of a page that doesn't exist.
+ */
+const ON_FOR_PAGE: FeatureRoute = { method: "GET", path: "/on/:pageId", things: { pageId: "page" }, role: "viewer", handler: () => ({ on: true }) };
+
 declare module "fastify" {
   interface FastifyContextConfig {
     /** The feature that a route belongs to: set by `SpaceFeatures.registerRoutes` alone. */
@@ -97,6 +104,15 @@ export function guardFeatureRoutes(app: FastifyInstance) {
   });
 }
 
+/** Asks for each key the first time only. */
+function once<T>(ask: (key: string) => T) {
+  const known = new Map<string, T>();
+  return (key: string) => {
+    if (!known.has(key)) known.set(key, ask(key));
+    return known.get(key)!;
+  };
+}
+
 /** The parameters of a route's path, checked against what it says they name. */
 function parametersOf({ method, path, things }: FeatureRoute): string[] {
   const wrong = (why: string) => new Error(`${method} ${path}: ${why}`);
@@ -109,6 +125,8 @@ function parametersOf({ method, path, things }: FeatureRoute): string[] {
 }
 
 export class SpaceFeatures {
+  /** With the route that every one of them has. */
+  readonly all: readonly SpaceFeature[];
   private readonly key: Buffer;
   private readonly timers: NodeJS.Timeout[] = [];
   private readonly handlers = new Map<string, string[]>();
@@ -116,10 +134,11 @@ export class SpaceFeatures {
 
   constructor(
     private readonly db: Db,
-    readonly all: readonly SpaceFeature[],
+    features: readonly SpaceFeature[],
     private readonly plugins: () => PluginManager,
     appSecret: string,
   ) {
+    this.all = features.map((feature) => ({ ...feature, routes: [...(feature.routes ?? []), ON_FOR_PAGE] }));
     this.key = secretKey(appSecret, "nibloft-space-feature-settings");
   }
 
@@ -156,7 +175,19 @@ export class SpaceFeatures {
       .where(and(inArray(spaceFeatures.workspaceId, workspaceIds), eq(spaceFeatures.enabled, true)))
       .orderBy(spaceFeatures.feature)
       .all();
-    for (const { workspaceId, id } of lines) if (this.allowed(db, id, workspaceId)) on.set(workspaceId, [...(on.get(workspaceId) ?? []), id]);
+    if (!lines.length) return on;
+    // The same answer as `allowed`, but with each feature, owner and policy asked once and not once per space.
+    const owners = workspaceScopes(
+      db,
+      lines.map(({ workspaceId }) => workspaceId),
+    );
+    const scopes = new Map([...owners.values()].map((scope) => [scopeKey(scope), scope]));
+    const available = once((id: string) => this.plugins().spaceFeatureAvailable(id, db));
+    const policyOf = once((key: string) => pluginsAllowedIn(db, scopes.get(key)!));
+    for (const { workspaceId, id } of lines) {
+      const owner = owners.get(workspaceId);
+      if (owner && available(id) && policyOf(scopeKey(owner))(id)) on.set(workspaceId, [...(on.get(workspaceId) ?? []), id]);
+    }
     return on;
   }
 

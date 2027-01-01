@@ -106,6 +106,7 @@ export const GuestHomePage = screen(places, (m) => m.GuestHomePage);
 export const PagePage = screen(places, (m) => m.PagePage);
 export const FilePage = screen(places, (m) => m.FilePage);
 export const WorkspacePage = screen(places, (m) => m.WorkspacePage);
+export const UnavailablePage = screen(places, (m) => m.UnavailablePage);
 export const TrashPage = screen(places, (m) => m.TrashPage);
 export const LibraryPage = screen(places, (m) => m.LibraryPage);
 export const InboxPage = screen(inbox, (m) => m.InboxPage);
@@ -116,6 +117,12 @@ export const GraphPage = screen(graph, (m) => m.GraphPage);
 export const ItemPage = screen(item, (m) => m.ItemPage);
 export const AdminPage = screen(admin, ([m]) => m.AdminPage);
 export const SetupAssistantPage = screen(admin, ([, m]) => m.SetupAssistantPage);
+
+/*
+ * Places of features (docs/PLUGINS.md, "Places in the web app"). The kinds of places are these, each a list fixed in code:
+ * pages here and, below, sections in the page of an item, groups in the Tasks place and widgets on Home. What a feature
+ * has in one of them is drawn, and its code loaded, only where it is on.
+ */
 
 /** A place that a feature has in each space where it is on, at /workspace/<id>/<path>. */
 export interface FeaturePlace {
@@ -131,6 +138,42 @@ export interface FeaturePlace {
 
 /** The places of all features. They show in the sidebar under their space and in the command palette. None so far. */
 export const featurePlaces: FeaturePlace[] = [];
+
+/** Something a feature draws inside one of the app's places. */
+export interface FeaturePart<P> {
+  /** The feature's id, as on the server (apps/server/src/space-features.ts). */
+  feature: string;
+  /** Which of the feature's, once in its list. For a section, the name by which a page layout asks for it. */
+  name: string;
+  /** The component itself: `code(() => import("../x/Y").then((m) => m.Y))`. */
+  part: ReturnType<typeof code<ComponentType<P>>>;
+}
+/** What a section of an item's page is drawn with, for whoever can read that page. */
+export interface SectionProps {
+  pageId: string;
+  /** The database the page is a row of. */
+  databaseId: string;
+  workspaceId: string;
+  /** Whether this person may change the page (and it isn't locked). */
+  canEdit: boolean;
+}
+export interface FeatureSection extends FeaturePart<SectionProps> {
+  title: () => string;
+  /**
+   * Whether it is printed. Without this it is left out on paper. It marks what it still loads with `data-print-wait`
+   * (lib/print.ts). It is left out on public pages in any case.
+   */
+  prints?: boolean;
+}
+/** What a group in Tasks and a widget on Home are drawn with, once for each space where the feature is on. */
+export interface SpaceProps {
+  workspaceId: string;
+  spaceName: string;
+}
+
+export const featureSections: FeatureSection[] = [];
+export const featureTaskGroups: FeaturePart<SpaceProps>[] = [];
+export const featureWidgets: FeaturePart<SpaceProps>[] = [];
 
 /** The place of a feature at this path, and whether the feature is on in the space it names (undefined: not known yet). */
 export function featurePlaceAt(path: string) {
@@ -182,7 +225,7 @@ export function preloadRest(user: Pick<PublicUser, "role">): () => void {
       await idle();
       if (place !== "item" && (place !== "admin" || user.role === "admin") && moduleOn(`/${place}`)) await part.preload();
     }
-    for (const { feature, part } of featurePlaces) {
+    for (const { feature, part } of [...featurePlaces, ...featureSections, ...featureTaskGroups, ...featureWidgets]) {
       await idle();
       if (featureOnAnywhere(feature)) await part.preload();
     }

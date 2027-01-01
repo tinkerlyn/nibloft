@@ -36,7 +36,10 @@ const shares: Record<string, [count: number, reason: string]> = {
   "src/groups.ts": [6, "Lists what is shared with a group"],
   "src/guests.ts": [4, "Shares the page of an invitation"],
   "src/users.ts": [4, "The people of a shared page: who it is shared with, and by whom. Whom an item names is no reason: the list has e-mail addresses"],
-  "src/events.ts": [7, "Tells who gains or loses a share; and who has one at all, and on which pages, before the role on what changed is asked"],
+  "src/events.ts": [
+    8,
+    "Tells who gains or loses a share; who has one at all, and on which pages, before the role on what changed is asked; and who has one in a space where a feature was switched, to ask again (somebody who reads by an access column holds one: of the project, in that space)",
+  ],
   "src/guest-policy-sql.ts": [2, "In which spaces guests have something: a project and its items are in one"],
   "src/machine/team-access.ts": [4, "Removes the shares of somebody who leaves a team"],
   "src/mobile/catalog/projection.ts": [2, "In which order the iPad's sidebar lists what is shared"],

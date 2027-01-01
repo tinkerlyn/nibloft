@@ -303,6 +303,8 @@ describe("who is told", () => {
       [`DELETE /trackers/${web.id}`]: 404,
       [`PUT /trackers/${web.id}/columns`]: 404,
       [`GET /databases/${web.items}`]: 200,
+      // Of every feature: whether it is on for a page they can read.
+      [`GET /on/${web.items}`]: 200,
     });
     expect(await listed()).toHaveLength(2);
   });

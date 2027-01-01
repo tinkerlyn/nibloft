@@ -1847,6 +1847,8 @@ export const fr: Messages = {
   "export.error": "ERREUR",
   "export.file": "fichier",
   "export.filesFolder": "fichiers",
+  "feature.partFailed": "Cette partie ne peut pas être affichée à cause d’une erreur de l’application. Le reste de la page fonctionne.",
+  "feature.unavailable": "Il n’y a rien ici : cette page fait partie d’une fonctionnalité désactivée dans cet espace, ou d’un espace dont vous n’êtes pas membre.",
   "favorites.add": "Ajouter aux favoris",
   "favorites.remove": "Retirer des favoris",
   "favorites.title": "Favoris",

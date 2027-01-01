@@ -22,7 +22,8 @@ const MAX_STREAMS = 32;
  * What the open tabs are told, so that they refetch it:
  * - "pages": the page tree of a space changed (a page added, renamed, moved, trashed…). Its members hear of every change,
  *   people with only some pages shared with them of those in the part they can read, where the page is or was;
- * - "access": the spaces or the pages shared with you changed, or which features are on in a space of yours;
+ * - "access": the spaces or the pages shared with you changed, or which features are on in a space of yours or of a page
+ *   shared with you;
  * - "page": a page was locked or unlocked, so that open tabs show it read-only (or editable) at once;
  * - "database": the rows, cells, columns or views of a database changed (what is typed in a row's page doesn't count). People with a
  *   part of it hear of that part alone, also of the next one and of "comments" (part-events.ts);
@@ -76,8 +77,10 @@ export function createLiveEvents(db: Db, log?: { error: (obj: unknown, msg?: str
   const clients = new Map<string, Set<Connection>>();
   const changedSpaces = new Set<string>();
   const changedUsers = new Set<string>();
-  // All their members are told "access": another name, another feature.
+  // All their members are told "access": another name.
   const spacesToTell = new Set<string>();
+  // Another feature: the members, and whoever has a page of the space shared with them (it may have a section of it).
+  const spacesWithOtherFeatures = new Set<string>();
   const changedPages = new Set<string>();
   const createdPages = new Set<string>();
   // Pages whose readers are told that the tree changed: those changed, and those they were moved or deleted from.
@@ -202,6 +205,7 @@ export function createLiveEvents(db: Db, log?: { error: (obj: unknown, msg?: str
     timer = null;
     const tree = [new Set(changedSpaces), new Set(createdPages), new Set(changedPlaces), new Set(carriedAlong)] as const;
     const renamed = [...spacesToTell];
+    const featured = [...spacesWithOtherFeatures];
     const lockedPages = [...changedPages];
     const files = [...changedFiles];
     const rows = [...createdRows];
@@ -213,6 +217,7 @@ export function createLiveEvents(db: Db, log?: { error: (obj: unknown, msg?: str
     carriedAlong.clear();
     changedSpaces.clear();
     spacesToTell.clear();
+    spacesWithOtherFeatures.clear();
     changedPages.clear();
     changedFiles.clear();
     const databaseChanges = [...changedDatabases];
@@ -234,7 +239,15 @@ export function createLiveEvents(db: Db, log?: { error: (obj: unknown, msg?: str
     const ofParts = parts.take();
     if (!clients.size) return changedUsers.clear();
     const members = sqlite.prepare("SELECT DISTINCT user_id AS userId FROM effective_workspace_members WHERE workspace_id = ?");
-    for (const id of renamed) for (const { userId } of members.all(id) as { userId: string }[]) changedUsers.add(userId);
+    for (const id of [...renamed, ...featured]) for (const { userId } of members.all(id) as { userId: string }[]) changedUsers.add(userId);
+    if (featured.length) {
+      const sharedIn = sqlite.prepare(
+        `SELECT DISTINCT s.user_id AS userId FROM effective_page_permissions s JOIN pages p ON p.id = s.page_id
+         WHERE s.user_id IN (SELECT value FROM json_each(?)) AND p.workspace_id IN (SELECT value FROM json_each(?))`,
+      );
+      for (const { userId } of sharedIn.all(JSON.stringify([...clients.keys()]), JSON.stringify(featured)) as { userId: string }[])
+        changedUsers.add(userId);
+    }
     const users = [...changedUsers];
     changedUsers.clear();
     if (tree.some((ids) => ids.size)) tellOfPages(...tree);
@@ -386,6 +399,7 @@ export function createLiveEvents(db: Db, log?: { error: (obj: unknown, msg?: str
       place: changedPlaces,
       carried: carriedAlong,
       members: spacesToTell,
+      features: spacesWithOtherFeatures,
       page: changedPages,
       row: createdRows,
       "file-page": createdPages,
@@ -537,17 +551,28 @@ export function createLiveEvents(db: Db, log?: { error: (obj: unknown, msg?: str
       BEGIN SELECT nibloft_changed('members', NEW.id); END;
     -- Which features are on in a space (space-features.ts): its members read the list of spaces again.
     CREATE TEMP TRIGGER IF NOT EXISTS live_feature_insert AFTER INSERT ON main.space_features WHEN NEW.enabled
-      BEGIN SELECT nibloft_changed('members', NEW.workspace_id); END;
+      BEGIN SELECT nibloft_changed('features', NEW.workspace_id); END;
     CREATE TEMP TRIGGER IF NOT EXISTS live_feature_update AFTER UPDATE OF enabled ON main.space_features WHEN OLD.enabled <> NEW.enabled
-      BEGIN SELECT nibloft_changed('members', NEW.workspace_id); END;
+      BEGIN SELECT nibloft_changed('features', NEW.workspace_id); END;
+    -- A space that passes to another owner passes to their policy, which may forbid what is on there.
+    ${(["INSERT", "UPDATE", "DELETE"] as const)
+      .flatMap((op) =>
+        ["workspace_members", "workspace_ownership"].map((table) => {
+          const row = op === "DELETE" ? "OLD" : "NEW";
+          const owner = table === "workspace_ownership" ? "" : `WHEN ${op === "UPDATE" ? "'owner' IN (OLD.role, NEW.role)" : `${row}.role = 'owner'`}`;
+          return `CREATE TEMP TRIGGER IF NOT EXISTS live_feature_${table}_${op.toLowerCase()} AFTER ${op} ON main.${table} ${owner}
+      BEGIN SELECT nibloft_changed('features', workspace_id) FROM main.space_features WHERE enabled AND workspace_id = ${row}.workspace_id; END;`;
+        }),
+      )
+      .join("\n    ")}
     ${["INSERT", "UPDATE"]
       .map(
         (op) => `CREATE TEMP TRIGGER IF NOT EXISTS live_feature_plugins_${op.toLowerCase()} AFTER ${op} ON main.plugins
-      BEGIN SELECT nibloft_changed('members', workspace_id) FROM main.space_features WHERE enabled AND feature = NEW.id; END;
+      BEGIN SELECT nibloft_changed('features', workspace_id) FROM main.space_features WHERE enabled AND feature = NEW.id; END;
     -- Of a policy only what it says of plugins, and only in the spaces it is for.
     CREATE TEMP TRIGGER IF NOT EXISTS live_feature_policies_${op.toLowerCase()} AFTER ${op} ON main.policies
       WHEN json_extract(NEW.features, '$.plugins') IS NOT ${op === "UPDATE" ? "json_extract(OLD.features, '$.plugins') OR NEW.plugin_allowlist IS NOT OLD.plugin_allowlist" : "NULL OR NEW.plugin_allowlist IS NOT NULL"}
-      BEGIN SELECT nibloft_changed('members', f.workspace_id) FROM main.space_features f
+      BEGIN SELECT nibloft_changed('features', f.workspace_id) FROM main.space_features f
         WHERE f.enabled AND (NEW.scope_key = 'instance' OR NEW.scope_key = ${ownerScope("f.workspace_id")}); END;`,
       )
       .join("\n    ")}

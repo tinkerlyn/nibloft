@@ -1841,6 +1841,8 @@ export const it: Catalogue = {
   "export.error": "ERRORE",
   "export.file": "file",
   "export.filesFolder": "file",
+  "feature.partFailed": "Questa parte non può essere mostrata a causa di un errore dell’app. Il resto della pagina funziona ancora.",
+  "feature.unavailable": "Qui non c’è nulla: questa pagina fa parte di una funzione disattivata in questo spazio, o di uno spazio di cui non sei membro.",
   "favorites.add": "Aggiungi ai preferiti",
   "favorites.remove": "Rimuovi dai preferiti",
   "favorites.title": "Preferiti",

@@ -311,3 +311,5 @@ Newest last. Keep this list up to date with each significant change.
   items, projects, sprints, initiatives, releases) and what their columns mean. Names don't matter, and what is missing is said.
 - 2027-01-01: a new item made on the iPad gets the default template of its database as it is sent, also one made offline: values,
   title, text and pictures. What was typed on it meanwhile stays.
+- 2027-01-01: prepared, with nothing to see yet: a feature for spaces, and a plugin, can put a section in the page of an item; a
+  feature can also have groups in Tasks and a widget on Home. The address of a page of a feature that is off says so.
