@@ -7,8 +7,9 @@ import {
   type MobileCatalogSidebarVersion,
 } from "@nibloft/shared";
 import type { Db } from "../../db/index.js";
-import { catalogBindings, catalogEntriesFor, catalogEntryOrder, stageCatalogPages } from "../catalog/projection.js";
+import { catalogBindings, catalogEntriesFor, catalogEntryOrder } from "../catalog/projection.js";
 import { catalogProjectionDigest } from "../catalog/positions.js";
+import { catalogPages } from "../catalog/rights.js";
 import { pageRevisionAccess } from "../catalog/revisions.js";
 import { catalogProjection, catalogProjectionVariants, libraryMetadataBindings, libraryMetadataCheckpoints } from "../library/metadata.js";
 import type { MobilePrincipal } from "../sessions/store.js";
@@ -93,7 +94,7 @@ export function createCatalogReconciler(db: Db) {
     return 1;
   });
   const projectors = catalogProjectionVariants.map(({ sidebar, metadata }) => ({
-    stage: sqlite.prepare(stageCatalogPages("mobile_changes_ancestor_step", "mobile_changes_candidate_step", sidebar > 0)),
+    stage: catalogPages(db, sidebar > 0, "mobile_changes_ancestor_step", "mobile_changes_candidate_step"),
     read: sqlite
       .prepare<ReturnType<typeof catalogBindings> & { sidebarExtras?: string }, string>(
         `
@@ -113,13 +114,13 @@ export function createCatalogReconciler(db: Db) {
     metadata = false,
     extended = false,
   ) => {
-    const bindings = catalogBindings(user);
+    const bindings = catalogBindings(db, user);
     const { stage, read } = projectors[catalogProjection(sidebar, metadata)]!;
     // All real snapshot IDs are non-empty. A changes read has no pinned row dependencies.
     ancestorVisits = 0;
     candidateVisits = 0;
     try {
-      stage.run({ ...bindings, snapshotId: "" });
+      stage({ ...bindings, snapshotId: "" });
       const comparison = baseline && catalogComparison(baseline, sidebar, extended);
       const projectionDigest = catalogProjectionDigest(metadata);
       let frames: string[] | undefined = [];

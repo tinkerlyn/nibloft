@@ -1,37 +1,15 @@
 import { PAGE_ROLES, WORKSPACE_ROLE_TO_PAGE_ROLE, WORKSPACE_ROLES, roleRank } from "@nibloft/shared";
 import type { Db } from "../../db/index.js";
 import { guestInstanceAllowedSql, guestWorkspaceAllowedSql } from "../../guest-policy-sql.js";
+import { databasesWithProjectsOf } from "../../permissions.js";
 import { inheritedTeamShareAllowedSql } from "../../team-access-sql.js";
 import type { MobilePrincipal } from "../sessions/store.js";
 
 const pageRank = `CASE role ${PAGE_ROLES.map((role) => `WHEN '${role}' THEN ${roleRank(role)}`).join(" ")} END`;
 const workspaceRank = `CASE role ${WORKSPACE_ROLES.map((role) => `WHEN '${role}' THEN ${roleRank(WORKSPACE_ROLE_TO_PAGE_ROLE[role])}`).join(" ")} END`;
 
-export function catalogRelevance(sqlite: Db["$client"]) {
-  const relevant = sqlite
-    .prepare<
-      {
-        since: string;
-        sidebarVersion: number;
-        metadataSince: string | null;
-        userId: string;
-        guest: number;
-        administrator: number;
-        home: string | null;
-        capture: string | null;
-      },
-      number
-    >(
-      `
-    WITH RECURSIVE
-    members(id, rank) AS MATERIALIZED (
-      SELECT workspace_id, max(${workspaceRank}) FROM effective_workspace_members WHERE user_id = @userId AND NOT @guest GROUP BY workspace_id
-    ),
-    -- Keep raw grant edges for structural events: an unreadable ancestor can still affect a readable descendant.
-    grants(id, rank, local_only) AS MATERIALIZED (
-      SELECT page_id, max(${pageRank}), local_only FROM effective_page_access
-      WHERE user_id = @userId AND ${guestInstanceAllowedSql()} GROUP BY page_id, local_only
-    ),
+// Where a change can be felt: above and below what moved or went, and above a page whose own frame changed.
+const above = `
     structural(id) AS (
       SELECT DISTINCT entity_id FROM mobile_catalog_changes
       WHERE seq > @since AND (entity = 'page_move' OR (entity IN ('page', 'page_delete') AND structural))
@@ -47,7 +25,8 @@ export function catalogRelevance(sqlite: Db["$client"]) {
       UNION
       SELECT c.parent_id FROM ancestors a JOIN mobile_catalog_changes c ON c.entity_id = a.id
       WHERE c.seq > @since AND c.entity IN ('page_move', 'page_delete') AND c.parent_id IS NOT NULL
-    ),
+    ),`;
+const descendants = `
     descendants(id) AS (
       SELECT id FROM structural
       UNION
@@ -59,7 +38,8 @@ export function catalogRelevance(sqlite: Db["$client"]) {
       -- Scoped grant-removal events also cover direct grants on deleted descendants.
       SELECT c.entity_id FROM descendants d JOIN mobile_catalog_changes c ON c.parent_id = d.id
       WHERE c.seq > @since AND c.entity = 'page_delete'
-    ),
+    ),`;
+const frames = `
     metadata(id) AS MATERIALIZED (
       SELECT DISTINCT entity_id FROM mobile_catalog_changes
       WHERE seq > @since AND (entity = 'shared_order' OR (@sidebarVersion >= 1 AND entity = 'page_sidebar') OR (entity = 'page' AND NOT structural))
@@ -67,21 +47,8 @@ export function catalogRelevance(sqlite: Db["$client"]) {
     ),
     ranks(parent_id, space_id) AS MATERIALIZED (
       SELECT DISTINCT parent_id, scope_id FROM mobile_catalog_changes WHERE seq > @since AND entity = 'children_order'
-    ),
-    -- The CASE below skips materializing this walk for sidebar versions below two.
-    trash_events(seq, page_id, parent_id, previous_parent_id) AS MATERIALIZED (
-      SELECT c.seq, c.entity_id, c.parent_id, c.previous_parent_id FROM mobile_catalog_changes c
-      WHERE c.seq > @since AND c.entity = 'trash'
-        AND (c.scope_id IN (SELECT id FROM members) OR c.previous_scope_id IN (SELECT id FROM members))
-    ),
-    trash_ancestors(id, depth) AS (
-      SELECT page_id, 0 FROM trash_events
-      UNION SELECT parent_id, 1 FROM trash_events WHERE parent_id IS NOT NULL
-      UNION SELECT previous_parent_id, 1 FROM trash_events WHERE previous_parent_id IS NOT NULL
-      UNION
-      SELECT p.parent_id, a.depth + 1 FROM trash_ancestors a JOIN pages p ON p.id = a.id
-      WHERE p.parent_id IS NOT NULL AND a.depth < 1000
-    ),
+    ),`;
+const below = `
     visit_candidates AS MATERIALIZED (
       SELECT page_id, visited_at FROM page_visits WHERE user_id = @userId ORDER BY visited_at DESC LIMIT 100
     ),
@@ -96,7 +63,75 @@ export function catalogRelevance(sqlite: Db["$client"]) {
       UNION ALL
       SELECT l.root, p.id, p.parent_id, p.deleted_at, l.depth + 1
       FROM lineage l JOIN pages p ON p.id = l.parent_id WHERE l.depth < 1000
+    ),`;
+
+export function catalogRelevance(db: Db) {
+  // Rows somebody reaches through a project count like those shared with them. A project can have thousands, so only the rows
+  // that a change leads to are looked at. Not those below it: their database is below it too, and found as one of `tracked`.
+  const touched = db.$client
+    .prepare<{ since: string; sidebarVersion: number; metadataSince: string | null; userId: string; guest: number }, string>(
+      `
+    WITH RECURSIVE ${above}${frames}${below.trimEnd().replace(/,$/, "")}
+    SELECT row_id FROM row_scopes WHERE row_id IN (SELECT id FROM ancestors UNION SELECT id FROM lineage)
+  `,
+    )
+    .pluck();
+  const reached = db.$client
+    .prepare<{ userId: string; guest: number; rows: string }, string>(
+      `
+    SELECT json_array(page_id, max(${pageRank}), local_only) FROM effective_page_access
+    WHERE user_id = @userId AND page_id IN (SELECT value FROM json_each(@rows)) AND ${guestInstanceAllowedSql()} GROUP BY page_id, local_only
+  `,
+    )
+    .pluck();
+  const relevant = db.$client
+    .prepare<
+      {
+        since: string;
+        sidebarVersion: number;
+        metadataSince: string | null;
+        userId: string;
+        guest: number;
+        administrator: number;
+        home: string | null;
+        capture: string | null;
+        tracked: string;
+        reached: string;
+      },
+      number
+    >(
+      `
+    WITH RECURSIVE
+    members(id, rank) AS MATERIALIZED (
+      SELECT workspace_id, max(${workspaceRank}) FROM effective_workspace_members WHERE user_id = @userId AND NOT @guest GROUP BY workspace_id
     ),
+    -- Keep raw grant edges for structural events: an unreadable ancestor can still affect a readable descendant.
+    shared(id, rank, local_only) AS MATERIALIZED (
+      SELECT page_id, max(${pageRank}), local_only FROM effective_page_permissions
+      WHERE user_id = @userId AND ${guestInstanceAllowedSql()} GROUP BY page_id, local_only
+    ),
+    grants(id, rank, local_only) AS MATERIALIZED (
+      SELECT id, rank, local_only FROM shared
+      UNION ALL SELECT value ->> 0, value ->> 1, value ->> 2 FROM json_each(@reached)
+    ),
+${above}${descendants}${frames}
+    -- The CASE below skips materializing this walk for sidebar versions below two.
+    trash_events(seq, page_id, parent_id, previous_parent_id) AS MATERIALIZED (
+      SELECT c.seq, c.entity_id, c.parent_id, c.previous_parent_id FROM mobile_catalog_changes c
+      WHERE c.seq > @since AND c.entity = 'trash'
+        AND (c.scope_id IN (SELECT id FROM members) OR c.previous_scope_id IN (SELECT id FROM members))
+    ),
+    trash_ancestors(id, depth) AS (
+      SELECT page_id, 0 FROM trash_events
+      UNION SELECT parent_id, 1 FROM trash_events WHERE parent_id IS NOT NULL
+      UNION SELECT previous_parent_id, 1 FROM trash_events WHERE previous_parent_id IS NOT NULL
+      UNION
+      SELECT p.parent_id, a.depth + 1 FROM trash_ancestors a JOIN pages p ON p.id = a.id
+      WHERE p.parent_id IS NOT NULL AND a.depth < 1000
+    ),
+${below}
+    -- The databases in which they have projects. They have no role on them, and the frame of a part stands for one.
+    tracked(id) AS MATERIALIZED (SELECT value FROM json_each(@tracked)),
     current_access(id, rank, trashed) AS MATERIALIZED (
       SELECT l.root, max(coalesce(m.rank, 0), coalesce(max(g.rank), 0)), max(l.deleted_at IS NOT NULL)
       FROM lineage l JOIN pages p ON p.id = l.root JOIN pages ancestor ON ancestor.id = l.id
@@ -108,7 +143,8 @@ export function catalogRelevance(sqlite: Db["$client"]) {
       SELECT v.page_id FROM (SELECT *, row_number() OVER () AS visit_order FROM visit_candidates) v JOIN current_access a ON a.id = v.page_id
       JOIN pages p ON p.id = v.page_id
       WHERE a.rank > 0 AND NOT a.trashed AND p.kind <> 'block' AND v.page_id IS NOT @home
-      ORDER BY v.visit_order LIMIT 12
+      -- The catalog leaves out rows read through a project alone, and has as many later ones instead.
+      ORDER BY v.visit_order LIMIT 12 + (SELECT count(*) FROM visit_candidates WHERE page_id IN (SELECT row_id FROM row_scopes))
     )
     SELECT CASE
       WHEN EXISTS (
@@ -127,6 +163,10 @@ export function catalogRelevance(sqlite: Db["$client"]) {
           WHEN 'page' THEN c.structural AND c.scope_id IN (SELECT id FROM members)
           WHEN 'page_delete' THEN (c.structural AND c.scope_id IN (SELECT id FROM members))
             OR (NOT @guest AND c.entity_id IN (@home, @capture))
+          -- A row came into a project or left it, or the setting that gives access through projects changed: felt only by those
+          -- with a share of the project itself. Anybody else would be made to look for what they may not know of.
+          WHEN 'project_row' THEN c.parent_id IN (SELECT id FROM shared)
+          WHEN 'project_setting' THEN EXISTS (SELECT 1 FROM shared s JOIN pages p ON p.id = s.id WHERE p.parent_id = c.entity_id)
           -- The rank walk below also checks workspace membership for root lists.
           WHEN 'children_order' THEN c.parent_id IS NULL AND c.scope_id IN (SELECT id FROM members)
           WHEN 'shared_order' THEN 0
@@ -139,16 +179,17 @@ export function catalogRelevance(sqlite: Db["$client"]) {
           ELSE 1
         END
       ) THEN 1
-      WHEN @sidebarVersion >= 2 AND EXISTS (SELECT 1 FROM grants WHERE rank = ${roleRank("full")}) AND EXISTS (
-        SELECT 1 FROM trash_ancestors a JOIN grants g ON g.id = a.id WHERE g.rank = ${roleRank("full")}
+      WHEN @sidebarVersion >= 2 AND EXISTS (SELECT 1 FROM shared WHERE rank = ${roleRank("full")}) AND EXISTS (
+        SELECT 1 FROM trash_ancestors a JOIN shared g ON g.id = a.id WHERE g.rank = ${roleRank("full")}
       ) THEN 1
       WHEN EXISTS (
         SELECT 1 FROM ancestors a WHERE a.id IN (SELECT id FROM grants)
       ) THEN 1
       WHEN EXISTS (
         SELECT 1 FROM descendants d LEFT JOIN pages p ON p.id = d.id
-        WHERE d.id IN (SELECT id FROM grants) OR p.workspace_id IN (SELECT id FROM members)
+        WHERE d.id IN (SELECT id FROM grants) OR d.id IN (SELECT id FROM tracked) OR p.workspace_id IN (SELECT id FROM members)
       ) THEN 1
+      WHEN EXISTS (SELECT 1 FROM metadata WHERE id IN (SELECT id FROM tracked)) THEN 1
       WHEN EXISTS (
         SELECT 1 FROM ranks r LEFT JOIN current_access a ON a.id = r.parent_id
         WHERE NOT coalesce(a.trashed, 0) AND (a.rank > 0 OR r.space_id IN (SELECT id FROM members))
@@ -165,16 +206,22 @@ export function catalogRelevance(sqlite: Db["$client"]) {
   `,
     )
     .pluck();
-  return ({ user }: MobilePrincipal, since: string, seq: string, sidebarVersion: number, metadataSince?: string) =>
-    (since !== seq || metadataSince !== undefined) &&
-    relevant.get({
-      since,
-      sidebarVersion,
-      metadataSince: metadataSince ?? null,
-      userId: user.id,
-      guest: Number(user.role === "guest"),
-      administrator: Number(user.role === "admin"),
-      home: user.homePageId,
-      capture: user.captureTarget?.pageId ?? null,
-    }) === 1;
+  return ({ user }: MobilePrincipal, since: string, seq: string, sidebarVersion: number, metadataSince?: string) => {
+    if (since === seq && metadataSince === undefined) return false;
+    const guest = Number(user.role === "guest");
+    const range = { since, sidebarVersion, metadataSince: metadataSince ?? null, userId: user.id, guest };
+    const tracked = databasesWithProjectsOf(db, user.id);
+    const rows = tracked.length ? touched.all(range) : [];
+    const roles = rows.length ? reached.all({ userId: user.id, guest, rows: JSON.stringify(rows) }) : [];
+    return (
+      relevant.get({
+        ...range,
+        administrator: Number(user.role === "admin"),
+        home: user.homePageId,
+        capture: user.captureTarget?.pageId ?? null,
+        tracked: JSON.stringify(tracked),
+        reached: `[${roles.join()}]`,
+      }) === 1
+    );
+  };
 }

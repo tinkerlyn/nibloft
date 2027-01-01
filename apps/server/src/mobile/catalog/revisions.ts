@@ -109,15 +109,18 @@ export function catalogRevisionReader(db: Db, secret: string) {
       return {
         page(entry: Extract<MobileCatalogEntry, { type: "page" }>) {
           const { canEdit, canMove } = pageRevisionAccess(entry);
-          if (!canEdit && !extended) return;
+          // Of a database somebody has a part of they are told its title and icon. The proofs would tell of its cover too.
+          if (entry.partial || (!canEdit && !extended)) return;
           const fields = read(entry.id, page.get(entry.id)!, entry.parentId, { canEdit, canMove, canReadCover: extended, lifecycle: extended });
           return Object.fromEntries(Object.entries(fields).map(([field, state]) => [field, state.revision]));
         },
         trash(ids: string[]) {
-          return Object.fromEntries(ids.map((id) => {
-            const fields = read(id, page.get(id)!, null, { canEdit: false, canMove: false, canReadCover: false, lifecycle: true });
-            return [id, fields.lifecycle!.revision];
-          }));
+          return Object.fromEntries(
+            ids.map((id) => {
+              const fields = read(id, page.get(id)!, null, { canEdit: false, canMove: false, canReadCover: false, lifecycle: true });
+              return [id, fields.lifecycle!.revision];
+            }),
+          );
         },
       };
     },
@@ -127,7 +130,12 @@ export function catalogRevisionReader(db: Db, secret: string) {
         .all({ ids: JSON.stringify([...new Set(ids)]), userId: user.id, guest: Number(user.role === "guest"), extended: Number(extended) })
         .map((row): { id: string; fields: MobileCatalogPageRevisions } => ({
           id: row.id,
-          fields: read(row.id, row, row.visibleParent, { canEdit: !!row.canEdit, canMove: !!row.canMove, canReadCover: extended && !row.trashed, lifecycle: extended }),
+          fields: read(row.id, row, row.visibleParent, {
+            canEdit: !!row.canEdit,
+            canMove: !!row.canMove,
+            canReadCover: extended && !row.trashed,
+            lifecycle: extended,
+          }),
         }));
     },
   };

@@ -2,7 +2,8 @@ import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import type { MobileCatalogEntry, MobileCatalogReset, MobileCatalogSnapshot, MobileCatalogClock, MobileCatalogSidebarVersion } from "@nibloft/shared";
 import type { Db, DbLike } from "../../db/index.js";
 import type { MobilePrincipal } from "../sessions/store.js";
-import { accessLost, catalogBindings, materializeCatalog, stageCatalogPages } from "./projection.js";
+import { accessLost, catalogBindings, materializeCatalog } from "./projection.js";
+import { catalogPages, pageRights } from "./rights.js";
 import { catalogProjection, catalogProjectionVariants, libraryMetadataCheckpoints, libraryMetadataBindings } from "../library/metadata.js";
 import { catalogSidebarExtras } from "./extras.js";
 import { catalogTrash } from "./trash.js";
@@ -102,6 +103,9 @@ export function createCatalogStore(db: Db, secret: string) {
       WHERE c.entity IN ('page_move', 'page_delete') AND c.seq > @since
         AND EXISTS (SELECT 1 FROM mobile_catalog_dependencies d WHERE d.snapshot_id = @snapshotId AND d.page_id = c.entity_id)
         AND (c.entity = 'page_move' OR EXISTS (SELECT 1 FROM pages child WHERE child.parent_id = c.entity_id))
+    ) OR EXISTS (
+      SELECT 1 FROM mobile_catalog_changes c JOIN mobile_catalog_dependencies d ON d.snapshot_id = @snapshotId AND d.page_id = c.entity_id
+      WHERE c.entity IN ('project_row', 'project_setting') AND c.seq > @since
     )
   `,
     )
@@ -164,8 +168,9 @@ export function createCatalogStore(db: Db, secret: string) {
     "SELECT count(*) AS count, min(expires_at) AS expiresAt FROM mobile_catalog_snapshots WHERE user_id = ?",
   );
   const deviceCount = sqlite.prepare<[string], number>("SELECT count(*) FROM mobile_catalog_snapshots WHERE session_id = ?").pluck();
-  const legacyProjection = sqlite.prepare(stageCatalogPages());
-  const sidebarProjection = sqlite.prepare(stageCatalogPages(undefined, undefined, true));
+  const withRights = pageRights(db);
+  const legacyProjection = catalogPages(db);
+  const sidebarProjection = catalogPages(db, true);
   const clearProjection = sqlite.prepare("DELETE FROM mobile_catalog_projection");
   const saveEntries = catalogProjectionVariants.map(({ sidebar, metadata }) => sqlite.prepare(materializeCatalog(sidebar, metadata)));
   const checkHierarchy = sqlite.prepare(accessLost);
@@ -202,7 +207,6 @@ export function createCatalogStore(db: Db, secret: string) {
         const current = clock.get()!;
         if (extended && !sidebar) return { invalidCursor: true };
         const projection = catalogProjection(sidebar, metadata, extended);
-        const bindings = catalogBindings(user);
         let snapshotId: string;
         let watermark: CatalogProjectionClock;
         let after = 0;
@@ -233,7 +237,8 @@ export function createCatalogStore(db: Db, secret: string) {
           }
           // A recheck can introduce new ancestors, so refresh the dependency set along with the live edge checks.
           if (gap || (journalAdvanced && hierarchyChanged.get({ since, snapshotId })) || rowEdgeChanged.get(snapshotId)) {
-            if (checkHierarchy.get({ ...bindings, snapshotId })) {
+            const bindings = { ...catalogBindings(db, user), snapshotId };
+            if (withRights(bindings, () => checkHierarchy.get(bindings))) {
               deleteSnapshot.run(snapshotId);
               return { reset: "grants_changed" };
             }
@@ -250,9 +255,10 @@ export function createCatalogStore(db: Db, secret: string) {
             instance.count >= SNAPSHOTS_PER_PROCESS ? instance.expiresAt : account.count - replacements >= SNAPSHOTS_PER_ACCOUNT ? account.expiresAt : null;
           if (capacityExpiry !== null) return { retryAfter: Math.max(1, Math.ceil((capacityExpiry - now) / 1000)) };
           snapshotId = randomBytes(24).toString("base64url");
+          const bindings = catalogBindings(db, user);
           const expiresAt = now + SNAPSHOT_TTL;
           registerSnapshot.run({ ...bindings, ...current, snapshotId, sessionId, expiresAt, sidebarVersion: projection });
-          (sidebar ? sidebarProjection : legacyProjection).run({ ...bindings, snapshotId });
+          (sidebar ? sidebarProjection : legacyProjection)({ ...bindings, snapshotId });
           const metadataBindings = metadata ? libraryMetadataBindings(db, user) : undefined;
           const authorProof = metadata ? authors.proof(user, metadataBindings) : undefined;
           saveEntries[catalogProjection(sidebar, metadata)]!.run({

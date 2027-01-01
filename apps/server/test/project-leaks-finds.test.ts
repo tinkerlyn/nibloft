@@ -215,7 +215,7 @@ describe(line("Backlinks, mentions, linked pages"), () => {
       expect((await as(account).get(`/api/pages/${page.inB}/backlinks`)).statusCode).toBe(404);
       ok(await as(account).get("/api/pages/graph"));
       const onDevice = await linkedOnDevice(account);
-      // Items reached through a project come to the iPad with C28.7.
+      // Items reached through a project come to the iPad with its copy of them (C28.8).
       expect(onDevice, account).not.toContain(hidden);
     }
     expect(ids(ok(await as("O").get(`/api/pages/${page.plain}/backlinks`)).pages).sort()).toEqual([from, hidden].sort());
