@@ -28,7 +28,7 @@ async function open(...args: Parameters<typeof searchFixture>) {
   return fixture;
 }
 
-it("matches word prefixes with case and accents folded, ranks by BM25 and opens a Document block with original UTF-16 ranges", async () => {
+it("matches word prefixes with case and accents folded, puts the best match first and opens a Document block with original UTF-16 ranges", async () => {
   const { replica } = await open();
   await catalog(replica, [
     page("Reading room"),
@@ -86,6 +86,24 @@ it("limits results, accepts cancellation and ignores rows without an authorized 
   const search = searchReplica(replica, "exact", { signal: controller.signal });
   controller.abort();
   expect(await search).toEqual([]);
+});
+
+it("counts only the matches the filters keep when it decides whether there are too many to score", async () => {
+  const { replica } = await open();
+  const changed = (minute: number) => {
+    const updatedAt = new Date(now + minute * 60_000).toISOString();
+    return { createdAt: updatedAt, updatedAt, createdByName: null, updatedByName: null };
+  };
+  await catalog(replica, [
+    { ...page("exact"), title: "Harvest", library: changed(0) },
+    ...Array.from({ length: 320 }, (_, i) => ({ ...page(`page${i}`), title: `Harvest of year ${i}`, library: changed(i + 1) })),
+    { ...page("newest", "w2"), title: "Notes on harvest and storage", library: changed(1_000) },
+    { ...page("best", "w2"), title: "Harvest list", library: changed(500) },
+  ]);
+  const ids = async (filters?: { workspaceId: string }) => (await searchReplica(replica, "harvest", { limit: 3, filters })).map(({ id }) => id);
+  expect(await ids()).toEqual(["exact", "newest", "best"]);
+  expect(await ids({ workspaceId: "w" })).toEqual(["exact", "page319", "page318"]);
+  expect(await ids({ workspaceId: "w2" })).toEqual(["best", "newest"]);
 });
 
 it("rejects indexed text for a catalog page whose body is missing", async () => {

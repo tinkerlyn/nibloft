@@ -318,7 +318,11 @@ it("rejects queries on a restored backup before reading and after a read started
 
 it.each([
   "BEGIN",
-  "SELECT p.page_id, s.rowid",
+  "SELECT s.rowid",
+  "SELECT p.page_id, p.id AS rowid",
+  "SELECT block FROM replica_search_data",
+  "SELECT id, sz FROM replica_search_docsize",
+  "SELECT rowid, bm25",
   "SELECT j.value AS page_id, f.frame",
   "SELECT j.value AS page_id FROM json_each(?) j\n  JOIN download_pages",
   "SELECT p.id FROM json_each",
@@ -385,7 +389,7 @@ it("says while the index is being rebuilt, and shows what it already finds", asy
   expect(await querySearch(replica, "quartet")).toMatchObject({ status: "ready", hits: [{ id: "p" }], rebuilding: false });
 });
 
-it("ranks inside the index with the shared BM25 weights and reads extracts for the kept results only", async () => {
+it("scores with the shared weights and reads extracts for the kept results only", async () => {
   const probe = readObserver();
   const { replica } = await open(probe.driver);
   await catalog(replica, [{ ...page("p"), title: "qx yz" }]);
@@ -393,8 +397,8 @@ it("ranks inside the index with the shared BM25 weights and reads extracts for t
   await querySearch(replica, "qx yz");
   const sql = probe.statements.join("\n");
   expect(sql).toContain("FROM replica_search s CROSS JOIN search_pages p ON p.id = s.rowid");
-  expect(sql).toContain("p.created, p.space_row, p.page_id");
-  expect(sql).toContain("ORDER BY bm25(replica_search, 8, 1, 2)");
+  expect(sql).toContain("ORDER BY f.frame ->> '$.library.updatedAt' DESC, p.created, p.space_row, p.page_id");
+  expect(sql).toContain("bm25(replica_search, 8, 1, 2) AS whole");
   expect(sql).toMatch(/snippet\(replica_search, 1, char\(1\), char\(2\), '…', 14\)/);
   expect(sql).not.toContain("instr(");
 });

@@ -302,3 +302,4 @@ Newest last. Keep this list up to date with each significant change.
   aren't announced to them.
 - 2026-12-31: the search is made only of what the person searching can open, also in its order. A page is still found by the
   title of a page it links to, for those who can open that one.
+- 2027-01-01: the iPad's search without a connection puts results in the same order as the web.

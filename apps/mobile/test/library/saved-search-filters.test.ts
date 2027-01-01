@@ -43,7 +43,7 @@ it("applies saved-search filters inside the index, uses signed scope, and fails 
     });
     const results = async (filters: NonNullable<Parameters<typeof querySearch>[2]>["filters"], q = "Quartz") =>
       (await querySearch(f.replica, q, { filters })).hits.map(({ id }) => id);
-    expect(await results({ workspaceId: "one", kind: "page" })).toEqual(["old", "new"]);
+    expect(await results({ workspaceId: "one", kind: "page" })).toEqual(["new", "old"]);
     expect(await results({ kind: "database" })).toEqual(["db-one", "db-two"]);
     expect(await results({ databaseId: "db-one", kind: "row" })).toEqual(["row-one"]);
     expect(await results({ authorId: "real-author" })).toEqual(["row-one"]);

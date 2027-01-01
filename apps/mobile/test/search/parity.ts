@@ -3,8 +3,12 @@
 // (test/runtime/runtime.test.ts) and on the device's SQLite in the portable runtime corpus (parity.corpus.ts). Pure
 // data: no Node or Vitest imports.
 
-/** A page of the corpus. Pages are created in this order; `text` is one paragraph per entry. */
-export type ParityPage = { key: string; title: string; text?: readonly string[]; parent?: string };
+/**
+ * A page of the corpus. Pages are created in this order; `text` is one paragraph per entry, and `links` the pages linked
+ * to, each in a paragraph after it. The texts are written after all pages were created, in this order too: the last page with
+ * a text is the one changed last.
+ */
+export type ParityPage = { key: string; title: string; text?: readonly string[]; links?: readonly string[]; parent?: string };
 /** A query and the pages expected, best first. */
 export type ParityCase = { name: string; query: string; expected: readonly string[] };
 
@@ -61,16 +65,16 @@ export const parityCases: readonly ParityCase[] = [
   { name: "a title hit ranks above a body hit", query: "orchid", expected: ["orchid", "watering"] },
   { name: "emoji alone is no word", query: "🎉", expected: [] },
   { name: "emoji next to a word", query: "🎉party", expected: ["party"] },
-  { name: "many results: relevance, not recency or favorites", query: "tomato", expected: ["tomato4", "tomato3", "tomato5", "tomato2", "tomato6", "tomato1"] },
-  { name: "equal scores keep the order pages were created in", query: "twin", expected: ["twinA", "twinB"] },
-  { name: "a one-letter query is a prefix", query: "w", expected: ["wasser", "watering", "orchid", "twinA", "twinB", "dampf", "hyphen"] },
+  { name: "many results: relevance, not recency or favorites", query: "tomato", expected: ["tomato4", "tomato3", "tomato6", "tomato2", "tomato5", "tomato1"] },
+  { name: "of equal matches, the one changed last comes first", query: "twin", expected: ["twinB", "twinA"] },
+  { name: "a one-letter query is a prefix", query: "w", expected: ["watering", "wasser", "orchid", "twinB", "twinA", "dampf", "hyphen"] },
   { name: "an empty query finds nothing", query: "", expected: [] },
   { name: "spaces and punctuation only", query: " -- ", expected: [] },
 ];
 
 /**
- * Where the iPad cannot return what the web returns, for a stated reason. Each one has its own small corpus, so that
- * its content does not change the BM25 statistics of the main one, and states both results.
+ * Where the iPad cannot return what the web returns, for a stated reason. Each one has its own small corpus and states
+ * both results.
  */
 export type ParityException = {
   name: string;
@@ -136,9 +140,35 @@ export const parityExceptions: readonly ParityException[] = [
     web: ["budget", "flat"],
     ipad: ["budget"],
   },
+  {
+    name: "a page that links to a page with the word twice",
+    reason: "The web counts a page linked to once, and not the length of its title. The iPad's index has the title in the text at each link, so the page counts a little more.",
+    pages: [
+      { key: "basil", title: "Basil" },
+      { key: "own", title: "Shopping", text: ["Basil and bread and milk."] },
+      { key: "linking", title: "Herbs", text: ["What grows on the balcony in summer."], links: ["basil", "basil"] },
+    ],
+    query: "basil",
+    web: ["basil", "own", "linking"],
+    ipad: ["basil", "linking", "own"],
+  },
 ];
 
-/** Cases that need a corpus of their own (a File page and attachments), where the web and the iPad agree. */
+/** More matches than are put in the order of how well they match (300, on both sides). */
+const meetings: readonly ParityPage[] = [
+  { key: "exact", title: "Meeting" },
+  { key: "longer", title: "Meetings" },
+  { key: "two", title: "Meeting notes" },
+  { key: "accent", title: "Méeting" },
+  ...Array.from({ length: 300 }, (_, i) => ({ key: `week${i}`, title: `Notes of the meeting in week ${i}` })),
+  { key: "first", title: "Meeting before all others" },
+  { key: "text", title: "Agenda", text: ["Meeting, meeting, meeting."] },
+];
+const newestWeeks = (last: number, n: number) => Array.from({ length: n }, (_, i) => `week${last - i}`);
+const manyExpected = ["accent", "longer", "exact", "first", ...newestWeeks(299, 16)];
+const fewExpected = ["text", "exact", ...newestWeeks(297, 18)];
+
+/** Cases that need a corpus of their own (a File page and attachments, hundreds of matches), where the web and the iPad agree. */
 export const paritySeparateCases: readonly ParityException[] = [
   {
     name: "a File page is found by its title",
@@ -147,5 +177,37 @@ export const paritySeparateCases: readonly ParityException[] = [
     query: "lease",
     web: ["lease"],
     ipad: ["lease"],
+  },
+  {
+    name: "a page is found by the title of a page it links to",
+    reason: "A link reads as the title of its page. The page itself comes first, a title counting most.",
+    pages: [
+      { key: "herbs", title: "Herbs", text: ["What grows on the balcony."], links: ["basil"] },
+      { key: "basil", title: "Basil" },
+    ],
+    query: "basil",
+    web: ["basil", "herbs"],
+    ipad: ["basil", "herbs"],
+  },
+  {
+    name: "more than 300 matches: the exact title, then the newest with the word in the title",
+    reason:
+      "Méeting, Meetings and Meeting begin with what was typed and have no further word. The page whose text has the word three times was changed last, and comes after all those with the word in their title.",
+    pages: meetings,
+    query: "MEET",
+    web: manyExpected,
+    ipad: manyExpected,
+  },
+  {
+    name: "300 matches: how well they match, then the newest",
+    reason: "A text full of the word comes before the page that is called exactly that.",
+    pages: [
+      { key: "exact", title: "Meeting" },
+      ...Array.from({ length: 298 }, (_, i) => ({ key: `week${i}`, title: `Notes of the meeting in week ${i}` })),
+      { key: "text", title: "Agenda", text: ["Meeting meeting meeting meeting. ".repeat(4).trim()] },
+    ],
+    query: "meeting",
+    web: fewExpected,
+    ipad: fewExpected,
   },
 ];

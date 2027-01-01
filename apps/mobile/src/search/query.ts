@@ -1,9 +1,9 @@
 import {
   ftsQuery,
   hasSearchFilters,
+  normalizeSearchText,
   SEARCH_INPUT_MAX,
   SEARCH_SNIPPET_TOKENS,
-  SEARCH_WEIGHTS,
   searchExtract,
   searchFiltersSchema,
   type SearchFilters,
@@ -15,11 +15,14 @@ import { hasDocumentBody, resolvePageType } from "../reuse/sidebar";
 import type { ReadTransaction, Replica, Task } from "../storage";
 import type { PageFrame } from "../sync/types";
 import type { IndexEntry } from "./indexing";
+import { relevance } from "./relevance";
 import { fold, markedText, type MatchRange } from "./text";
 
 export const maxResults = 50;
 /** Of the rows whose key only begins with what was typed, at most so many go before the matches of the words, as on the server. */
 const longerKeys = 10;
+/** Up to so many matches are put in the order of how well they match, as on the server (MATCHES in its search). */
+const scoredMatches = 300;
 
 /** `task`: a to-do without a block ID of its own, by its rank in the page (`Tasks` keys, packages/shared/src/tasks.ts). */
 export type SearchLocator = { pageId: string; block?: string; find?: string; task?: number; file?: string; annotation?: string };
@@ -62,7 +65,7 @@ const snippet = (column: number) => `snippet(replica_search, ${column}, char(1),
 
 /**
  * The web's search over what the device holds (src/search/README.md): the server's FTS5 query on one row per page with
- * the server's tokenizer, ranked by the same BM25, with the same extracts. Without words, the filters list the most
+ * the server's tokenizer, in the same order (bestMatches), with the same extracts. Without words, the filters list the most
  * recently changed pages.
  */
 export async function querySearch(
@@ -112,20 +115,7 @@ export async function querySearch(
             [...rules.args, count],
           );
         } else {
-          // The server ranks by BM25 alone, and equal scores come out in the order its pages were added to the index: when
-          // they were created (search_pages.created), then their row in the space.
-          // The index stays the outer loop: the words narrow more than the filters. Every row is a catalog page; the
-          // catalog entry and frame are joined for every match only when filters need them.
-          const order = `bm25(replica_search, ${SEARCH_WEIGHTS.title}, ${SEARCH_WEIGHTS.body}, ${SEARCH_WEIGHTS.cells}), p.created, p.space_row, p.page_id`;
-          const best = yield* tx.all<{ page_id: string; rowid: number }>(
-            filtered
-              ? `SELECT p.page_id, s.rowid FROM replica_search s CROSS JOIN search_pages p ON p.id = s.rowid
-                 JOIN replica_search_entries e ON e.id = p.id JOIN sync_frames f ON f.key = 'page:' || p.page_id
-                 WHERE replica_search MATCH ? AND e.source = 'catalog' AND ${rules.sql} ORDER BY ${order} LIMIT ?`
-              : `SELECT p.page_id, s.rowid FROM replica_search s CROSS JOIN search_pages p ON p.id = s.rowid
-                 WHERE replica_search MATCH ? ORDER BY ${order} LIMIT ?`,
-            [match, ...(filtered ? rules.args : []), count],
-          );
+          const best = yield* bestMatches(tx, match, input, filtered ? rules : undefined, count, signal);
           if (signal?.aborted) return unavailable;
           const frames = new Map(
             (best.length
@@ -220,6 +210,58 @@ export async function querySearch(
       return unavailable;
     });
   return signal?.aborted || replica.restoredFromBackup ? unavailable : response;
+}
+
+/**
+ * The pages matching the words and the filters, best first, in the server's order (findReadable and inOrder in its
+ * search). Up to `scoredMatches` of them: by how well each one matches, then the newest. When there are more, the words
+ * say little: a page whose title is what was typed first (the last word maybe unfinished), then those with all the words
+ * in their title, then the others, the newest first in each. Equal ones come in the order they were created.
+ */
+function* bestMatches(
+  tx: ReadTransaction,
+  match: string,
+  input: string,
+  filters: { sql: string; args: (string | number)[] } | undefined,
+  count: number,
+  signal?: AbortSignal,
+): Task<{ page_id: string; rowid: number }[]> {
+  type Match = { page_id: string; rowid: number };
+  // The index stays the outer loop: the words narrow more than the filters.
+  const from = `FROM replica_search s CROSS JOIN search_pages p ON p.id = s.rowid CROSS JOIN sync_frames f ON f.key = 'page:' || p.page_id
+    ${filters ? "JOIN replica_search_entries e ON e.id = p.id AND e.source = 'catalog'" : ""}
+    WHERE replica_search MATCH ?${filters ? ` AND ${filters.sql}` : ""}`;
+  const args = filters?.args ?? [];
+  const newest = "f.frame ->> '$.library.updatedAt' DESC, p.created, p.space_row, p.page_id";
+  // When each page was changed is in its frame, and takes longer to read than the match: only once it is known to count.
+  const some = yield* tx.all<{ rowid: number }>(`SELECT s.rowid ${from} LIMIT ?`, [match, ...args, scoredMatches + 1]);
+  if (signal?.aborted || !some.length) return [];
+  if (some.length <= scoredMatches) {
+    const rows = some.map(({ rowid }) => rowid);
+    const matches = yield* tx.all<Match>(
+      `SELECT p.page_id, p.id AS rowid FROM json_each(?) j CROSS JOIN search_pages p ON p.id = j.value
+       CROSS JOIN sync_frames f ON f.key = 'page:' || p.page_id ORDER BY ${newest}`,
+      [JSON.stringify(rows)],
+    );
+    if (signal?.aborted) return [];
+    const scores = yield* relevance(tx, match, rows, signal);
+    return matches.sort((a, b) => scores.get(b.rowid)! - scores.get(a.rowid)!).slice(0, count);
+  }
+  // SQLite can't fold a title as the server's mention_title does. With all the words in it and as many spaces as were
+  // typed, few titles are left to compare here.
+  const typed = normalizeSearchText(input.slice(0, SEARCH_INPUT_MAX).trim());
+  const named = `title : (${match})`;
+  const whole = (yield* tx.all<{ rowid: number; title: string }>(
+    `SELECT s.rowid, p.title ${from} AND length(trim(p.title)) - length(replace(trim(p.title), ' ', '')) = ?`,
+    [named, ...args, typed.split(" ").length - 1],
+  )).filter(({ title }) => normalizeSearchText(title.trim()).startsWith(typed));
+  if (signal?.aborted) return [];
+  return yield* tx.all<Match>(
+    `SELECT p.page_id, s.rowid ${from}
+     ORDER BY s.rowid IN (SELECT value FROM json_each(?)) DESC, s.rowid IN (SELECT rowid FROM replica_search WHERE replica_search MATCH ?) DESC,
+       ${newest} LIMIT ?`,
+    [match, ...args, JSON.stringify(whole.map(({ rowid }) => rowid)), named, count],
+  );
 }
 
 /** The rows that have or had exactly this key, in the copies on this iPad. */
