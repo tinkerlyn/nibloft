@@ -159,10 +159,11 @@ it("binds cursors to their selector and device, validates positions, and resets 
   expect((await otherDevice("changes", {}, page.cursor)).statusCode).toBe(400);
   const p = page.cursor.position;
   expect((await read("changes", {}, { ...page.cursor, position: p.slice(0, -1) + (p.endsWith("a") ? "b" : "a") })).statusCode).toBe(400);
+  const clock = app.db.$client.prepare("SELECT seq FROM mobile_database_clock").pluck().get();
   const setPosition = app.db.$client.prepare("UPDATE mobile_database_clock SET seq = ? WHERE id = 1");
   setPosition.run(0);
   expect((await read("changes", {}, page.cursor)).json()).toMatchObject({ error: "database_projection_reset", reason: "cursor_ahead" });
-  setPosition.run(page.watermark.seq);
+  setPosition.run(clock);
   const generation = "c".repeat(32);
   app.db.$client.prepare("UPDATE sync_instance SET incarnation = ?").run(generation);
   for (const [mode, cursor] of [

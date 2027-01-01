@@ -7,10 +7,20 @@ export function databaseRevisions(sqlite: Db["$client"]) {
     "SELECT CAST(seq AS TEXT) AS seq, CAST(people_seq AS TEXT) AS people, CAST(plugins_seq AS TEXT) AS plugins FROM mobile_database_clock WHERE id = 1",
   );
   const version = sqlite.prepare<[string], string>("SELECT CAST(seq AS TEXT) FROM mobile_database_revisions WHERE database_id = ?").pluck();
+  const count = sqlite
+    .prepare<[string], string>(
+      `
+    INSERT INTO mobile_database_copies(user_id, seq) VALUES (?, 1)
+    ON CONFLICT(user_id) DO UPDATE SET seq = seq + 1 RETURNING CAST(seq AS TEXT)
+  `,
+    )
+    .pluck();
   return {
     clock: () => clock.get()!,
     position: () => position.get()!,
     version: (id: string) => version.get(id) ?? "0",
+    /** The number of what one of this person's devices is sent now: higher than all before. */
+    nextCopy: (userId: string) => count.get(userId)!,
   };
 }
 

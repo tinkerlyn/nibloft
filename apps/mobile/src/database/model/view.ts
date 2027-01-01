@@ -144,8 +144,8 @@ function canEditCells(schema: DatabaseSchema) {
 }
 
 // Resolve both grants in one local snapshot. A database checkpoint can keep
-// its old sequence on a successful no-op poll, even after other databases
-// advance the global clock. Compare the row and its editable schema, ignoring
+// its old sequence on a successful no-op poll, even after this person was sent
+// newer copies of other databases. Compare the row and its editable schema, ignoring
 // the predecessor (always null for a standalone row) and saved view filters.
 function* rowProjection(tx: ReadTransaction, key: string, individualKey: string | undefined, id: string) {
   const source = yield* readableProjection(tx, key);
