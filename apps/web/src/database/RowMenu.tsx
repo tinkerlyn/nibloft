@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
-import { Copy, CornerDownRight, ExternalLink, Link2, Maximize2, SmilePlus, Star, Trash2 } from "lucide-react";
+import { Copy, CornerDownRight, ExternalLink, GitBranch, Link2, Maximize2, SmilePlus, Star, Trash2 } from "lucide-react";
 import { intlLocale, ORDER_STEPS, subItemProps, t, type DatabaseData, type DatabaseRow } from "@nibloft/shared";
 import { cantRestore, mayAddTo } from "./rowRights";
 import { addSubItem } from "./subItems";
@@ -17,6 +17,8 @@ import { toElement, type MenuAnchor } from "../components/PageMenu";
 import { IconPanel, remember } from "../components/IconPicker";
 import type { useDatabaseActions } from "./hooks";
 import { toastError } from "../components/Toasts";
+import { usePluginResourceWorkspace } from "../plugins/resourceScope";
+import { copyBranchName } from "../trackers/branchName";
 
 type Actions = ReturnType<typeof useDatabaseActions>;
 
@@ -77,6 +79,7 @@ export function RowMenu({
   const search = useRef<HTMLInputElement>(null);
   const row = rows.length === 1 ? rows[0] : null;
   const allowed = captureContentAccess(row?.id ?? data.id);
+  const copyBranch = copyBranchName(usePluginResourceWorkspace(data.id, true), data.properties, row ?? { title: "", values: {} }, allowed);
   const starred = !!row && !!favorites.data?.some((p) => p.id === row.id);
 
   const close = (action: () => unknown) => () => {
@@ -120,6 +123,7 @@ export function RowMenu({
       { key: "tab", icon: <ExternalLink size={15} />, label: t("page.openNewTab"), run: close(() => void window.open(rowHref(row), "_blank", "noopener")) },
       { key: "link", section: "", icon: <Link2 size={15} />, label: t("page.copyLink"), run: close(() => copyText(`${location.origin}${rowHref(row)}`, allowed)) },
     );
+    if (copyBranch) entries.push({ key: "branch", icon: <GitBranch size={15} />, label: t("github.branch.copy"), run: close(copyBranch) });
   }
   if (row && steps) {
     for (const [i, step] of ORDER_STEPS.filter((name) => steps[name]).entries()) {

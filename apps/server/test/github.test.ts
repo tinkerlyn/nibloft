@@ -63,7 +63,7 @@ describe("connecting", () => {
     expect(told()).toEqual([page]);
     expect(await shown(page)).toEqual([["Fix the login", "PR #41 · merged"]]);
     expect(await details(id)).toEqual({
-      ...{ private: true, titles: true, problem: null, nextAt: null },
+      ...{ private: true, titles: true, problem: null, nextAt: null, projects: [] },
       token: { owner: "Boris", isOwn: true, expiresAt: "2027-04-01T10:00:00.000Z" },
       askedAt: new Date().toISOString(),
       answeredAt: new Date().toISOString(),

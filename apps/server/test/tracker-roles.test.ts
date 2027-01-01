@@ -314,6 +314,11 @@ describe("who is told", () => {
       [`POST /spaces/${space}/github`]: 404,
       [`PATCH /github/${web.id}`]: 404,
       [`DELETE /github/${web.id}`]: 404,
+      [`GET /spaces/${space}/github/projects`]: 404,
+      [`PUT /github/${web.id}/projects/${web.items}`]: 404,
+      [`DELETE /github/${web.id}/projects/${web.items}`]: 404,
+      [`GET /databases/${web.items}/pull-requests`]: 200,
+      [`GET /pages/${web.items}/pull-requests`]: 200,
       // Of every feature: whether it is on for a page they can read.
       [`GET /on/${web.items}`]: 200,
     });

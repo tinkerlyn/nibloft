@@ -10,6 +10,7 @@ import {
   CornerUpRight,
   Download,
   FilePlus,
+  GitBranch,
   History,
   LayoutTemplate,
   Link2,
@@ -50,7 +51,7 @@ import { sessionStamp } from "../lib/session-change";
 import { backlinksQuery, keys, knownPage, PAGE_VIEW, showSavedPage, usePage, useRefreshPages, useWorkspacePages } from "../lib/queries";
 import { useRegisterActions } from "../lib/actions";
 import { usePageActions } from "../lib/pageActions";
-import { MoveDialog } from "../components/PageMenu";
+import { MoveDialog, PageMenuItem } from "../components/PageMenu";
 import { pageRoleLabel } from "../lib/labels";
 import { pageTitle } from "../lib/tree";
 import { FavoriteButton } from "../components/FavoriteButton";
@@ -73,6 +74,7 @@ import { closeSuggestions } from "../editor/suggestion";
 import { DatabaseTable } from "../database/DatabaseTable";
 import { PinnedProperties } from "../database/PinnedProperties";
 import { useRowPage } from "../database/rowPage";
+import { copyBranchName } from "../trackers/branchName";
 import { SpaceParts } from "../components/FeatureParts";
 import { featureWidgets } from "../lib/screens";
 import { PluginSections } from "../components/PluginSections";
@@ -326,6 +328,7 @@ function PageView({ page, opened }: { page: PageDetail; opened: number }) {
     }
     // Again when its font size changes with the pane's width, and before the page is shown that waited for its layout.
   }, [title, narrow, titleWidth, row.waits]);
+  const copyBranch = row.data && !page.template ? copyBranchName(page.workspaceId, row.data.properties, { ...row.data.row, title: page.title }, canReleaseContent) : null;
   const header = headerOf(row.layout);
   const layout = useMemo(() => documentLayout(row.layout, row.absent.split("\n")), [row.layout, row.absent]);
   const contents = useRowContents(row, layout, page.locked);
@@ -658,6 +661,17 @@ function PageView({ page, opened }: { page: PageDetail; opened: number }) {
                 ))}
               </div>
             </div>
+          )}
+          {copyBranch && (
+            <PageMenuItem
+              icon={<GitBranch size={15} />}
+              onClick={() => {
+                setMenu(null);
+                void copyBranch();
+              }}
+            >
+              {t("github.branch.copy")}
+            </PageMenuItem>
           )}
           {addLinks.item}
           {arrange.item}

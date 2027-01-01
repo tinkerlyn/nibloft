@@ -15,7 +15,10 @@ const { asked, server } = await vi.hoisted(async () => {
   const { tinyDom } = await import("./tinyDom");
   tinyDom();
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  return { asked: [] as [string, unknown?][], server: { connections: [] as unknown[], tokens: [] as unknown[], refuse: undefined as unknown } };
+  return {
+    asked: [] as [string, unknown?][],
+    server: { connections: [] as unknown[], projects: [] as unknown[], tokens: [] as unknown[], refuse: undefined as unknown },
+  };
 });
 vi.mock("../src/lib/api", async (original) => ({
   ...(await original<object>()),
@@ -23,6 +26,7 @@ vi.mock("../src/lib/api", async (original) => ({
     asked.push(method === "GET" ? [`GET ${path}`] : [`${method} ${path}`, body]);
     if (method !== "GET" && server.refuse) throw server.refuse;
     if (path.startsWith("/auth/me/github-tokens")) return { tokens: method === "GET" ? server.tokens : [] };
+    if (path.endsWith("/github/projects")) return { projects: server.projects };
     return path.includes("github") ? { connections: server.connections } : { trackers: [] };
   },
 }));
@@ -34,7 +38,7 @@ const connection = (more: Partial<Details> = {}): GitHubConnection => ({
   id: "one",
   repository: "acme/website",
   details: {
-    ...{ private: true, titles: true, problem: null, nextAt: null, askedAt: "2027-01-10T10:00:00Z", answeredAt: "2027-01-10T10:00:00Z" },
+    ...{ private: true, titles: true, problem: null, nextAt: null, askedAt: "2027-01-10T10:00:00Z", answeredAt: "2027-01-10T10:00:00Z", projects: [] },
     token: { owner: "Anna", isOwn: true, expiresAt: new Date(Date.now() + 90 * DAY).toISOString() },
     ...more,
   },
@@ -46,7 +50,7 @@ let root: Root;
 let shown: TinyNode;
 beforeEach(() => {
   asked.length = 0;
-  Object.assign(server, { connections: [connection()], tokens: [], refuse: undefined });
+  Object.assign(server, { connections: [connection()], projects: [], tokens: [], refuse: undefined });
   shown = document.createElement("div") as unknown as TinyNode;
   root = createRoot(shown as unknown as Element);
 });
@@ -174,6 +178,69 @@ it("says why somebody else's hidden titles can't be shown, and lets every owner 
   await draw();
   expect(box().disabled).toBe(false);
   expect(text()).not.toContain(t("github.titlesLocked"));
+});
+
+const statuses = [
+  { id: "doing", name: "In progress", color: "blue", group: "in_progress" },
+  { id: "done", name: "Done", color: "green", group: "done" },
+];
+const choices = [
+  { id: "web", title: "Website", key: "WEB", statuses },
+  { id: "app", title: "App", key: "APP", statuses },
+  { id: "old", title: "", key: null, statuses: [] },
+];
+const choose = async (label: string, value: string) => {
+  const list = all("select").find(
+    ({ node, props }) => (props as unknown as Record<string, string>)["aria-label"] === label || node.parentNode?.textContent.startsWith(label),
+  )!;
+  await act(async () => list.props.onChange({ target: { value } }));
+  await settle();
+};
+const put = (id: string) => `PUT ${FEATURE}/github/one/projects/${id}`;
+
+it("lists the projects whose keys count, with what a pull request does to the status", async () => {
+  server.projects = choices;
+  await draw();
+  expect(text()).toContain(t("github.projects.none"));
+  expect(text()).toContain(t("github.projects.help"));
+  server.connections = [connection({ projects: [{ id: "web", title: "Website", key: "WEB", opened: null, merged: null }] })];
+  await choose(t("github.projects.add"), "web");
+  expect(asked.at(-1)).toEqual([put("web"), { opened: null, merged: null }]);
+  expect(text()).not.toContain(t("github.projects.none"));
+  // What is listed isn't offered again.
+  const offered = all("select").at(-1)!.node.textContent;
+  expect(offered).toBe(`${t("github.projects.add")}App · APP${t("common.untitled")}`);
+  server.connections = [connection({ projects: [{ id: "web", title: "Website", key: "WEB", opened: null, merged: "done" }] })];
+  await choose(t("github.merged"), "done");
+  expect(asked.at(-1)).toEqual([put("web"), { opened: null, merged: "done" }]);
+  await choose(t("github.opened"), "doing");
+  expect(asked.at(-1)).toEqual([put("web"), { opened: "doing", merged: "done" }]);
+  await choose(t("github.merged"), "");
+  expect(asked.at(-1)).toEqual([put("web"), { opened: null, merged: null }]);
+  server.connections = [connection()];
+  await act(async () =>
+    all("button")
+      .find(({ props }) => (props as unknown as Record<string, string>)["aria-label"] === t("github.projects.remove", { name: "Website" }))!
+      .props.onClick(),
+  );
+  await settle();
+  expect(asked.at(-1)).toEqual([`DELETE ${FEATURE}/github/one/projects/web`, undefined]);
+  expect(text()).toContain(t("github.projects.none"));
+});
+
+it("says when a project has no key, a status is gone, or the space has no projects", async () => {
+  await draw();
+  expect(text()).toContain(t("github.projects.missing"));
+  await act(async () => root.unmount());
+  root = createRoot(shown as unknown as Element);
+  server.projects = choices;
+  server.connections = [connection({ projects: [{ id: "old", title: "", key: null, opened: null, merged: "deleted" }] })];
+  await draw();
+  expect(text()).toContain(t("github.projects.noKey"));
+  expect(text()).toContain(t("github.statusGone"));
+  server.refuse = new ApiError(400, "github_status", "Not that status.");
+  await choose(t("github.opened"), "");
+  expect(text()).toContain("Not that status.");
 });
 
 it("somebody's account lists the tokens they entered, and deletes one after asking", async () => {

@@ -66,6 +66,23 @@ export const addWebLink = (db: DbLike, providers: LinkProviders, userId: string,
     return { link: providers.shown(tx, () => workspaceId, [link])[0]!, provider: known?.provider ?? null };
   });
 
+/**
+ * A link that a provider of this server makes by itself, in the name of a member: with their rights on the page, and only while it knows the address. A plain link
+ * to it that is there already, such as a guest's, becomes that one. Fails as `addWebLink` does.
+ */
+export const addKnownLink = (db: DbLike, providers: LinkProviders, userId: string, pageId: string, url: URL) =>
+  write(db, userId, pageId, (tx, page) => {
+    const known = getWorkspaceRole(tx, userId, page.workspaceId) !== null && providers.recognise(tx, page.workspaceId, url.href, true);
+    if (!known) throw notFound();
+    const plain = and(eq(externalLinks.pageId, page.id), eq(externalLinks.address, webLinkAddress(url)), isNull(externalLinks.provider));
+    const isTaken = tx
+      .update(externalLinks)
+      .set({ ...known, byMember: true, refreshAt: new Date() })
+      .where(plain)
+      .run().changes;
+    if (!isTaken) addWebLink(tx, providers, userId, page.id, url);
+  });
+
 const oneOf = (pageId: string, linkId: string) => and(eq(externalLinks.pageId, pageId), eq(externalLinks.id, linkId));
 
 /** An empty title takes the given name away. */

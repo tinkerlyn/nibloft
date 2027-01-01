@@ -328,3 +328,6 @@ Newest last. Keep this list up to date with each significant change.
   issues then show number, title and state, and follow changes within minutes. Titles can be left out.
 - 2027-01-01: "Create item from this" on selected text of a page and on a comment opens "New item" with that text, and leaves
   a link to the item at the place, which says nothing of it to who can't read it.
+- 2027-01-01: a pull request with the key of an item in its branch, title or description is linked with that item by itself, for the projects
+  listed for its repository. The item's card shows its state, and its status can change when one is opened and when the last one is merged.
+  "Link item" offers the last pull requests, and the menu of an item copies a name for its branch.

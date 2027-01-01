@@ -14,6 +14,7 @@ with it. A package that has to deviate changes this page in the same pull reques
 - [Task databases](#task-databases)
 - [Trackers](#trackers), and [setting one up](#setting-up-a-tracker)
 - [GitHub repositories](#github-repositories)
+- [Pull requests and items](#pull-requests-and-items)
 - [Options for some rows only](#options-for-some-rows-only)
 - [The presentation document](#the-presentation-document)
 - [Row keys](#row-keys)
@@ -433,7 +434,7 @@ created_at, updated_at, closed_at        GitHub's times
 - *After each answer* the connection is looked at again in the transaction that writes: it is there, its token is the one that was used, and the feature is on.
   Otherwise the answer counts for nothing.
 - *Hidden titles.* Every owner can hide titles. Only the person whose token it is can show them, or an owner who enters a token of their own: it may read more than
-  others can on GitHub. **Anything that offers pull requests to choose from, such as a list of the last ones (P11.2), must respect `titles` in the same way**, for
+  others can on GitHub. **Anything that offers pull requests to choose from, such as the list of the last ones, must respect `titles` in the same way**, for
   branches and descriptions as well: else it is another way to what was hidden.
 - *Who may what.* Owners connect, change and disconnect, and read the details. Members read which repositories there are. Guests, and people with a page or a
   project only, get the 404 of a space they aren't in. The activity log says that a repository was connected, and not which.
@@ -449,7 +450,65 @@ created_at, updated_at, closed_at        GitHub's times
 
 **State.** In use since P11.1, by the web links of items and pages and the settings of a space.
 
-**Filled in by** P11.1. P11.2 links by key and changes the status (in `keep`); P11.3 is the iPad's part; the GitHub App with its webhooks is P6.
+**Filled in by** P11.1. What follows from a pull request for the items it names: [Pull requests and items](#pull-requests-and-items). P11.3 is the iPad's part;
+the GitHub App with its webhooks is P6.
+
+## Pull requests and items
+
+**For.** A pull request that says `WEB-12` is linked with that item by itself, the item says how far it is, and its status can follow.
+
+**Shape.** One table, `github_projects`: which projects a repository is connected with, and what opening and merging do to the status of their items.
+
+```
+connection_id, project_id   primary key; the project is a row of a tracker's projects, of any tracker of the space
+opened, merged              an option of the status of the work items, or null: nothing
+looked                      whether what was known before the project was listed has been gone through for its keys
+```
+
+`keysOfPull` (`packages/shared/src/pull-keys.ts`) says which keys a pull request has and whether each **moves** its item: in the branch at the start or after
+`/`, anywhere in the title, and in the description after "fixes", "closes" or "resolves" they do; any other key in the description only links, and so does one
+in the title after "refs", "part of" or "see". The title and the branch of a "Revert" (`Revert "WEB-12 …"`, `revert-41-…`) have those of the one it takes
+back, and only link. Of a description the first 20,000 characters are known. Comments in the description (`<!-- -->`), commit messages and comments on GitHub
+don't count. `Following` (`github-items.ts`) does the rest. `keep` calls it in the transaction that stores the pull request.
+
+**Rules.**
+
+- *Which item.* A key counts if the project that gave it, or the one the item is in now, is connected with this repository. So `UTF-8` links nothing, and an
+  item that changed its project is still found by its old key. Its status follows the rule of the project it is in **now**, and none if that one isn't connected.
+- *In whose name.* Links and changes are made with the rights of the person whose token it is, **as they are at that moment** (`requireRow`, `assertUnlocked`).
+  What they may not do is left out without a word, as the item itself may be something that nobody may be told of.
+- *A link made by itself* is one that a member added (`by_member`): it shows a state, and becomes plain when its item moves to another space. A plain link that
+  was there, such as a guest's, becomes that one. It tells every reader of the item that there is such a pull request, which the settings say.
+- *Nothing twice, without a mark of its own.* Each step compares with the pull request as it was stored before, in the transaction that stores the new one. A
+  key that was in it before was dealt with then, so a link that somebody removed stays away, until the key is taken out of the pull request and, in a later
+  round, put in again. A repository's first look and a project that is listed later (`catchUp`) make links only.
+- *Opened*: an open pull request that isn't a draft, when it is opened, becomes ready, is opened again, or names the item anew.
+- *Merged*: into the default branch as GitHub names it in the same answer, and when no other pull request that does this item is open, in any repository of
+  the space. Drafts hold it up too; those from forks, those that only refer to it, and those linked by hand don't. One that is closed without a merge does
+  nothing, also not for a merge that it held up.
+- *The order that they are heard in* says nothing: of two in one page of an answer the merged one is stored last (`take`), and one that turns out to have
+  ended before another was merged, on another page or in another repository, lets that merge count after all (`makeWay`).
+- *Forks.* Anybody can open a pull request from a fork of a public repository and write any key in it. It is linked as any other. Opening it moves nothing,
+  and it **never holds an item back**; merging it, which takes somebody of the repository, moves the items it named before the merge. It adds no link to an
+  item that has 30 (`ROOM_FOR_FORKS`), so that strangers can't use up the links a page can have.
+- *News only.* What was so before the repository was connected moves nothing, and neither does what happened over 7 days ago: a token that had ended, or a server that was off,
+  doesn't set items back to work that people have long gone on with.
+- *Forward only*, by the order of the options: to a later category, or a later status in the same one. A cancelled item stays so, and "cancelled" can't be chosen for a rule.
+- *The change* goes through `prepareRowEdit` and `writeRowEdit` with the source `github`. In notices it counts as automatic: nobody is named, and the person whose
+  token it is is told like anybody else. Automations hear of it after it is stored.
+- *One item that fails* (a savepoint each) holds up neither the others nor the reading.
+- *What people are told.* `GET /databases/:id/pull-requests` has number and state by item, for the cards of a board, of the links those items show anyway. `GET
+  /pages/:id/pull-requests` has the last ones of the space's repositories to choose from, for members who may edit the page: with no title where those are hidden, never
+  branch or description, and **without saying which items they name**, as the reader may not know of them.
+- *Projects* of a connection are shown to owners, each those they can read.
+
+**Copies and files.** As for the repositories.
+
+**iPad.** Nothing yet, as the app shows no web links. Items move there as with any other change.
+
+**State.** In use since P11.2, by the page and the card of an item, "Link item" and the settings of a space.
+
+**Filled in by** P11.2. P11.3 is the iPad's part; what the GitHub App of P6 hears goes the same way, through `keep`.
 
 ## Options for some rows only
 

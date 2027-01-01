@@ -927,9 +927,15 @@ export const aside: Record<string, string[]> = {
     "DELETE /api/features/product_management/setups/:setupId",
   ),
   "Numbers of the items that the reader may read (tracker-setup-rights.test.ts)": routes("GET /api/features/product_management/progress/:pageId"),
-  "GitHub repositories of a space: which there are, for its members, the rest for its owners (github.test.ts)": routes(
+  "GitHub repositories of a space: which there are, for its members, the rest for its owners (github.test.ts, github-keys.test.ts)": routes(
     "GET, POST /api/features/product_management/spaces/:spaceId/github",
     "PATCH, DELETE /api/features/product_management/github/:connectionId",
+    "GET /api/features/product_management/spaces/:spaceId/github/projects",
+    "PUT, DELETE /api/features/product_management/github/:connectionId/projects/:projectId",
+  ),
+  "Pull requests of the items the reader may read, and the last ones for members who may edit the page (github-keys.test.ts)": routes(
+    "GET /api/features/product_management/databases/:databaseId/pull-requests",
+    "GET /api/features/product_management/pages/:pageId/pull-requests",
   ),
   "Whether a feature is on for a page, to whoever can read the page (space-features.test.ts)": routes("GET /api/features/product_management/on/:pageId"),
   "The app itself": routes(

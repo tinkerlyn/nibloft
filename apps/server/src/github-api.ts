@@ -171,8 +171,22 @@ export interface GitHubItem {
   mergedAt: Date | null;
 }
 
-/** Null: it isn't one, or nothing that can be used. `repositoryId` is that of the repository it is in, where the answer says so. */
-export function itemOf(body: unknown, kind: GitHubItem["kind"]): (GitHubItem & { repositoryId: number | null }) | null {
+/** The name a link provider has for one: it stays when the repository is renamed. */
+export const referenceOf = (repositoryId: number, number: number) => `${repositoryId}#${number}`;
+export const repositoryIn = (reference: string) => Number(reference.split("#")[0]);
+export const numberIn = (reference: string) => Number(reference.split("#")[1]);
+
+/** As people are told it: a key of the provider's `states` (github.ts). */
+export function stateOf({ kind, open, draft, mergedAt, reason }: Pick<GitHubItem, "kind" | "open" | "draft" | "mergedAt" | "reason">) {
+  if (kind === "issue") return open ? "open" : reason === "not_planned" || reason === "duplicate" ? "not_planned" : "done";
+  return mergedAt ? "merged" : !open ? "closed" : draft ? "draft" : "open";
+}
+
+/**
+ * Null: it isn't one, or nothing that can be used. `repositoryId` is that of the repository it is in, and `intoDefault` whether it goes into the
+ * default branch there, where the answer says so.
+ */
+export function itemOf(body: unknown, kind: GitHubItem["kind"]): (GitHubItem & { repositoryId: number | null; intoDefault: boolean | null }) | null {
   const raw = object(body);
   const number = count(raw.number);
   const updatedAt = time(raw.updated_at);
@@ -180,6 +194,8 @@ export function itemOf(body: unknown, kind: GitHubItem["kind"]): (GitHubItem & {
   const [head, base] = [object(raw.head), object(raw.base)];
   const repositoryId = count(object(base.repo).id);
   const pull = kind === "pull";
+  const into = pull ? line(base.ref, MAX_BRANCH) : null;
+  const main = line(object(base.repo).default_branch, MAX_BRANCH);
   return {
     number,
     kind,
@@ -190,13 +206,14 @@ export function itemOf(body: unknown, kind: GitHubItem["kind"]): (GitHubItem & {
     reason: typeof raw.state_reason === "string" && /^\w{1,40}$/.test(raw.state_reason) ? raw.state_reason : null,
     draft: pull && raw.draft === true,
     branch: pull ? line(head.ref, MAX_BRANCH) : null,
-    base: pull ? line(base.ref, MAX_BRANCH) : null,
+    base: into,
     fork: pull && count(object(head.repo).id) !== repositoryId,
     createdAt: time(raw.created_at),
     updatedAt,
     closedAt: time(raw.closed_at),
     mergedAt: pull ? time(raw.merged_at) : null,
     repositoryId,
+    intoDefault: into && main ? into === main : null,
   };
 }
 

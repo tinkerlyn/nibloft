@@ -6,22 +6,40 @@ import {
   connectGitHubInput,
   GITHUB,
   GITHUB_CONNECTIONS_MAX,
+  GITHUB_PROJECTS_MAX,
   gitHubRepository,
+  gitHubRuleInput,
   needsSomebody,
   type GitHubConnection,
   type GitHubOwnToken,
   type GitHubProblem,
+  type GitHubProjectChoice,
+  type GitHubRule,
+  type PullChoice,
 } from "@nibloft/shared/github";
 import { PRODUCT_MANAGEMENT } from "@nibloft/shared/trackers";
-import { and, asc, eq, inArray, lt, sql } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, lt, sql } from "drizzle-orm";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { audit } from "./audit.js";
 import type { DbLike } from "./db/index.js";
-import { githubConnections, githubItems, githubTokens, pages, users, workspaces } from "./db/schema.js";
+import { githubConnections, githubItems, githubProjects, githubTokens, pages, users, workspaces } from "./db/schema.js";
 import { DeliveryError } from "./event-delivery.js";
 import type { FeatureNoticeKind } from "./feature-notices.js";
 import type { FeatureJob, FeatureTimer } from "./feature-work.js";
-import { askGitHub, GitHubRefusal, isPullRequest, itemOf, PAGE_SIZE, repositoryOf, type GitHubAnswer, type GitHubItem } from "./github-api.js";
+import {
+  askGitHub,
+  GitHubRefusal,
+  isPullRequest,
+  itemOf,
+  numberIn,
+  PAGE_SIZE,
+  referenceOf,
+  repositoryOf,
+  stateOf,
+  type GitHubAnswer,
+  type GitHubItem,
+} from "./github-api.js";
+import { Following, lastPulls, projectChoices, projectsOf, pullsIn } from "./github-items.js";
 import { HttpError, notFound, parseBody } from "./http.js";
 import { SlowDown, type LinkNews, type LinkProvider, type LinkReference } from "./link-providers.js";
 import { getPageRole, getWorkspaceRole } from "./permissions.js";
@@ -34,7 +52,7 @@ import type { FeatureRoute, FeatureSpace, FeatureUse, Thing } from "./space-feat
  * pull requests and issues. How it works: docs/TRACKER_CONTRACTS.md, "GitHub repositories".
  *
  * Every three minutes each connection is asked for the pull requests that changed since the last time. What GitHub says is stored
- * in `github_items`, and the links to it follow in the same transaction. Connections don't wait for each other, and each rests by itself.
+ * in `github_items`, and the links to it and the items it names follow in the same transaction (github-items.ts). Connections don't wait for each other, and each rests by itself.
  */
 
 /** What is half read. `page` is the next one. */
@@ -78,6 +96,8 @@ const TOKEN_NOTICE = "github_token";
 
 type Connection = typeof githubConnections.$inferSelect;
 type Token = typeof githubTokens.$inferSelect;
+/** As an answer of GitHub's describes it. */
+type FoundItem = NonNullable<ReturnType<typeof itemOf>>;
 type Item = Omit<typeof githubItems.$inferSelect, "connectionId" | "seenAt" | "etag">;
 
 /** A connection while it is asked. */
@@ -104,17 +124,10 @@ interface Session {
 class Stopped extends Error {}
 
 const byId = (id: string) => eq(githubConnections.id, id);
-const referenceOf = ({ repositoryId }: Pick<Connection, "repositoryId">, number: number) => `${repositoryId}#${number}`;
-const numberIn = (reference: string) => Number(reference.split("#")[1]);
 const addressOf = (name: string) => `/repos/${name.split("/").map(encodeURIComponent).join("/")}`;
 
-function stateOf({ kind, open, draft, mergedAt, reason }: Item): string {
-  if (kind === "issue") return open ? "open" : reason === "not_planned" || reason === "duplicate" ? "not_planned" : "done";
-  return mergedAt ? "merged" : !open ? "closed" : draft ? "draft" : "open";
-}
-
 const newsOf = (connection: Connection, item: Item): LinkNews => ({
-  reference: referenceOf(connection, item.number),
+  reference: referenceOf(connection.repositoryId, item.number),
   kind: item.kind,
   state: stateOf(item),
   title: (connection.titles && item.title) || null,
@@ -204,7 +217,7 @@ export class GitHub {
     const wanted = name.toLowerCase();
     // Another repository can have the name that one of them had before.
     const found = known.find((one) => one.name.toLowerCase() === wanted) ?? known.find(({ formerNames }) => formerNames.includes(wanted));
-    return found ? { reference: referenceOf(found, Number(number)), kind: what === "pull" ? "pull" : "issue" } : null;
+    return found ? { reference: referenceOf(found.repositoryId, Number(number)), kind: what === "pull" ? "pull" : "issue" } : null;
   }
 
   /**
@@ -343,6 +356,7 @@ export class GitHub {
     // Also while it rests: the token of somebody who has left goes now.
     if (session === "no_token") return this.withoutToken(id);
     if (session === "secret") return this.unreadable(id);
+    await this.catchUp(session);
     if (this.rests(connection, now)) return;
     this.set(session, { askedAt: new Date(now) });
     try {
@@ -597,7 +611,7 @@ export class GitHub {
         if (item?.number !== number) throw new GitHubRefusal("unreachable");
         // An issue doesn't say which repository it is in, and another one can have the name by now.
         if (what === "issue" && !session.met) await this.meet(session);
-        this.write(session, (tx, connection) => this.keep(tx, connection, item, asked, what === "issue" ? answer.etag : null));
+        this.follow(session, (keep) => void keep(item, asked, what === "issue" ? answer.etag : null));
         return item;
       }
     }
@@ -605,23 +619,41 @@ export class GitHub {
   }
 
   /** Stores a page of them, and changes the links: a few at a time, so that open pages are told of each. */
-  private async take(session: Session, items: GitHubItem[], asked: number) {
+  private async take(session: Session, found: FoundItem[], asked: number) {
+    // The merged ones last, in the order of their merges: what is merged waits for the others as they are now, not as they were a round ago.
+    const items = [...found].sort((a, b) => (a.mergedAt?.getTime() ?? 0) - (b.mergedAt?.getTime() ?? 0));
     for (let from = 0; from < items.length;) {
-      this.write(session, (tx, connection) => {
+      this.follow(session, (keep) => {
         for (const end = from + TOGETHER; from < items.length && from < end && session.links < LINKS_AT_ONCE; from++)
-          session.links += this.keep(tx, connection, items[from]!, asked);
+          session.links += keep(items[from]!, asked);
       });
-      if (session.links < LINKS_AT_ONCE) continue;
-      session.links = 0;
-      await sleep(200, undefined, { signal: session.signal });
+      await this.breathe(session);
     }
   }
 
+  /** After many links: open pages are told of each, if they aren't too many at once. */
+  private async breathe(session: Session) {
+    if (session.links < LINKS_AT_ONCE) return;
+    session.links = 0;
+    await sleep(200, undefined, { signal: session.signal });
+  }
+
+  /** Stores some of them in one transaction. What answers a changed item, such as an automation, hears of it when it is stored. */
+  private follow(session: Session, run: (keep: (item: FoundItem, asked: number, etag?: string | null) => number) => void) {
+    const moved = this.write(session, (tx, connection, { userId }) => {
+      const following = new Following(this.app, tx, connection, userId);
+      run((item, asked, etag = null) => this.keep(tx, connection, following, item, asked, etag));
+      return following.moved;
+    });
+    for (const change of moved)
+      this.app.automations.rowChanged(change, 0).catch((err: unknown) => this.app.log.error({ err }, "Automations could not follow a pull request"));
+  }
+
   /**
-   * One pull request or issue as it is at GitHub. What follows from a change belongs here, in the same transaction: the links to it do. Gives the
-   * number of links that changed.
+   * One pull request or issue as it is at GitHub. What follows from a change belongs here, in the same transaction: the links to it do, and
+   * the items it names. Gives the number of links that changed.
    */
-  private keep(tx: DbLike, connection: Connection, item: GitHubItem, asked: number, etag: string | null = null): number {
+  private keep(tx: DbLike, connection: Connection, following: Following, item: FoundItem, asked: number, etag: string | null): number {
     const before = tx
       .select()
       .from(githubItems)
@@ -653,8 +685,53 @@ export class GitHub {
       .run();
     const news = newsOf(connection, item);
     const was = before && newsOf(connection, before);
-    if (was && was.state === news.state && was.title === news.title && was.kind === news.kind) return 0;
-    return this.app.linkProviders.linksChanged(tx, GITHUB, news, [connection.workspaceId], new Date(asked));
+    const made = following.link(before, item);
+    const isSame = was?.state === news.state && was.title === news.title && was.kind === news.kind;
+    const changed = isSame && !made ? 0 : this.app.linkProviders.linksChanged(tx, GITHUB, news, [connection.workspaceId], new Date(asked));
+    following.move(before, item, item.intoDefault);
+    return changed;
+  }
+
+  /**
+   * Projects that were connected since: what is stored is gone through for their keys. Links only, as all of that happened before. It begins again
+   * after a stop.
+   */
+  private async catchUp(session: Session) {
+    const waiting = this.app.db
+      .select({ id: githubProjects.projectId })
+      .from(githubProjects)
+      .where(and(eq(githubProjects.connectionId, session.id), eq(githubProjects.looked, false)))
+      .all();
+    if (!waiting.length) return;
+    const only = new Set(waiting.map(({ id }) => id));
+    for (let after = 0; ;) {
+      const isDone = this.write(session, (tx, connection, { userId }) => {
+        const following = new Following(this.app, tx, connection, userId, only);
+        const items = tx
+          .select()
+          .from(githubItems)
+          .where(and(eq(githubItems.connectionId, session.id), eq(githubItems.kind, "pull"), gt(githubItems.number, after)))
+          .orderBy(asc(githubItems.number))
+          .limit(TOGETHER)
+          .all();
+        for (const item of items) {
+          after = item.number;
+          const made = following.link(undefined, item);
+          if (made) this.app.linkProviders.linksChanged(tx, GITHUB, newsOf(connection, item), [connection.workspaceId], item.seenAt);
+          session.links += made;
+        }
+        if (items.length === TOGETHER) return false;
+        tx.update(githubProjects)
+          .set({ looked: true })
+          .where(and(eq(githubProjects.connectionId, session.id), inArray(githubProjects.projectId, [...only])))
+          .run();
+        return true;
+      });
+      if (isDone || Date.now() > session.until) return;
+      await this.breathe(session);
+      // Others get their answers in between.
+      await new Promise((next) => setImmediate(next));
+    }
   }
 
   // --- By itself ----------------------------------------------------------------------------------
@@ -698,6 +775,7 @@ export class GitHub {
       .orderBy(asc(githubConnections.name))
       .all();
     const iso = (date: Date | null) => date?.toISOString() ?? null;
+    const projects = isOwner && lines.length ? projectsOf(db, workspaceId, projectChoices(db, userId, workspaceId)) : undefined;
     return {
       connections: lines.map(({ connection: { id, name, titles, askedAt, answeredAt, pausedUntil, ...one }, expiresAt, ownerId, owner }) => {
         const problem = owner === null ? "no_token" : one.problem;
@@ -709,6 +787,7 @@ export class GitHub {
               ...{ private: one.private, titles, problem },
               token: owner === null ? null : { owner, isOwn: ownerId === userId, expiresAt: iso(expiresAt) },
               ...{ askedAt: iso(askedAt), answeredAt: iso(answeredAt), nextAt: problem && iso(pausedUntil) },
+              projects: projects?.get(id) ?? [],
             },
           }),
         };
@@ -757,6 +836,11 @@ export class GitHub {
     tx.insert(githubTokens)
       .values({ connectionId, userId, token: encryptSecret(this.key, token), expiresAt })
       .run();
+    this.startAsking(tx, workspaceId, connectionId);
+  }
+
+  /** At once, and not with the next round. */
+  private startAsking(tx: DbLike, workspaceId: string, connectionId: string) {
     this.app.spaceFeatures.startJob(tx, PRODUCT_MANAGEMENT, ASK, { connectionId }, { workspaceId }, { order: `github ${connectionId}` });
   }
 
@@ -880,6 +964,41 @@ export class GitHub {
     return this.connections(this.app.db, use);
   }
 
+  /** Connects a project with a repository, or changes what its pull requests do there. */
+  setProject(use: FeatureUse, req: FastifyRequest, id: string, projectId: string) {
+    const rule: GitHubRule = parseBody(gitHubRuleInput, req.body);
+    this.change(use, req, "projects_changed", (tx) => {
+      const project = projectChoices(tx, use.userId, use.workspaceId).find((choice) => choice.id === projectId);
+      if (!project || !this.find(tx, id)) throw notFound();
+      const mine = eq(githubProjects.connectionId, id);
+      const there = tx.select().from(githubProjects).where(mine).all();
+      const before = there.find((one) => one.projectId === projectId);
+      // One that was deleted since may stay as it is: it does nothing.
+      const isKnown = (to: string | null, had?: string | null) => to === null || to === had || project.statuses.some((status) => status.id === to);
+      if (!isKnown(rule.opened, before?.opened) || !isKnown(rule.merged, before?.merged)) throw new HttpError(400, "github_status", t("github.error.status"));
+      if (!before && there.length >= GITHUB_PROJECTS_MAX)
+        throw new HttpError(409, "too_many_projects", t("github.error.projects", { max: GITHUB_PROJECTS_MAX }));
+      tx.insert(githubProjects)
+        .values({ connectionId: id, projectId, ...rule })
+        .onConflictDoUpdate({ target: [githubProjects.connectionId, githubProjects.projectId], set: rule })
+        .run();
+      if (!before) this.startAsking(tx, use.workspaceId, id);
+    });
+    return this.connections(this.app.db, use);
+  }
+
+  /** Links that were made stay. */
+  removeProject(use: FeatureUse, req: FastifyRequest, id: string, projectId: string) {
+    this.change(use, req, "projects_changed", (tx) => {
+      const { changes } = tx
+        .delete(githubProjects)
+        .where(and(eq(githubProjects.connectionId, id), eq(githubProjects.projectId, projectId)))
+        .run();
+      if (!changes) throw notFound();
+    });
+    return this.connections(this.app.db, use);
+  }
+
   disconnect(use: FeatureUse, req: FastifyRequest, id: string) {
     this.change(use, req, "disconnected", (tx) => {
       const connection = this.find(tx, id)?.connection;
@@ -893,7 +1012,7 @@ export class GitHub {
   }
 
   private release(tx: DbLike, connection: Connection) {
-    this.app.linkProviders.release(tx, GITHUB, connection.workspaceId, (reference) => reference.startsWith(referenceOf(connection, 0).slice(0, -1)));
+    this.app.linkProviders.release(tx, GITHUB, connection.workspaceId, (reference) => reference.startsWith(`${connection.repositoryId}#`));
   }
 }
 
@@ -910,7 +1029,8 @@ export function gitHubOf(app: FastifyInstance): GitHub {
 export const gitHubNotices: readonly FeatureNoticeKind[] = [{ kind: TOKEN_NOTICE, label: () => t("github.notice.kind") }];
 
 const connection: Thing = (db, id) => db.select({ workspaceId: githubConnections.workspaceId }).from(githubConnections).where(byId(id)).get()?.workspaceId;
-const idIn = (req: FastifyRequest) => (req.params as { connectionId: string }).connectionId;
+const parameter = (req: FastifyRequest, name: string) => (req.params as Record<string, string>)[name]!;
+const idIn = (req: FastifyRequest) => parameter(req, "connectionId");
 
 export const gitHubRoutes: readonly FeatureRoute[] = [
   {
@@ -941,5 +1061,43 @@ export const gitHubRoutes: readonly FeatureRoute[] = [
     things: { connectionId: connection },
     role: "full",
     handler: (use, req) => gitHubOf(req.server).disconnect(use, req, idIn(req)),
+  },
+  {
+    // What can be connected with a repository, and what the items of each can be set to.
+    method: "GET",
+    path: "/spaces/:spaceId/github/projects",
+    things: { spaceId: "space" },
+    role: "full",
+    handler: (use, req): { projects: GitHubProjectChoice[] } => ({ projects: projectChoices(req.server.db, use.userId, use.workspaceId) }),
+  },
+  {
+    method: "PUT",
+    path: "/github/:connectionId/projects/:projectId",
+    things: { connectionId: connection, projectId: "page" },
+    role: "full",
+    handler: (use, req) => gitHubOf(req.server).setProject(use, req, idIn(req), parameter(req, "projectId")),
+  },
+  {
+    method: "DELETE",
+    path: "/github/:connectionId/projects/:projectId",
+    things: { connectionId: connection, projectId: "page" },
+    role: "full",
+    handler: (use, req) => gitHubOf(req.server).removeProject(use, req, idIn(req), parameter(req, "projectId")),
+  },
+  {
+    // For the cards of a board.
+    method: "GET",
+    path: "/databases/:databaseId/pull-requests",
+    things: { databaseId: "page" },
+    role: "viewer",
+    handler: (use, req) => pullsIn(req.server.db, use.userId, parameter(req, "databaseId")),
+  },
+  {
+    // The last ones, to link one by hand.
+    method: "GET",
+    path: "/pages/:pageId/pull-requests",
+    things: { pageId: "page" },
+    role: "editor",
+    handler: (use, req): { pulls: PullChoice[] } => ({ pulls: lastPulls(req.server.db, req.server.linkProviders, use.userId, parameter(req, "pageId")) }),
   },
 ];
