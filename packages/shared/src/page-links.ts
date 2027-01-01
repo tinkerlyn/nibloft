@@ -19,7 +19,10 @@ export interface PageLinks {
   links: PageLinkEntry[];
   /** The pages that have this one under their "Links", oldest first. */
   linkedFrom: PageLinkEntry[];
-  /** Whether this reader may add to `links` and remove from it. */
+  /**
+   * Whether this reader may add to `links`. Not without the role of an editor, on a locked page, or on a kind of page that
+   * takes none. What was linked before a page became such a kind (a template) an editor can still remove.
+   */
   canEdit: boolean;
 }
 

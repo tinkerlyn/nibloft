@@ -267,6 +267,28 @@ it("reads the linked pages and web links of a page again when they changed, and 
   leave.forEach((stop) => stop());
 });
 
+it("reads all linked pages again after a page of the tree changed, and all links once a lost connection is back", async () => {
+  const read = { pages: 0, web: 0 };
+  const observe = (queryKey: string[], count: keyof typeof read) =>
+    new QueryObserver(qc, { queryKey, queryFn: async () => ({ links: [], read: ++read[count] }) }).subscribe(() => {});
+  const leave = [observe(["page-links", "a"], "pages"), observe(["web-links", "a"], "web")];
+  Stream.last.hello();
+  await pass(5000);
+  let before = { ...read };
+  const since = () => ({ pages: read.pages - before.pages, web: read.web - before.web });
+  // A linked page was renamed, or went to the trash.
+  Stream.last.tell("pages", "", { workspaceId: "space" });
+  await pass(5000);
+  expect(since()).toEqual({ pages: 1, web: 0 });
+  Stream.last.onerror!();
+  await pass(17_000);
+  before = { ...read };
+  Stream.last.hello();
+  await pass(5000);
+  expect(since()).toEqual({ pages: 1, web: 1 });
+  leave.forEach((stop) => stop());
+});
+
 it("keeps a part of the arrangement by row, and the whole once for all rows", async () => {
   const document = { format: 1, layouts: [], properties: {} };
   const asked: string[] = [];

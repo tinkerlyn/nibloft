@@ -116,6 +116,18 @@ it("reads databases again when one's access changed: other rows, options and nam
   for (const key of keysOf) expect(qc.getQueryState(key)?.isInvalidated).toBe(true);
 });
 
+it("reads the links of pages again when one's access changed: a linked page may be theirs to see, or no longer", async () => {
+  const qc = new QueryClient();
+  clients.push(qc);
+  const keysOf = [
+    ["page-links", "a"],
+    ["web-links", "a"],
+  ];
+  for (const key of keysOf) qc.setQueryData(key, {});
+  await refreshGrantAccess(qc);
+  for (const key of keysOf) expect(qc.getQueryState(key)?.isInvalidated).toBe(true);
+});
+
 it("clears stale sharing data and prevents an in-flight directory read from restoring it", async () => {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   clients.push(qc);
