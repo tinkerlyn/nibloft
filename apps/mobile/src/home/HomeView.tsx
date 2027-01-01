@@ -29,6 +29,8 @@ export type HomeViewProps = {
   online: boolean;
   tasks: { supported: boolean; available: boolean };
   loadFailed: boolean;
+  /** Somebody still has to decide what happens to the unsent work of this account, and nothing of it opens before. */
+  undecided?: boolean;
   catalogReady: boolean;
   cover?: ReactNode;
   send(): void;
@@ -73,6 +75,7 @@ export function HomeView(props: HomeViewProps) {
   const ink = { color: colors.labelPrimary[scheme] };
   const secondary = { color: colors.labelSecondary[scheme] };
 
+  if (props.undecided) return <EmptyNote>{t("mobileSidebar.undecided")}</EmptyNote>;
   if (props.guest) return <GuestHome {...props} />;
   if (props.loadFailed && !props.tree.sidebar) return <EmptyNote>{t("mobileSidebar.loadFailed")}</EmptyNote>;
 

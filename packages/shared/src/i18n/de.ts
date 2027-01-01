@@ -4970,6 +4970,7 @@ export const de: Catalogue = {
   "mobileSidebar.syncConflicted": "Die Seite wurde auf dem Server geändert.",
   "mobileSidebar.notDownloaded": "Nicht geladen",
   "mobileSidebar.loadFailed": "Die Seitenleiste konnte nicht geladen werden.",
+  "mobileSidebar.undecided": "Dieses Konto wird geöffnet, sobald du entschieden hast, was mit seinen nicht gesendeten Änderungen geschieht. Tippe zum Entscheiden oben auf die Schaltfläche.",
   "mobileSidebar.moveFailed": "Die Seite konnte nicht an diesen Ort verschoben werden.",
   "mobileSidebar.more": "Mehr",
   "mobileSidebar.downloadIncomplete": "Offline-Kopie unvollständig",

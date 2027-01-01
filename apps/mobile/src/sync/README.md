@@ -42,7 +42,7 @@ Pending creation adds no temporary page or children. Retain the matching applied
 
 ## Sign-out and recovery
 
-The native presenter restores a pending choice or discard confirmation after a relaunch. Decide later closes the sheet and retains access to the recovery choice while the account replica stays locked. Before credentials are invalidated, the app fences the queue and saves a protected recovery marker. If the recovery write fails, connection retires the credential and records recovery for the next launch.
+The native presenter restores a pending choice or discard confirmation after a relaunch. Decide later closes the sheet and retains access to the recovery choice while the account replica stays locked. Whoever signs in to that account again meanwhile sees on Home what it waits for, and it opens as soon as they have decided. Before credentials are invalidated, the app fences the queue and saves a protected recovery marker. If the recovery write fails, connection retires the credential and records recovery for the next launch.
 
 Session expiry locks the replica and keeps the queue on the iPad. The lock screen identifies the account and offers **Sign in again** and **Sign out of this account**. Sign-in with the same issuer, instance and user takes a fresh snapshot and revalidates the queue. The engine reuses unchanged base values or revision bodies and recognizes edits already present on the server. A different sign-in opens a separate account and leaves the expired account and its queue locked. The lock screen still shows which account can resume the queue.
 

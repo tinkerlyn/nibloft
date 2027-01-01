@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useEffectEvent, useState, useSync
 import { AccessibilityInfo, AppState, View } from "react-native";
 import { connectionKeychain } from "../../../../modules/connection-keychain";
 import { useAccountPreferences, useAccountPresentation } from "../../../account/preferences/AccountProvider";
+import { useUndecided } from "../../../account/recovery/undecided";
 import { connection, onConnectionPathChanged, partitionId } from "../../../connection/runtime";
 import { ConnectionError } from "../../../connection/errors";
 import { motion } from "../../../design/tokens";
@@ -58,13 +59,14 @@ export function TimerProvider({ children }: { children: ReactNode }) {
       : undefined;
   const key = identity && accountKey(identity);
   const { issuer, instanceId, userId } = identity ?? {};
+  const undecided = useUndecided(identity);
   const [runtime, setRuntime] = useState<{ key: string; controller: TimerController; tracking: TrackingRemote; engine: SyncEngine }>();
   const [reviews, setReviews] = useState<{ key: string; records: HeldTimerLog[] }>();
   const [selection, setSelection] = useState<{ key: string; id: string }>();
   const [foreground, setForeground] = useState(AppState.currentState === "active");
   const [toast, setToast] = useState<{ key: string; feedback: Feedback }>();
   useEffect(() => {
-    if (!key || !issuer || !instanceId || !userId) return;
+    if (!key || !issuer || !instanceId || !userId || undecided) return;
     const account = { issuer, instanceId, userId };
     const life = new AbortController();
     let dispose: (() => void) | undefined;
@@ -210,7 +212,7 @@ export function TimerProvider({ children }: { children: ReactNode }) {
       life.abort();
       dispose?.();
     };
-  }, [key, issuer, instanceId, userId]);
+  }, [key, issuer, instanceId, userId, undecided]);
 
   const current = runtime?.key === key ? runtime : undefined;
   return (

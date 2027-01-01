@@ -205,6 +205,8 @@ export class ViewLayout {
   update(ctx: ViewContext, manual: readonly string[], facts: ReadonlyMap<string, Fact>, dirty: ReadonlySet<string>, at: number, invalidate: boolean): number {
     const config = this.view?.config ?? {};
     const ordering = orderingColumns(this.view, ctx.properties);
+    // Only the server gives numbers. Until it has, a new item has none, which is known: it stands where rows without a value do.
+    for (const { id, type } of ctx.properties) if (type === "unique_id") ordering.delete(id);
     const wasDisabled = this.disabled;
     if (invalidate) this.blocked.clear();
     for (const id of invalidate ? manual : dirty) {

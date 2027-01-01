@@ -4911,6 +4911,7 @@ export const en = {
   "mobileSidebar.syncConflicted": "The page changed on the server.",
   "mobileSidebar.notDownloaded": "Not downloaded",
   "mobileSidebar.loadFailed": "Couldn’t load the sidebar.",
+  "mobileSidebar.undecided": "This account opens once you’ve decided what happens to its unsent work. Tap the button at the top to decide.",
   "mobileSidebar.moveFailed": "Couldn’t move the page to that location.",
   "mobileSidebar.more": "More",
   "mobileSidebar.downloadIncomplete": "Offline copy incomplete",
