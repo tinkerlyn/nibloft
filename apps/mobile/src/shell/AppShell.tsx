@@ -198,6 +198,8 @@ const testInference = inferenceTestEnabled(typeof __DEV__ !== "undefined" && __D
 
 type Props = {
   account: AccountConnection;
+  /** Its data is locked until somebody decides what happens to its unsent work. */
+  undecided?: boolean;
   server?: ServerProfile;
   hidden?: readonly string[];
   openAccount: () => void;
@@ -241,7 +243,7 @@ function titleIcon(icon: string | null | undefined, images: ReadonlyMap<string, 
   return images.get(icon) ?? (/^file:/i.test(icon) ? undefined : icon);
 }
 
-export function AppShell({ account, server, hidden, openAccount, openOffline }: Props) {
+export function AppShell({ account, undecided, server, hidden, openAccount, openOffline }: Props) {
   const presentation = useAccountPresentation();
   const { scheme, t, locale } = presentation;
   const preferences = useAccountPreferences();
@@ -1694,6 +1696,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
             available: ["online", "offline", "connecting"].includes(account.state) && !account.recoveryPending && !account.deletionIntent,
           }}
           loadFailed={replica.error}
+          undecided={undecided}
           catalogReady={replica.catalogReady}
           cover={homeId && replica.engine && operations?.catalog?.coverRevisions && (
             <GutterBleed>

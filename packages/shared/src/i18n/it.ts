@@ -4957,6 +4957,7 @@ export const it: Catalogue = {
   "mobileSidebar.syncConflicted": "La pagina è stata modificata sul server.",
   "mobileSidebar.notDownloaded": "Non scaricata",
   "mobileSidebar.loadFailed": "Impossibile caricare la barra laterale.",
+  "mobileSidebar.undecided": "Questo account si aprirà quando avrai deciso cosa fare delle sue modifiche non inviate. Tocca il pulsante in alto per decidere.",
   "mobileSidebar.moveFailed": "Impossibile spostare la pagina in questa posizione.",
   "mobileSidebar.more": "Altro",
   "mobileSidebar.downloadIncomplete": "Copia offline incompleta",

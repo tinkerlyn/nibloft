@@ -443,22 +443,26 @@ it("hides a denied database and prunes the bounded selection registry on unfollo
   view.close();
 });
 
-it("disables sorting on a unique ID until the server assigns it to the new row", async () => {
+it.each(["asc", "desc"] as const)("puts a new row without a number behind the others of a view sorted by it, which stays sorted and filtered (%s)", async (direction) => {
   const uid = property("uid", "unique_id", "Number");
-  const fake = fakeProjection([
-    { type: "schema", databaseId: "source", role: "full", properties: [uid] },
-    { type: "view", view: { id: "number", type: "table", name: "Number", position: 0, config: { sorts: [{ propertyId: uid.id, direction: "desc" }] } } },
-    row("original", null, { uid: 3 }),
-  ]);
+  const done = property("done", "checkbox", "Done");
+  const config = { sorts: [{ propertyId: uid.id, direction }], filters: [{ propertyId: done.id, operator: "unchecked" as const }] };
+  const rows = [row("two", null, { uid: 2 }), row("hidden", "two", { uid: 4, done: true }), row("three", "hidden", { uid: 3 }), row("one", "three", { uid: 1 })];
+  const schema = { type: "schema" as const, databaseId: "source", role: "full" as const, properties: [uid, done] };
+  const shown = { type: "view" as const, view: { id: "number", type: "table" as const, name: "Number", position: 0, config } };
+  const fake = fakeProjection([schema, shown, ...rows]);
   const { model } = await open(fake.transport);
   await follow(model);
   const view = model.openView(selection);
-  expect((await view.read())?.info.ordering).toBe("local");
+  const order = async () => (await view.read(0, 10))!.rows.map(({ row }) => row.id);
+  const sorted = direction === "asc" ? ["one", "two", "three"] : ["three", "two", "one"];
+  expect(await order()).toEqual(sorted);
   const id = "32fbbdab-46d3-4fdb-b234-d077de446732";
   await model.createRow(selection, { id, title: "Pending", after: null });
-  const result = await view.read(0, 1);
-  expect(result?.info.ordering).toBe("disabled");
-  expect(result?.rows[0]).toMatchObject({
+  expect(await order()).toEqual([...sorted, id]);
+  const result = await view.read(0, 10);
+  expect(result?.info.ordering).toBe("local");
+  expect(result?.rows.at(-1)).toMatchObject({
     row: { id, values: { uid: null } },
     marks: { uid: { source: "missing", partial: "unavailable", stale: true } },
   });

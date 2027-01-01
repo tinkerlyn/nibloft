@@ -4,6 +4,7 @@ import { useLinkTo, useNavigation } from "@react-navigation/native";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { documentInputCheckRequested, documentInputPrototypeEnabled } from "../document/input/DocumentInputPrototypeScreen";
+import { useUndecided } from "../account/recovery/undecided";
 import { AccountEntry } from "../account/profile/AccountEntry";
 import { useAccountPreferences, useAccountPresentation } from "../account/preferences/AccountProvider";
 import { accountKey } from "../connection";
@@ -16,6 +17,7 @@ export function HomeScreen() {
   const linkTo = useLinkTo();
   const { scheme, t } = useAccountPresentation();
   const { account, profile, view } = useAccountPreferences();
+  const undecided = useUndecided(account?.identity);
   const link = [styles.link, { color: colors.tint[scheme] }];
   useEffect(() => {
     if (!documentInputCheckRequested()) return;
@@ -78,8 +80,10 @@ export function HomeScreen() {
   if (!account) return welcome;
   return (
     <AppShell
-      key={accountKey(account.identity)}
+      // Nothing of the account can be opened before the decision. All of it is opened anew after.
+      key={accountKey(account.identity) + (undecided ? " undecided" : "")}
       account={account}
+      undecided={undecided}
       server={profile?.profile}
       hidden={view.preferences.ready ? view.preferences.values.sidebarHidden : undefined}
       openAccount={() => linkTo("/account")}

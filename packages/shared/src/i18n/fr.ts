@@ -4966,6 +4966,7 @@ export const fr: Messages = {
   "mobileSidebar.syncConflicted": "La page a été modifiée sur le serveur.",
   "mobileSidebar.notDownloaded": "Non téléchargée",
   "mobileSidebar.loadFailed": "Impossible de charger la barre latérale.",
+  "mobileSidebar.undecided": "Ce compte s’ouvrira une fois que vous aurez décidé du sort de ses modifications non envoyées. Touchez le bouton en haut pour décider.",
   "mobileSidebar.moveFailed": "Impossible de déplacer la page à cet emplacement.",
   "mobileSidebar.more": "Plus",
   "mobileSidebar.downloadIncomplete": "Copie hors ligne incomplète",

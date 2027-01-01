@@ -4959,6 +4959,7 @@ export const es: Catalogue = {
   "mobileSidebar.syncConflicted": "La página cambió en el servidor.",
   "mobileSidebar.notDownloaded": "Sin descargar",
   "mobileSidebar.loadFailed": "No se pudo cargar la barra lateral.",
+  "mobileSidebar.undecided": "Esta cuenta se abrirá cuando decidas qué hacer con sus cambios sin enviar. Toca el botón de arriba para decidirlo.",
   "mobileSidebar.moveFailed": "No se pudo mover la página a ese lugar.",
   "mobileSidebar.more": "Más",
   "mobileSidebar.downloadIncomplete": "Copia sin conexión incompleta",
