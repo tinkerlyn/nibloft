@@ -1339,6 +1339,34 @@ export const agentActivity = sqliteTable(
   (t) => [index("agent_activity_user_idx").on(t.userId, t.createdAt)],
 );
 
+/**
+ * Addresses on the web in the section "Links" of an item (web-links.ts). They go with the page and into no copy of it. `address` is
+ * what an address is known by (`webLinkAddress`): one line for each on a page, and how a provider finds the links it knows.
+ */
+export const externalLinks = sqliteTable(
+  "external_links",
+  {
+    id: text("id").primaryKey(),
+    pageId: text("page_id")
+      .notNull()
+      .references(() => pages.id, { onDelete: "cascade" }),
+    url: text("url").notNull(),
+    address: text("address").notNull(),
+    // What the page it leads to says, and the name that somebody gave the link instead. Null: none.
+    title: text("title"),
+    name: text("name"),
+    // For providers, which know more of some addresses. Nothing fills these yet.
+    provider: text("provider"),
+    kind: text("kind"),
+    state: text("state"),
+    data: text("data", { mode: "json" }).$type<Record<string, unknown>>(),
+    // When the address was last looked at.
+    checkedAt: integer("checked_at", { mode: "timestamp_ms" }),
+    createdAt: createdAt(),
+  },
+  (t) => [uniqueIndex("external_links_page_address").on(t.pageId, t.address), index("external_links_address").on(t.address)],
+);
+
 /** Links to a button's form, for people without an account: their answers run the button's steps as its author. */
 export const publicForms = sqliteTable(
   "public_forms",

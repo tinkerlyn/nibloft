@@ -200,7 +200,7 @@ of body. A row directly shared with the caller can be read through the single-ro
 | `POST /api/databases/:id/rows` | Adds a row: `{ "values": { … }, "pageType"?, "markdown"?, "after"?, "keys"? }`. `keys` asks for a key of your own: see [Wished keys](#wished-keys). With `after` (a row id, or `null` for first), the row is placed right after that row instead of last. Enabled Notebook and Whiteboard rows start with an empty body and supplied cells. Use PDF upload to create a File row. |
 | `GET /api/databases/:id/rows/search?q=…` | Rows to choose from: `{ "rows": [{ id, title, icon, pageType, key? }], "more" }`, 20 at most, those whose title or key contains `q` (the closest first), or the first ones without it. `key` is what the first ID column shows, such as `WEB-12`; a former key, typed in full, finds its row too, for whoever may know it. With `row` and `column` (a row and its relation column that rows are looked for), those already in that cell are left out, and the row itself for a kind of link; each row then has `status?` (its option in the first status column), `done` (`null` when nothing tells) and `holdsUp?` (rows that it blocks wait for it) as well. |
 | `GET /api/databases/:id/groups?property=…` | The rows a relation can be grouped by: `{ "rows": [{ id, title, icon, pageType, key? }], "nextCursor", "writable" }`, those of the related database that you can read, with or without links to them, in the manual order of that database, 100 at a time (`cursor` for the next). With `viewId`, those that this view of the database asks for (`relatedGroups` or `relatedSubGroups` in its `config`: `"all"`, `"used"` or `{ filters, filterMode? }`; with `"used"`, all of them, of which the board shows the ones its cards have; the same when the view has no such setting). The first answer for `"all"` and `"used"` then has `later`, if there are any: ids of rows after these 100 that a row links to, in the same order. `writable` says whether you may link to them. A related database that you can't read has no rows. |
-| `GET /api/databases/:id/rows/:rowId` | A row and its property definitions and cell dependencies, including for typed rows. In a database with a kind of link between its rows, also `links`: `{ rows, editable }`, the rows in its link columns that you can read, with the same fields as above, and whether you can change the links. The answer to a change of a cell has it too. |
+| `GET /api/databases/:id/rows/:rowId` | A row and its property definitions and cell dependencies, including for typed rows. In a database with a kind of link between its rows, also `links`: `{ rows, editable }`, the rows in its link columns that you can read, with the same fields as above, and whether you can change the links. The answer to a change of a cell has it too. A row with [web links](#web-links) has them in `webLinks`. |
 | `PATCH /api/databases/:id/rows/:rowId` | Changes cells: `{ "values": { … } }` (cells not named stay as they are; `null` empties one). All of them change together, or none if one is refused: this is how a board moves a card to another column and another row of columns at once. `"after": rowId \| null` or `"before": rowId` (not both) also puts the row in that place of the manual order, as `…/move` does, with the cells or without any: `{ "after": rowId }` alone changes the place and nothing of the row itself. Works on typed rows, subject to the row lock. Changing the type returns `409 page_type_immutable`. |
 | `POST /api/databases/:id/rows/:rowId/duplicate` | Copies a row right after it. Typed bodies follow the [copy rules](PAGE_TYPES.md#duplicating-exporting-and-importing-file-pages) and [surface contract](SURFACE_SYNC.md#derived-data). |
 | `POST /api/databases/:id/rows/:rowId/move` | Changes the manual order of the rows: `{ "after": rowId \| null }` (`null`: before all rows) or `{ "before": rowId }`. Views without a sort show this order. Needs an editor of the whole database. A row to put it beside that is in the trash, in another database or unknown answers `400 unknown_place`, always the same. The answers with `rows` have no positions: the order is that of `rows`. (`GET /api/pages/:id` has the `position` of a row that is opened as a page.) |
@@ -463,6 +463,22 @@ status column's options. In a view's settings, `groupCategories: true` beside `g
 `$blocked` as `propertyId` stands for "is blocked": `checked` lets through the rows that wait for a row, under "Blocked by",
 which isn't closed (done or cancelled), `unchecked` all the others. Only blockers that the caller can read count, and none in the trash. In a
 database without dependencies a query with it is refused (`400 unknown_property`), and a view that has it skips it.
+
+## Web links
+
+The addresses on the web in the section [Links](DATABASES.md#web-links) of a row. The requests work for any page that isn't in the
+trash; the web app shows them on rows. To read them you need to be able to read the page, to change them to edit it; otherwise the
+answer is the `404` of a page that doesn't exist. A locked page answers changes with `423`.
+
+| Request | What it does |
+| --- | --- |
+| `GET /api/pages/:id/web-links` | `{ "links": [{ "id", "url", "title" }], "canEdit" }`, oldest first. `title` is the name somebody gave the link, else the title of the page it leads to, or `null`: show the address then. |
+| `POST /api/pages/:id/web-links` | Adds `{ "url" }`, `http` or `https` and 2,000 characters at most, and answers at once with `{ "link" }`. Its `title` is `null`: the server reads it from the page afterwards, with the limits of `GET /api/link-preview`, so ask again a few seconds later. A name and password in the address are left out. `409 link_exists` when the page has the address already, `409 too_many_links` when it has 100, and `429` after 60 in a minute. |
+| `PATCH /api/pages/:id/web-links/:linkId` | Names it: `{ "title" }`, 300 characters at most. An empty one brings the title of the page back. Answers with `{ "link" }`. |
+| `DELETE /api/pages/:id/web-links/:linkId` | Removes it. |
+
+Two addresses are the same when they differ only in capital letters in the scheme and the host, the usual port, slashes at the end
+of the path, an empty query or fragment, or a name and password.
 
 ## Files
 

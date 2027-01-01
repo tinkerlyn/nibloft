@@ -206,6 +206,16 @@ export const matrix: Line[] = [
       writes: "what they may edit, or read where it shows on one side",
     },
   },
+  {
+    place: "Web links of an item",
+    expected: { ...page, writes: "add, rename and remove in 1; for who reads only, and elsewhere: 404" },
+    routes: [
+      "GET /api/pages/:id/web-links",
+      "POST /api/pages/:id/web-links",
+      "PATCH /api/pages/:id/web-links/:linkId",
+      "DELETE /api/pages/:id/web-links/:linkId",
+    ],
+  },
   // Nothing takes a wished key yet: the package that lets somebody ask for one (C1.6) refuses it.
   { place: "A page by the key of an item", expected: { ...page, writes: "a wished key: refused" }, routes: ["GET /api/items/by-key/:key"] },
   {

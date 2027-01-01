@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { ServerResponse } from "node:http";
 import {
   applyView,
   BLOCKED_FILTER_ID,
@@ -1397,6 +1398,104 @@ describe.each([
       }
       ok(await client.O.delete(`/api/pages/${text}`));
     });
+  });
+
+  describe(line("Web links of an item"), () => {
+    const at = (id: string, link = "") => `/api/pages/${id}/web-links${link && `/${link}`}`;
+    /** Nothing is fetched for it: `.invalid` is no name of a host. */
+    const address = (name: string) => ({ url: `https://${name}.invalid/` });
+    const says = ({ statusCode, body }: LightMyRequestResponse) => [statusCode, body];
+
+    it("follow the role on the item: read, added, renamed and removed, or as unknown as an invented one", async () => {
+      const { page, client } = tracker;
+      const made: [string, string][] = [];
+      const put = async (id: string, url: string) => {
+        const { link } = ok(await client.O.post(at(id), address(url)));
+        made.push([id, link.id]);
+        return link.id as string;
+      };
+      const shown = await put(page.inA, "shown");
+      const own = await put(page.alone, "alone");
+      const closed = [page.inB, page.none, page.two];
+      const hidden = new Map<string, string>();
+      for (const id of closed) hidden.set(id, await put(id, `${SECRET}-${id}`));
+      try {
+        for (const account of partial) {
+          const reader = searched(tracker, account);
+          const open: [string, string][] =
+            account === "S"
+              ? [[page.alone, own]]
+              : [
+                  [page.inA, shown],
+                  [page.alone, own],
+                ];
+          const may = ["E", "H", "S"].includes(account);
+          for (const [id, link] of open) {
+            expect(ok(await reader.get(at(id))), account).toEqual({ links: [expect.objectContaining({ id: link })], canEdit: may });
+            expect(ok(await tracker.rowOf(account, id)).webLinks, account).toHaveLength(1);
+            const answers = [
+              await reader.patch(at(id, link), { title: "Renamed" }),
+              await reader.post(at(id), address(`by-${account}`)),
+              ...(may ? [] : [await reader.delete(at(id, link))]),
+            ];
+            expect(
+              answers.map(({ statusCode }) => statusCode),
+              account,
+            ).toEqual(may ? [200, 200] : [404, 404, 404]);
+            if (may) ok(await reader.delete(at(id, answers[1]!.json().link.id)));
+          }
+          const unknown = randomUUID();
+          for (const id of [...closed, ...(account === "S" ? [page.inA] : [])]) {
+            const link = hidden.get(id) ?? shown;
+            const tried = async (id: string) =>
+              [
+                await reader.get(at(id)),
+                await reader.post(at(id), address("tried")),
+                await reader.patch(at(id, link), { title: "Tried" }),
+                await reader.delete(at(id, link)),
+              ].map(says);
+            const answers = await tried(id);
+            expect(
+              answers.map(([status]) => status),
+              account,
+            ).toEqual([404, 404, 404, 404]);
+            expect(answers, account).toEqual(await tried(unknown));
+          }
+        }
+        // T reads every item, and edits those of A.
+        for (const id of closed) expect(ok(await client.T.get(at(id)))).toMatchObject({ links: [{ id: hidden.get(id) }], canEdit: false });
+        expect(ok(await client.T.get(at(page.inA))).canEdit).toBe(true);
+      } finally {
+        for (const [id, link] of made) ok(await client.O.delete(at(id, link)));
+      }
+    });
+  });
+
+  it("tells of a changed web link only those who may read its item", async () => {
+    const { page, client, ids } = tracker;
+    const told = new Map<Account, string[]>();
+    for (const account of [...partial, "T"] as const)
+      app.liveEvents.connect(ids[account], {
+        write: (chunk: string) => {
+          const event = JSON.parse(chunk.replace(/^data: /, "")) as { type: string; pageId: string };
+          if (event.type === "web-links") told.set(account, [...(told.get(account) ?? []), event.pageId]);
+        },
+        end() {},
+      } as unknown as ServerResponse);
+    for (const [id, readers] of [
+      [page.inA, ["E", "G", "H", "T", "V"]],
+      [page.alone, ["E", "G", "H", "S", "T", "V"]],
+      [page.inB, ["T"]],
+      [page.none, ["T"]],
+    ] as const) {
+      app.liveEvents.flush();
+      told.clear();
+      const { link } = ok(await client.O.post(`/api/pages/${id}/web-links`, { url: "https://told.invalid/" }));
+      app.liveEvents.flush();
+      expect([...told.keys()].sort()).toEqual(readers);
+      expect(new Set([...told.values()].flat())).toEqual(new Set([id]));
+      ok(await client.O.delete(`/api/pages/${id}/web-links/${link.id}`));
+    }
   });
 
   describe(line("A page by the key of an item"), () => {

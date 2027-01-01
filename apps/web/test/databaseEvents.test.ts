@@ -230,6 +230,20 @@ it("reads a part of the arrangement again once other cells of the row are read: 
   expect(old()).toBe(true);
 });
 
+it("reads an item again when its web links changed, and no other", async () => {
+  const read = { a: 0, b: 0 };
+  const leave = (["a", "b"] as const).map((id) =>
+    new QueryObserver(qc, { ...rowQuery("db", id), queryFn: async () => ({ row: { id }, webLinks: Array(++read[id]) }) } as never).subscribe(() => {}),
+  );
+  Stream.last.hello();
+  await pass(10);
+  const before = { ...read };
+  Stream.last.tell("web-links", "a");
+  await pass(1000);
+  expect(read).toEqual({ a: before.a + 1, b: before.b });
+  leave.forEach((stop) => stop());
+});
+
 it("keeps a part of the arrangement by row, and the whole once for all rows", async () => {
   const document = { format: 1, layouts: [], properties: {} };
   const asked: string[] = [];

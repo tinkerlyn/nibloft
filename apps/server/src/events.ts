@@ -32,6 +32,7 @@ const MAX_STREAMS = 32;
  * - "notices": your inbox changed;
  * - "watching": who watches a page changed;
  * - "files": the files attached to a page changed (its section "Files");
+ * - "web-links": the web links of a page changed (its section "Links");
  * - "annotations": the annotations of an attached file changed: readers showing it ask what changed (GET …?since=).
  * The tab asks for the changes with its usual access checks. Plugins can also send their own data to one user.
  */
@@ -46,6 +47,7 @@ export type LiveEvent =
   | { type: "watching"; pageId: string }
   | { type: "surface"; pageId: string; seq: number }
   | { type: "files"; pageId: string }
+  | { type: "web-links"; pageId: string }
   | { type: "annotations"; attachmentId: string }
   | { type: "plugin"; pluginId: string; data: unknown };
 
@@ -57,7 +59,7 @@ export type Edit = { databaseId: string; userId: string; id: string };
 const MAX_EDITS = 100;
 /** Of a burst with more pages whose watchers changed (an import that assigns people), nobody is told: a bell that is opened asks. */
 const MAX_WATCHED = 20;
-/** A burst that changes the files of more pages (a space deleted) tells of none: whoever looks at one sees it the next time. */
+/** A burst that changes the files, or the web links, of more pages (a space deleted) tells of none: whoever looks at one sees it the next time. */
 const MAX_FILE_PAGES = 100;
 
 /**
@@ -90,6 +92,7 @@ export function createLiveEvents(db: Db, log?: { error: (obj: unknown, msg?: str
   const changedWatchers = new Set<string>();
   // Pages with a file added, renamed or deleted.
   const changedPageFiles = new Set<string>();
+  const changedWebLinks = new Set<string>();
   // Nobody can have the list of a page open that is made in the same burst: a batch of File pages, an import, a copy.
   const newPages = new Set<string>();
   // With the edits that made all the changes of the burst (`answeredTo`), or null when something else changed too. For the
@@ -223,6 +226,8 @@ export function createLiveEvents(db: Db, log?: { error: (obj: unknown, msg?: str
     const older = [...changedPageFiles].filter((id) => !newPages.has(id));
     const filed = older.length > MAX_FILE_PAGES ? [] : older;
     changedPageFiles.clear();
+    const linked = changedWebLinks.size > MAX_FILE_PAGES ? [] : [...changedWebLinks];
+    changedWebLinks.clear();
     newPages.clear();
     const arranged = [...changedPresentations];
     changedPresentations.clear();
@@ -316,6 +321,10 @@ export function createLiveEvents(db: Db, log?: { error: (obj: unknown, msg?: str
       const found = reach(pageId);
       for (const userId of found?.users ?? []) send(userId, { type: "files", pageId }, false, found!);
     }
+    for (const pageId of linked) {
+      const found = reach(pageId);
+      for (const userId of found?.users ?? []) send(userId, { type: "web-links", pageId }, false, found!);
+    }
     // Annotations: only to the people connected who can read the file's page.
     const pageOf = sqlite.prepare("SELECT page_id AS pageId FROM attachments WHERE id = ?");
     for (const attachmentId of files) {
@@ -384,6 +393,7 @@ export function createLiveEvents(db: Db, log?: { error: (obj: unknown, msg?: str
       surface: changedSurfaces,
       comments: changedComments,
       files: changedPageFiles,
+      "web-links": changedWebLinks,
       made: newPages,
       user: changedUsers,
       inbox: changedInboxes,
@@ -487,6 +497,13 @@ export function createLiveEvents(db: Db, log?: { error: (obj: unknown, msg?: str
       BEGIN SELECT nibloft_changed('files', NEW.page_id); END;
     CREATE TEMP TRIGGER IF NOT EXISTS live_attachment_delete AFTER DELETE ON main.attachments
       BEGIN SELECT nibloft_changed('files', OLD.page_id); END;
+    CREATE TEMP TRIGGER IF NOT EXISTS live_web_link_insert AFTER INSERT ON main.external_links
+      BEGIN SELECT nibloft_changed('web-links', NEW.page_id); END;
+    CREATE TEMP TRIGGER IF NOT EXISTS live_web_link_update AFTER UPDATE OF title, name ON main.external_links
+      WHEN coalesce(OLD.name, OLD.title) IS NOT coalesce(NEW.name, NEW.title)
+      BEGIN SELECT nibloft_changed('web-links', NEW.page_id); END;
+    CREATE TEMP TRIGGER IF NOT EXISTS live_web_link_delete AFTER DELETE ON main.external_links
+      BEGIN SELECT nibloft_changed('web-links', OLD.page_id); END;
     CREATE TEMP TRIGGER IF NOT EXISTS live_guest_policy AFTER INSERT ON main.mobile_catalog_changes
       WHEN NEW.entity = 'user_grants' AND NEW.scope_id = '${guestPolicyJournalScope}'
       BEGIN SELECT nibloft_changed('user', NEW.entity_id); END;

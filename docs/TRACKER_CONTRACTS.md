@@ -924,6 +924,25 @@ first, for the browser, API tokens and, since C6.2, devices (discovery flag `dat
 - *What it can't say.* There is no source for templates, so a row made from one reads as made by the person. A CSV import reads like
   any other.
 
+**The web links of a page** (C12.1): `web-links.ts`, table `external_links`, routes under `/api/pages/:id/web-links`, for the browser and API
+tokens. They aren't open to devices yet (C12.5), nor in the device's copy of a database.
+
+- *Access* is the role on this page and nothing else, as with files. Every refusal is the 404 of a page that isn't there.
+- *One line for each address on a page.* `address` is what an address is known by, and `webLinkAddress` of `@nibloft/shared` the only
+  place that makes it. A provider (C12.2) finds its links by it, whatever way they were written; `url` is what opens.
+- *Two titles.* `title` is what the address says of itself, `name` what somebody called it; people see `name`, else `title`, else
+  the address. So whoever refreshes a link writes `title` and never has to ask whether it was renamed.
+- *`provider`, `kind`, `state` and `data` are empty*, and in no answer, until a provider fills them. `checked_at` says when the address was
+  last looked at.
+- *The server reads an address once*, after the answer to adding it, through `fetchLinkPreview`. Reading the links, or the row, never
+  fetches anything.
+- *They come with the row*, as `webLinks` beside it, so that the page needs no request more. The event `web-links` names the page, goes to the people
+  who can read it, and has their open page read the row again. A provider that fills a new column adds it to the trigger.
+- *The section "Links" comes with the first one* in a database without a kind of link; layouts say nothing of it, as their `links` section
+  is stored in every database. "Add web link" in the page's menu (`useAddWebLink`) is the way to the first.
+- *Nothing copies them*: of two items with one pull request both would follow it. No public answer, export or MCP tool has them.
+- *Not in the change record.* It knows cells, making and trashing, and a deleted comment; a web link is none of these.
+
 **The files of a page** (C4.5): `GET /api/pages/:id/attachments` gives what is attached to a page (`page-files.ts`), for the browser,
 devices and API tokens; `PATCH` and `DELETE /api/pages/:id/attachments/:fileId` rename and delete one, for the browser and devices.
 

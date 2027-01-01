@@ -9,7 +9,7 @@ import { PinnedProperties } from "./PinnedProperties";
 import { HiddenProperties, PropertySections } from "./PropertySections";
 import { t } from "@nibloft/shared";
 import { ReadState } from "./ReadState";
-import { RowLinks } from "./RowLinks";
+import { addsLinks, RowLinks } from "./RowLinks";
 import { useRowPage, type RowPage, type RowPageOptions } from "./rowPage";
 import { DatabasePluginWorkspace, usePluginResourceWorkspace } from "../plugins/resourceScope";
 
@@ -50,7 +50,7 @@ export function useRowContents(row: RowPage, layout: PresentationLayout, locked 
   // In the database's order: an element that changes its place loses the focus.
   const hidden = data?.properties.filter(({ id }) => below.has(id)) ?? [];
   const listed = data?.properties.filter(row.shows) ?? [];
-  const hasLinks = !!data?.links && ((data.links.editable && !locked) || linkedIds(data.properties, data.row.values).length > 0);
+  const hasLinks = !!data && (!!data.webLinks || (!!data.links && ((addsLinks(data) && !locked) || linkedIds(data.properties, data.row.values).length > 0)));
 
   const lists = layoutSections(layout).filter(isPropertiesSection);
   const more = filled ? filled.some(({ id }) => id === null) : listed.length > 0;
@@ -75,6 +75,8 @@ export function useRowContents(row: RowPage, layout: PresentationLayout, locked 
     hidden,
     listed,
     hasLinks,
+    /** Whether the page has a place for the links, which this row may have none of. */
+    placesLinks: !row.off && layoutSections(layout).some(({ kind }) => kind === "links"),
     /** The id of the section with "More" and the hidden ones. */
     rest,
     /** Whether a section has something to show. */

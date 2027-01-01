@@ -305,3 +305,5 @@ Newest last. Keep this list up to date with each significant change.
 - 2027-01-01: the iPad's search without a connection puts results in the same order as the web.
 - 2027-01-01: prepared, with nothing to see yet: a feature can be made available by an administrator and then switched on by the
   owner of each space, and works only there. There is no such feature so far.
+- 2027-01-01: the section "Links" of an item takes addresses on the web, with the title of the page they lead to. They can be renamed
+  and removed, and aren't copied with the item.

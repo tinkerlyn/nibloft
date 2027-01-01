@@ -1,4 +1,5 @@
 import { usePageInference } from "../text-inference/usePageInference";
+import { useAddWebLink } from "../database/AddWebLink";
 import { useArrangePage } from "../database/ArrangeItem";
 import { surfacePalette } from "@nibloft/shared";
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -109,6 +110,7 @@ export function SurfaceFrame({ page, children, toolbar, original, defaultExpande
   const [menu, setMenu] = useState<HTMLElement | null>(null);
   const inference = usePageInference(page, menu, () => setMenu(null), true);
   const arrange = useArrangePage(page, () => setMenu(null));
+  const webLink = useAddWebLink(page, menu, () => setMenu(null));
   const parent = usePage(page.parentId ?? "", !!menu && canCopyType && !canOrganiseSpace).data;
   const canDuplicate = canCopyType && (canOrganiseSpace || (!!page.parentId && atLeast(parent?.role, "editor")));
   const [error, setError] = useState<unknown>(null);
@@ -140,11 +142,15 @@ export function SurfaceFrame({ page, children, toolbar, original, defaultExpande
   const openThreads = (threads.data ?? []).filter((th) => !th.resolvedAt).length;
   const typeLabel = pageTypeLabel(page.pageType);
 
-  // The row is read for the details, and before they are opened only where the database gives its pages tabs.
+  // The row is read for the details, and before they are opened only where the database gives its pages tabs, or for a new web link.
   const databaseId = page.kind === "row" ? page.parentId : null;
   const arrangement = usePresentation(databaseId, page.id);
   const tabbed = !!arrangement?.layouts.some((layout) => layout.tabs.length > 1);
-  const row = useRowPage(expanded || tabbed ? databaseId : null, page.id, { locked: page.locked, view: page.propertiesView, template: page.template });
+  const row = useRowPage(expanded || tabbed || webLink.open ? databaseId : null, page.id, {
+    locked: page.locked,
+    view: page.propertiesView,
+    template: page.template,
+  });
   const layout = useMemo(() => surfaceLayout(row.layout, row.absent.split("\n")), [row.layout, row.absent]);
   const contents = useRowContents(row, layout, page.locked);
   const uploads = usePageUploads(page.id, canEdit);
@@ -559,6 +565,7 @@ export function SurfaceFrame({ page, children, toolbar, original, defaultExpande
 
       {inference.dialog}
       {arrange.dialog}
+      {webLink.dialog(contents.placesLinks)}
       {menu && (
         <Popover anchor={menu} onClose={() => setMenu(null)} width={278}>
           <div role="menu" aria-label={t("page.options")} data-page-menu>
@@ -586,6 +593,7 @@ export function SurfaceFrame({ page, children, toolbar, original, defaultExpande
                 {t("common.rename")}
               </PageMenuItem>
             )}
+            {webLink.item}
             {arrange.item}
             {canManage && canOrganiseSpace && page.kind !== "row" && (
               <PageMenuItem icon={<CornerUpRight size={15} />} onClick={() => run(() => setMoving(true))}>

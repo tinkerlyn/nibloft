@@ -51,12 +51,34 @@ themselves aren't listed among the properties; tables show them as before.
   cancelled. Unless you choose one, it stays as it is.
 - People who can only read the database see the links without a way to change them. Links to rows that you can't open
   aren't shown, and nothing says that there are any.
+- **Web link**, last in the list of *Link item*, takes an address on the web: a ticket, a pull request, a source. See [Web links](#web-links).
 - **On the iPad** the section is the same, in the place that the [arrangement of the page](#customising-the-page-of-a-row) gives it, and all of it works without a connection: links
   are added and removed, new items are made with their link, and both rows show it at once. A new item gets its key when it
   is sent. Without a connection, **Link item** finds the rows that are on the iPad and says so if there may be others. If the
   server refuses a change later, it is under "Changes not sent" with the reason.
 - "Organise rows" is in the **⋯** menu of the database there too. It needs the connection, because the server reads and
   writes the links of all rows, also of those in the trash.
+
+### Web links
+
+**⋯ › Add web link** on the page of any row takes an address: paste it, and the row shows its title and the site it is on, in the
+section **Links**. It opens in a new tab.
+
+- The title comes from the page itself, a moment after you added the link. If the page has none, needs a login or can't be
+  reached from the internet, the address is shown. Nibloft reads the page once, when the link is added, never when somebody opens the row.
+- The pencil gives the link a title of your own. An empty one brings the page's title back.
+- Everybody who can read the row sees its web links, with their titles; who can edit the row can add, rename and remove them, also
+  with this one row and nothing else of the database. On a locked row nobody does. Others who have the row open see a change at once.
+- A row has each address once. Capital letters in the name of the site, a slash at the end, and the usual port written out make no
+  difference; `http` and `https`, `www.`, and what follows a `?` or a `#` do. Only `http` and `https` addresses are taken, and
+  100 for a row at most. A name and password in a pasted address are left out.
+- Copies of a row, a database or a template don't take web links along, nor do exports. A row in the trash keeps them.
+- Public pages never show them. They aren't on the page of a row template, in the row's activity, or on the iPad yet.
+- In databases with a kind of link the section is always there for who can edit the row, and *Link item* offers web links too. In
+  other databases it comes with the row's first web link, then has *Web link* for the next ones, and goes with the last. The
+  menu is the way to the first one.
+- If the section was taken off the page in *Customise page*, or the row hides its properties, a link added from the menu is kept and
+  a message says that the page doesn't show it. It is there once the section is.
 
 ## Sub-items
 

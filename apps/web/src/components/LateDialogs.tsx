@@ -42,6 +42,7 @@ function late<P extends { onClose: () => void }>(pick: (module: Dialogs) => Comp
   };
 }
 
+export const AddWebLink = late((m) => m.AddWebLink);
 export const ArrangePage = late((m) => m.ArrangePage);
 export const AutomationsDialog = late((m) => m.AutomationsDialog);
 export const ButtonEditor = late((m) => m.ButtonEditor);
@@ -56,6 +57,7 @@ export const RelatedGroupsFilter = late((m) => m.RelatedGroupsFilter);
 export const ShareDialog = late((m) => m.ShareDialog);
 export const TemplateGallery = late((m) => m.TemplateGallery);
 export const TaskList = late((m) => m.TaskList);
+export const WebLinkName = late((m) => m.WebLinkName);
 const TourDialog = late((m) => m.TourDialog);
 const WhatsNewDialog = late((m) => m.WhatsNewDialog);
 /** A part of a menu, not a dialog: it says in its place that it couldn't be loaded. */

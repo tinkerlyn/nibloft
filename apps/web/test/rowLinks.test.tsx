@@ -1,8 +1,8 @@
-import { writtenCell, type CellInput, type CellValue, type DatabaseProperty, type DatabaseRow } from "@nibloft/shared";
+import { writtenCell, type CellInput, type CellValue, type DatabaseProperty, type DatabaseRow, type WebLink } from "@nibloft/shared";
 import { linkedIds, linkedRowOf, LINK_SECTION } from "@nibloft/shared/link-kinds";
 import { LINK_ROLES, type LinkRole } from "@nibloft/shared/property-meanings";
 import { MutationObserver, QueryClient } from "@tanstack/react-query";
-import { beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { Cell, type CellProps } from "../src/database/Cell";
 import { rowKey, type RowData } from "../src/database/hooks";
 import RelationPicker from "../src/database/RelationPicker";
@@ -21,7 +21,7 @@ const world = vi.hoisted(() => ({
   asked: [] as string[],
   toasts: [] as string[],
   online: true,
-  get: (() => undefined) as (path: string) => unknown,
+  get: (() => undefined) as (path: string, options?: { method?: string; body?: any }) => unknown,
   patch: (() => undefined) as (path: string, body: any) => unknown,
   post: (() => undefined) as (databaseId: string, body: any) => unknown,
 }));
@@ -50,7 +50,7 @@ vi.mock("@tanstack/react-query", async (original) => ({
 }));
 vi.mock("../src/lib/api", async (original) => ({
   ...(await original<object>()),
-  api: async (path: string) => (world.asked.push(path), world.get(path)),
+  api: async (path: string, options?: object) => (world.asked.push(path), world.get(path, options)),
   useOnline: () => world.online,
   createRow: async (databaseId: string, body: unknown) => world.post(databaseId, body),
 }));
@@ -62,7 +62,10 @@ vi.mock("../src/components/Toasts", () => ({
   toast: ({ text }: { text: string }) => void world.toasts.push(text),
   toastError: (error: Error) => void world.toasts.push(error.message),
 }));
-vi.mock("../src/dialogs", async () => ({ LinkItem: (await import("../src/database/LinkItem")).LinkItem }));
+vi.mock("../src/dialogs", async () => ({
+  LinkItem: (await import("../src/database/LinkItem")).LinkItem,
+  WebLinkName: (await import("../src/database/WebLinkForms")).WebLinkName,
+}));
 vi.mock("../src/lib/i18n", () => ({ setLocale: () => {} }));
 vi.mock("../src/lib/branding", () => ({}));
 vi.mock("../src/lib/session", () => ({ getSessionUser: () => null }));
@@ -70,9 +73,7 @@ vi.mock("../src/components/ui", () => ({
   Select: "select",
   Button: "button",
   CancelButton: ({ onClose, label }: { onClose: () => void; label: string }) => <button onClick={onClose}>{label}</button>,
-  Modal: ({ title, children }: { title: string; children: unknown }) => (
-    <section aria-label={title}>{children as string}</section>
-  ),
+  Modal: ({ title, children }: { title: string; children: unknown }) => <section aria-label={title}>{children as string}</section>,
 }));
 vi.mock("../src/database/Popover", () => ({ Popover: ({ children }: { children: unknown }) => <aside>{children as string}</aside> }));
 vi.mock("../src/lib/icons", () => ({ RowGlyph: () => null, isTypedBody: () => false }));
@@ -150,7 +151,7 @@ const visit = async (id: string) => {
   forget();
   const { row, links } = answer(id);
   world.qc = new QueryClient();
-  world.qc.setQueryData(rowKey(id), { row, links, properties, role: "editor", people: {}, related: {}, rollupTargets: {} } as unknown as RowData);
+  world.qc.setQueryData(rowKey(id), { row, links, properties, role: editable ? "editor" : "viewer", people: {}, related: {}, rollupTargets: {} } as unknown as RowData);
   await settle();
 };
 const press = async (el: { props: Record<string, any> }, event = {}) => {
@@ -594,7 +595,7 @@ it("offers the kinds that are switched on, and stays away where there is none", 
   properties = [...all.filter(({ config }) => !config.role), link("related")];
   await visit("me");
   await press(labelled("Link item"));
-  expect(findAll(items, having("data-kind")).map((el) => el.props["data-kind"])).toEqual(["related"]);
+  expect(findAll(items, having("data-kind")).map((el) => el.props["data-kind"])).toEqual(["related", "web"]);
   properties = all.filter(({ config }) => !config.role);
   await visit("me");
   world.qc.setQueryData<RowData>(rowKey("me"), ({ links: _none, ...rest }: any) => rest);
@@ -611,7 +612,9 @@ it("looks for the rows of a relation cell with the same search, and lists those 
   const cell = async () => {
     for (let i = 0; i < 6; i++) {
       const props = { prop: column("items", "relation", { databaseId: "db" }), value, rowId: "r", databaseId: "notes", related, people: {}, editable: true };
-      items = draw(<RelationPicker {...(props as unknown as CellProps)} onChange={(next) => void (changed.push(next), (value = writtenCell(value, next) as string[]))} />);
+      items = draw(
+        <RelationPicker {...(props as unknown as CellProps)} onChange={(next) => void (changed.push(next), (value = writtenCell(value, next) as string[]))} />,
+      );
       await vi.advanceTimersByTimeAsync(100);
     }
     return findAll(items, having("role", "option")).map((el) => `${el.props["aria-selected"] ? "✓ " : ""}${text(el)}`);
@@ -649,4 +652,177 @@ it("opens the list of a relation cell without loading anything first", async () 
   must(items, having("role", "gridcell"), "cell").props.onClick();
   cell();
   expect(findAll(items, having("role", "option")).map(text)).toEqual(["WEB-2Search is slow"]);
+});
+
+describe("web links", () => {
+  const SITE = "https://www.example.com/pulls/41#top";
+  let web: WebLink[];
+  /** What the server was asked to change. */
+  let sent: unknown[];
+  let role: "editor" | "viewer";
+  let kinds: boolean;
+
+  beforeEach(() => {
+    web = [];
+    sent = [];
+    role = "editor";
+    kinds = true;
+    const row = world.get;
+    world.get = (path, { method, body } = {}) => {
+      const [, , id] = path.split("/").slice(1);
+      if (!path.includes("/web-links")) return path.includes("/rows/search") ? row(path) : whole();
+      sent.push([method, path, body]);
+      const link = path.split("/")[4];
+      if (method === "POST") {
+        if (web.some(({ url }) => url === body.url)) throw new ApiError(409, "link_exists", "This address is already linked here.");
+        web = [...web, { id: `w${web.length + 1}`, url: body.url, title: null }];
+        return { link: web.at(-1) };
+      }
+      expect(id).toBe("web-links");
+      web = web.flatMap((one) => (one.id !== link ? [one] : method === "DELETE" ? [] : [{ ...one, title: body.title || null }]));
+      return method === "DELETE" ? { ok: true } : { link: web.find((one) => one.id === link) };
+    };
+  });
+  const whole = () => {
+    const { row, links } = answer(here);
+    return {
+      row,
+      properties,
+      role,
+      people: {},
+      related: {},
+      rollupTargets: {},
+      ...(kinds && { links }),
+      ...(web.length && { webLinks: structuredClone(web) }),
+    };
+  };
+  const show = async () => {
+    here = "me";
+    forget();
+    world.qc = new QueryClient();
+    world.qc.setQueryDefaults(rowKey(here), { queryFn: async () => whole() });
+    world.qc.setQueryData(rowKey(here), whole() as unknown as RowData);
+    await settle();
+  };
+  const lines = () => findAll(items, having("data-web-link")).map((line) => text(must(line.children, (el) => el.tag === "a", "link")));
+  const input = () => must(items, (el) => el.tag === "input", "field");
+  const send = async (words: string) => {
+    change(input(), words);
+    redraw();
+    must(items, (el) => el.tag === "form", "form").props.onSubmit({ preventDefault() {} });
+    await settle();
+  };
+  const buttons = () => findAll(items, (el) => el.tag === "button").map((el) => (el.props["aria-label"] as string | undefined) ?? text(el).trim());
+  const add = async (address: string) => {
+    await press(labelled("Link item"));
+    await press(must(items, having("data-kind", "web"), "Web link"));
+    await send(address);
+  };
+
+  it("are added by their address, which shows until there is a title, and open in a new tab", async () => {
+    await show();
+    await add(SITE);
+    expect(sent).toEqual([["POST", "/pages/me/web-links", { url: SITE }]]);
+    expect([dialog(), lines(), said()]).toEqual([undefined, ["example.com/pulls/41#top"], "Linked: example.com/pulls/41#top (Web link)"]);
+    web[0]!.title = "Fix the login";
+    await show();
+    expect(lines()).toEqual(["Fix the loginexample.com"]);
+    const line = must(items, having("data-web-link"), "line");
+    expect(must(line.children, (el) => el.tag === "a", "link").props).toMatchObject({ href: SITE, target: "_blank", rel: "noopener noreferrer", title: SITE });
+  });
+
+  it("take an address without https, and say in the dialog what can't be one or is there already", async () => {
+    await show();
+    await add("example.com/a");
+    expect(web[0]!.url).toBe("https://example.com/a");
+    const alert = () => text(must(items, having("role", "alert"), "alert"));
+    for (const bad of ["javascript:alert(1)", "mailto:a@example.com", "/page/1", "two words"]) {
+      await add(bad);
+      expect(alert(), bad).toBe("This address can't be used for a link.");
+      forget();
+      await show();
+    }
+    expect(sent).toHaveLength(1);
+    await add("https://example.com/a");
+    expect([!!dialog(), alert(), lines()]).toEqual([true, "This address is already linked here.", ["example.com/a"]]);
+  });
+
+  it("are renamed, get their own title back with an empty name, and are removed", async () => {
+    web = [{ id: "w1", url: SITE, title: "Fix the login" }];
+    await show();
+    await press(labelled("Rename: Fix the login"));
+    expect(input().props.value).toBe("Fix the login");
+    await send("  The fix ");
+    expect([sent.at(-1), lines()]).toEqual([["PATCH", "/pages/me/web-links/w1", { title: "The fix" }], ["The fixexample.com"]]);
+    await press(labelled("Rename: The fix"));
+    await send("");
+    expect(sent.at(-1)).toEqual(["PATCH", "/pages/me/web-links/w1", { title: "" }]);
+    await press(labelled("Remove link: example.com/pulls/41#top (Web link)"));
+    expect([sent.at(-1), lines()]).toEqual([["DELETE", "/pages/me/web-links/w1", undefined], []]);
+  });
+
+  it("are read again after each change, for what others did meanwhile", async () => {
+    web = [{ id: "w1", url: SITE, title: "Fix the login" }];
+    const stale = () => world.qc.getQueryState(rowKey(here))!.isInvalidated;
+    await show();
+    await add("https://example.com/a");
+    expect(stale()).toBe(true);
+    await show();
+    await press(labelled("Rename: Fix the login"));
+    expect(stale()).toBe(false);
+    await send("The fix");
+    expect(stale()).toBe(true);
+    await show();
+    await press(labelled("Remove link: The fix (Web link)"));
+    expect(stale()).toBe(true);
+  });
+
+  it("stay when removing one is refused, which is said", async () => {
+    web = [{ id: "w1", url: SITE, title: "Fix the login" }];
+    await show();
+    const server = world.get;
+    world.get = (path, options) => {
+      if (options?.method === "DELETE") throw new ApiError(423, "locked", "This page is locked.");
+      return server(path, options);
+    };
+    world.toasts.length = 0;
+    await press(labelled("Remove link: Fix the login (Web link)"));
+    expect([world.toasts, lines(), said()]).toEqual([["This page is locked."], ["Fix the loginexample.com"], ""]);
+    expect(world.qc.getQueryState(rowKey(here))!.isInvalidated).toBe(true);
+  });
+
+  it("are shown without controls to who only reads, and on a locked item", async () => {
+    web = [{ id: "w1", url: SITE, title: "Fix the login" }];
+    editable = false;
+    role = "viewer";
+    await show();
+    expect([lines(), buttons()]).toEqual([["Fix the loginexample.com"], []]);
+    editable = true;
+    role = "editor";
+    locked = true;
+    await show();
+    expect([lines(), buttons()]).toEqual([["Fix the loginexample.com"], []]);
+  });
+
+  it("show in a database without kinds of links as well, and aren't offered for a template", async () => {
+    kinds = false;
+    await show();
+    web = [{ id: "w1", url: SITE, title: "Fix the login" }];
+    await show();
+    expect([lines(), buttons()[0]]).toEqual([["Fix the loginexample.com"], "Web link"]);
+    kinds = true;
+    web = [];
+    template = true;
+    await show();
+    await press(labelled("Link item"));
+    expect(find(items, having("data-kind", "web"))).toBeUndefined();
+  });
+
+  it("can be added by somebody who may edit the item but none of the links to others", async () => {
+    editable = false;
+    await show();
+    await press(labelled("Web link"));
+    await send(SITE);
+    expect(lines()).toEqual(["example.com/pulls/41#top"]);
+  });
 });

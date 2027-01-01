@@ -10,8 +10,9 @@ import { ALL_PROPERTIES } from "../src/components/LayoutSlots";
 import { useArrangePage } from "../src/database/ArrangeItem";
 import { rowKey, type RowData } from "../src/database/hooks";
 import { keepPresentation, presentationQuery } from "../src/database/presentation";
-import { RowProperties } from "../src/database/RowProperties";
+import { RowProperties, useRowContents } from "../src/database/RowProperties";
 import { useRowPage } from "../src/database/rowPage";
+import { webLinkChanges } from "../src/database/WebLinks";
 import { keys } from "../src/lib/queries";
 
 vi.mock("react", async (original) => ({
@@ -172,6 +173,57 @@ it("has the links of an item in their own section, whatever the arrangement says
   expect(html).not.toMatch(/Link item|Remove link/);
   expect(linked({}, null, false)).not.toContain("data-links");
   expect(linked({}, null, true)).toContain("Link item");
+});
+
+it("has the web links of an item in a database without kinds of links, and no section for an item without any", () => {
+  const html = (webLinks?: object[]) => {
+    const row = { id: "r", title: "", icon: null, values: {} };
+    qc.setQueryData(rowKey("r"), { row, properties, role: "viewer", people: {}, related: {}, rollupTargets: {}, webLinks } as unknown as RowData);
+    keepPresentation(qc, "db", { version: 1, document: null });
+    return renderToStaticMarkup(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter>
+          <RowProperties databaseId="db" rowId="r" view="all" />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+  };
+  expect(html([{ id: "w", url: "https://example.com/a", title: "Plan" }])).toMatch(/data-links="true".*data-web-link="w".*Plan/);
+  expect(html()).not.toContain("data-links");
+});
+
+it("shows the section “Links” with an item's first web link, until its last is removed, and knows when a page has no place for it", async () => {
+  const link = { id: "w", url: "https://example.com/a", title: "Plan" };
+  vi.stubGlobal("fetch", async (_url: string, { method }: RequestInit) => Response.json(method === "POST" ? { link } : { ok: true }));
+  page({}, null);
+  const html = () =>
+    renderToStaticMarkup(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter>
+          <RowProperties databaseId="db" rowId="r" view="all" />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+  const web = webLinkChanges(qc, "r");
+  expect(html()).not.toContain("data-links");
+  await web.add(link.url);
+  expect(html()).toMatch(/data-links="true".*data-web-link="w".*Plan/);
+  await web.remove("w");
+  expect(html()).not.toContain("data-links");
+  vi.unstubAllGlobals();
+
+  const Places = ({ kinds, view }: { kinds: string[]; view: "all" | "hidden" }) => {
+    const main = kinds.map((kind) => ({ id: kind, kind, title: "", folded: false })) as PresentationSection[];
+    const layout = { id: "l", name: "", tabs: [{ id: "t", name: "", main, side: [] }] };
+    return String(useRowContents(useRowPage("db", "r", { view }), layout).placesLinks);
+  };
+  const places = (kinds: string[], view: "all" | "hidden" = "all") =>
+    renderToStaticMarkup(
+      <QueryClientProvider client={qc}>
+        <Places kinds={kinds} view={view} />
+      </QueryClientProvider>,
+    );
+  expect([places(["links", "text"]), places(["text"]), places(["links", "text"], "hidden")]).toEqual(["true", "false", "false"]);
 });
 
 it("draws the sections of the page's layout it is given: each property once, and what no section lists with the last one", () => {

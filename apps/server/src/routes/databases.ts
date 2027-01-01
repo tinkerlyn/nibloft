@@ -80,7 +80,7 @@ import {
 } from "../databases.js";
 import type { DbLike } from "../db/index.js";
 import { databaseCsv, databaseJson, exportRows, safeName } from "../export.js";
-import { rowLinks, rowRights, savedRow, TABLE_WITHOUT } from "../database-reads.js";
+import { rowLinks, rowRights, rowWebLinks, savedRow, TABLE_WITHOUT } from "../database-reads.js";
 import { formulasWithheld, requireFormulas, turnNow } from "../formula-turns.js";
 import { IMPORT_MAX_ROWS, parseCsvLines, planImport, preparePageInsert, type ImportPlan } from "../import.js";
 import { offersOfView, t } from "@nibloft/shared";
@@ -557,7 +557,7 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
       ({ role }, userId) => {
         const canRead = canReadAs(db, userId);
         const read = readRow(db, userId, req.params.id, req.params.rowId, role, canRead);
-        return { ...read, ...rowLinks(req, userId, req.params.id, read, canRead), ...rowRights(req, userId, req.params.id, read.properties, role), role };
+        return { ...read, ...rowLinks(req, userId, req.params.id, read, canRead), ...rowWebLinks(req, req.params.rowId), ...rowRights(req, userId, req.params.id, read.properties, role), role };
       },
       { without: TABLE_WITHOUT },
     ),
