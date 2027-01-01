@@ -80,7 +80,7 @@ export interface TrackerPartInfo {
 /** A tracker as its settings show it, with all five parts. */
 export interface TrackerInfo {
   id: string;
-  /** That of its work items. */
+  /** That of the page its work items are on, or else theirs. */
   title: string;
   /** False: no column of the work items is their status. */
   taskList: boolean;

@@ -90,6 +90,7 @@ import { assertUnlocked } from "../locks.js";
 import { dispatchStandardRowCreation, standardRowTemplate, withStandardRowCreation } from "../standard-row-creation.js";
 import {
   findProperty,
+  insertRowTemplate,
   checkPlace,
   requireDatabase,
   requireRow,
@@ -500,13 +501,9 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
       req,
       reply,
       (tx) => {
-        const { page: database } = guard(tx);
+        guard(tx);
         assertDocumentCreation(tx, req.body);
-        const id = randomUUID();
-        tx.insert(pages)
-          .values({ id, kind: "row", template: true, workspaceId: database.workspaceId, parentId: database.id, title: "", props: {}, createdBy: user.id })
-          .run();
-        return { template: { id, title: "", icon: null } };
+        return { template: { id: insertRowTemplate(tx, user.id, req.params.id), title: "", icon: null } };
       },
       guard,
     );

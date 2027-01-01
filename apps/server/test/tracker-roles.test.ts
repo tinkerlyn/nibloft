@@ -303,6 +303,12 @@ describe("who is told", () => {
       [`DELETE /trackers/${web.id}`]: 404,
       [`PUT /trackers/${web.id}/columns`]: 404,
       [`GET /databases/${web.items}`]: 200,
+      // Setting one up is for owners (tracker-setup-rights.test.ts); the numbers are of what they can read.
+      [`GET /spaces/${space}/setups`]: 404,
+      [`POST /spaces/${space}/setups`]: 404,
+      [`POST /setups/${web.id}/continue`]: 404,
+      [`DELETE /setups/${web.id}`]: 404,
+      [`GET /progress/${web.items}`]: 200,
       // Of every feature: whether it is on for a page they can read.
       [`GET /on/${web.items}`]: 200,
     });

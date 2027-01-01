@@ -72,6 +72,7 @@ import { inTurn, turnNow } from "./formula-turns.js";
 import { addKeys, onlyKeys } from "./item-keys.js";
 import { getPageMeta, listDescendants, type PageMeta } from "./pages.js";
 import { getChain, getPageRole, isTrashed, pageRolesForReaders, roleFromChain, type ChainEntry } from "./permissions.js";
+import { isExpired } from "./public-access.js";
 import { publicPresentation } from "./public-presentation.js";
 import { storedPresentation } from "./stored-presentation.js";
 import { featureAllowed, featureSetting } from "./sharing-policy.js";
@@ -113,6 +114,16 @@ function pathBelow(
   // Without subpages: the rows of a database, and the databases embedded in a page, which are part of its content.
   const ok = below.every((c) => c.kind === "row" || c.kind === "block" || (c.kind === "database" && c.parentId !== null && embeds(db, c.parentId, c.id)));
   return ok ? below : null;
+}
+
+/** Whether a page that somebody makes below this one is public at once: it or one above it has a link that works and shows all subpages. */
+export function isPublicWithSubpages(db: DbLike, pageId: string): boolean {
+  const chain = getChain(db, pageId);
+  if (isTrashed(chain) || chain.some((entry) => entry.template)) return false;
+  return chain.some(({ id, workspaceId }) => {
+    const link = db.select().from(publicLinks).where(eq(publicLinks.pageId, id)).get();
+    return !!link?.includeSubpages && !isExpired(link) && featureAllowed(db, workspaceId, "publicLinks");
+  });
 }
 
 /** Whether the page's content has a block of the database; with `blockId`, that very linked view. */

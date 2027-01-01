@@ -15,6 +15,8 @@ export interface BlockLook {
   hideViews: boolean;
   /** Filter, Sort, Group, Properties… and the filter chips. */
   hideTools: boolean;
+  /** No title, where the page says itself what the rows are. */
+  hideTitle: boolean;
   /** The title as plain text, not a link to the database (and no open button). */
   hideLink: boolean;
   /** No database icon, and no linked-view marker. */
@@ -35,6 +37,7 @@ export function blockLook(attrs: Record<string, unknown>): BlockLook {
   return {
     hideViews: !!attrs.hideViews,
     hideTools: !!attrs.hideTools,
+    hideTitle: !!attrs.hideTitle,
     hideLink: !!attrs.hideLink,
     hideIcon: !!attrs.hideIcon,
     titleStyle: isStyle(attrs.titleStyle) ? attrs.titleStyle : null,
@@ -106,6 +109,8 @@ export interface Head {
 /** The block's title line: the chevron when it folds, the title, the options at the right end. */
 export function TitleRow({ head, className = "gap-1", children }: { head: Head; className?: string; children: ReactNode }) {
   const { look, fold, menu } = head;
+  // Editors still get at the options, and a list that folds needs something to unfold it with.
+  if (look.hideTitle && !fold) return menu ? <div className="flex" data-print-hide>{menu}</div> : null;
   return (
     <div className={`mb-1 flex items-center ${className} ${titleLineClass(look)}`} data-title-style={look.titleStyle ?? undefined}>
       {fold && (
@@ -121,7 +126,7 @@ export function TitleRow({ head, className = "gap-1", children }: { head: Head; 
           <ChevronRight size={16} className={`transition-transform duration-(--nt-dur-base) ease-(--nt-ease-out) ${fold.open ? "rotate-90" : ""}`} />
         </button>
       )}
-      {children}
+      {!look.hideTitle && children}
       {menu}
     </div>
   );
@@ -223,6 +228,7 @@ export function BlockMenu({ look, onChange }: { look: BlockLook; onChange: (patc
             {swatch(null)}
             {OPTION_COLORS.map(swatch)}
           </div>
+          {row(look.hideTitle, t("databaseBlock.hideTitle"), (on) => onChange({ hideTitle: on }), "data-hide-title-option")}
           {row(look.collapsible, t("databaseBlock.collapsible"), (on) => onChange({ collapsible: on }), "data-collapsible-option")}
           {row(look.hideLink, t("databaseBlock.hideLink"), (on) => onChange({ hideLink: on }), "data-hide-link-option")}
           {row(look.hideIcon, t("databaseBlock.hideIcon"), (on) => onChange({ hideIcon: on }), "data-hide-icon-option")}

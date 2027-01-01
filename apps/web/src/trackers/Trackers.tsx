@@ -19,10 +19,11 @@ import { useDatabaseList } from "../database/hooks";
 import { api, ApiError } from "../lib/api";
 import { pageTitle } from "../lib/tree";
 import { path, TRACKERS, useTrackers } from "./api";
+import { Setups, SetUpTracker } from "./Setup";
 
 /**
  * The trackers of a space, in its settings under the feature "Product management", for its owners: their databases, which
- * column is what, and what is missing. Kept plain: the guided setup will build on it.
+ * column is what, and what is missing. "Set up" makes new databases (Setup.tsx), "Add" takes those that are there.
  */
 export function Trackers({ workspaceId }: { workspaceId: string }) {
   const { data: trackers, error } = useTrackers(workspaceId);
@@ -32,13 +33,17 @@ export function Trackers({ workspaceId }: { workspaceId: string }) {
       <h3 className="font-medium">{t("trackers.title")}</h3>
       <ErrorText error={error} />
       {trackers && !trackers.length && <p className="text-neutral-500">{t("trackers.empty")}</p>}
+      <Setups workspaceId={workspaceId} />
       {trackers?.map((tracker) => (
         <Tracker key={tracker.id} tracker={tracker} workspaceId={workspaceId} onDatabases={() => setDialog(tracker)} />
       ))}
       {trackers && (
-        <Button type="button" onClick={() => setDialog("add")}>
-          {t("trackers.add")}
-        </Button>
+        <div className="flex flex-wrap gap-2">
+          <SetUpTracker workspaceId={workspaceId} first={!trackers.length} />
+          <Button type="button" variant="ghost" onClick={() => setDialog("add")}>
+            {t("trackers.add")}
+          </Button>
+        </div>
       )}
       {trackers && dialog && (
         <Modal title={t(dialog === "add" ? "trackers.add" : "trackers.databases")} onClose={() => setDialog(undefined)} trapFocus>

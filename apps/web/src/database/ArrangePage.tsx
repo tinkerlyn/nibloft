@@ -87,6 +87,7 @@ import { tabName } from "../components/PageTabs";
 import { Button, ErrorText, Modal, Select } from "../components/ui";
 import { api, ApiError } from "../lib/api";
 import { randomId } from "../lib/browser";
+import { featureSections } from "../lib/screens";
 import { pageTitle } from "../lib/tree";
 import { AddView, ViewChoice } from "./ArrangeView";
 import { dbKey, useDatabase, useDatabaseList } from "./hooks";
@@ -169,6 +170,8 @@ const layoutOf = (document: PresentationDocument, data: DatabaseData, rowId: str
 type Dragged = { kind: "property" | "section" | "pinned" | "tab" | "layout"; id: string };
 /** Where it would land: beside one of its kind, or at the end of a section ("" is "More") or of a place (`placeKey`). */
 type Target = { id: string; after: boolean; end?: boolean };
+/** The section of a feature, if it is one: it has a name that people know. */
+const featureSection = ({ pluginId, name }: PluginSection) => featureSections.find((known) => known.feature === pluginId && known.name === name);
 const placeKey = ({ tab, column }: Place) => `${column} ${tab}`;
 
 function Editor({
@@ -233,7 +236,9 @@ function Editor({
   const [choosing, setChoosing] = useState<string | null>(null);
   const editedName = (section: ListedSection): string => {
     if (isPropertiesSection(section)) return sectionName(section);
-    if (section.kind === "plugin") return section.title || (section as PluginSection).pluginId;
+    if (section.kind === "plugin") {
+      return section.title || featureSection(section as PluginSection)?.title() || (section as PluginSection).pluginId;
+    }
     if (section.kind !== "view") return t(KIND_NAMES[section.kind]);
     const shown = databases?.find(({ id }) => id === (section as ViewSection).databaseId);
     return section.title || (shown ? pageTitle(shown.title) : t("arrange.view"));
@@ -853,7 +858,7 @@ function Editor({
               onWithin={(propertyId) => setDraft(setWithin(draft, id, propertyId))}
             />
           ) : (
-            <p className={note}>{t("arrange.pluginHelp", { name: section.pluginId })}</p>
+            !featureSection(section) && <p className={note}>{t("arrange.pluginHelp", { name: section.pluginId })}</p>
           )}
           {open === id && (
             <div id={details} className="space-y-3 border-l border-neutral-200 py-1 pl-3 dark:border-neutral-700">

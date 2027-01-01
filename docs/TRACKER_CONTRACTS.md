@@ -3,7 +3,7 @@
 **Work in progress: filled in as the packages land.** Nibloft is getting what a tracker for projects needs: keys such as
 `WEB-12`, page layouts, links between items, an activity list, projects shared on their own. That is built in many
 packages, several of which change the same format. This page fixes those formats before anything is built on them.
-**Nothing here is in use yet**, unless a section says so. Merged so far: C1.1, C1.2, C1.3, C1.6, C2.1, C2.2, C9.1, C10.1, C18.7, C21, C22, C24.1, C28.1, C28.2, E1, E2.
+**Nothing here is in use yet**, unless a section says so. Merged so far: C1.1, C1.2, C1.3, C1.6, C2.1, C2.2, C9.1, C10.1, C18.7, C21, C22, C24.1, C28.1, C28.2, E1, E2, P1.1.
 
 Codes such as C20 are the names of packages in the plan for this work, which isn't part of the repository. A
 **Decision** is a point the plan left open, or where the code or a limit speaks against the plan; the reason stands
@@ -12,7 +12,7 @@ with it. A package that has to deviate changes this page in the same pull reques
 - [Rules for all of them](#rules-for-all-of-them)
 - [Meanings of columns](#meanings-of-columns)
 - [Task databases](#task-databases)
-- [Trackers](#trackers)
+- [Trackers](#trackers), and [setting one up](#setting-up-a-tracker)
 - [Options for some rows only](#options-for-some-rows-only)
 - [The presentation document](#the-presentation-document)
 - [Row keys](#row-keys)
@@ -308,9 +308,71 @@ backup of the instance, not in that of a space.
 **iPad.** Nothing in the app. Meanings travel with the columns, and the server keeps those a device doesn't know: a meaning isn't
 part of an ordinary change of a column.
 
-**State.** In use since E2, by the settings of the space and of a column.
+**State.** In use since E2, by the settings of the space and of a column, and since P1.1 by the setup and the share that is done.
 
 **Filled in by** E2; read by P1.1 and everything after it.
+
+### Setting up a tracker
+
+**For.** One way to make a tracker with many pages, columns and views in it that can stop anywhere and go on, started in one
+browser and finished in another or on an iPad.
+
+**Shape.** A line in `tracker_setups`: the id (given by the client), the space, `kind`, the answers, the language, and the steps
+with their state, `waiting`, `done` or `open`. `failed` has the last step that went wrong and a sentence for people. Shared types
+and the questions' defaults: `@nibloft/shared/tracker-setup`.
+
+**Rules**
+
+- **What a setup creates has its id from the setup's id and a name** (`work.id("page")`), always the same one. The next steps find
+  it by that, and a second one can't be made.
+- **A step is one transaction** (`write(tx, work)`) that also marks it done. What can't wait inside one, such as a change to a
+  text that people have open, is a step with `run(work)`, which has to do nothing when it is done a second time.
+- **Each step asks again** whether the person is an owner and the feature is on. If not, the answer is the 404 of a setup that
+  doesn't exist, and the setup stays where it is. An error in a step is no error of the request: the answer is the setup, `stopped`,
+  with `failed`.
+- **A step that can't be done yet**, by this server or with what there is, says so with `possible(db, work)`. It is then `open`,
+  the setup is finished without it, and `offers` names it once it can be done. `continue` does it. So far this is `sharing`: the
+  column of the project [gives access](#access-to-rows), while sharing single projects is switched on for the server and the
+  column is there and holds one project.
+- **An owner's changes win.** Between two steps anything can be changed or deleted. A step of `new-tracker.ts` takes what is there
+  from `whatIsLeft` and leaves out what needs a missing column or option; a stored presentation, a default template, a meaning,
+  a numbering, a column that gives access and a view that somebody touched stay. It can't do without its databases: `requireParts`
+  answers 409 `tracker_setup_missing` with the name of the one that is gone, moved away or locked.
+- **A database has a view from the start**, a plain table, which the step `views` arranges if nobody has touched it. A setup that is
+  discarded early leaves nothing that can't be opened.
+- **Another page is written to** (the link below a chosen page) only if the tracker still lies below it and the person may edit it.
+- **Everything goes through the functions that routes use** for pages, databases, columns, views, layouts, templates and rows. Nothing
+  is written past them.
+- **Two requests for one setup** wait for each other. The same id sent twice is one setup.
+
+**Routes**, under `/api/features/product_management`, all for owners and the same 404 for anyone else:
+
+| Route | |
+| --- | --- |
+| `GET /spaces/:spaceId/setups` | those with something left to do: stopped, or with an offer |
+| `POST /spaces/:spaceId/setups` | `{ id, kind, answers }`, answers missing get the defaults; does all of it and answers `{ setup }` |
+| `POST /setups/:setupId/continue` | goes on where it stopped, or does what is offered |
+| `DELETE /setups/:setupId` | forgets the setup; what it made stays |
+
+`GET /progress/:pageId`, for readers of a project, sprint or release, is `{ done, started, total, cancelled, databaseId }`
+of the items the person may read, or null.
+
+**To add another way of setting up**, such as from databases that are there: its answers in `startSetupInput`, its steps in a
+file of its own as a `SetupPlan`, and a line in `PLANS` (`tracker-setup.ts`). A step with a new name needs the name in
+`SETUP_STEPS` and a text `trackerSetup.step.<name>` in all languages. `new-tracker.ts` is the first plan.
+
+**Decisions**
+
+- *Projects, sprints and releases have no column back to their items.* Such a column holds 500 entries, and a project has more.
+  Their pages have a section with the items instead.
+- *The releases lie below the roadmap page* where there is one. A public link reaches what lies below its page and nothing else.
+- *Every template is called like its type*, also the one that new items get, and so they are called like it until somebody names
+  them. A template has no name apart from the title that it gives.
+- *A tracker is called like the page above its work items*, for those who can read that page, or else like the work items.
+
+**iPad.** What is made is made of ordinary databases, so the app shows it. The setup isn't in the app yet.
+
+**Filled in by** P1.1.
 
 ## Options for some rows only
 
@@ -472,8 +534,8 @@ section  { id, kind, title, folded, when?, … }
   - *The type decides, never the template.* A template fills in the type, and no template names a layout.
   - *When the layout of an open page changes*, for whatever reason, the open tab stays if the new layout has one of the same
     name with something to show, else the tab with the text opens. Ids of tabs say nothing between two layouts.
-- In a layout, a property stands in one section at most, and the text in one. Properties in no section appear in the
-  last section, "More".
+- In a layout, a property stands in one section at most, and the text in one. Properties in no section and not in the
+  header appear in the last section, "More".
 - *Tabs and sections* (C4.3). A layout has 1 to 20 tabs. With one, the page has no row of tabs. The kinds are `properties`, `text`,
   `links`, `comments`, `backlinks`, `activity` (C9.2), `files` (C4.5), `view` and `plugin`. The text stands
   in a layout at most once. The editor also gives a page one section of links, comments, files, backlinks and activity at most; the API takes more.
@@ -490,10 +552,10 @@ section  { id, kind, title, folded, when?, … }
     something to show.
   - A tab without a name is called "Tab 2", by its place in the document. The ids of tabs are in addresses (`?tab=`): keep them.
 - *The header* (C4.2). `icon` says where the page's icon stands, `cover: false` leaves the cover away, and `pinned` lists the
-  properties under the title, in that order. A pinned property keeps its place in a section too, and what hides it there (a
-  condition, that of its section, "never", empty and "when filled") hides it in the header: it counts as hidden once. The
-  title is always on top. No `header`, or one like the standard (`STANDARD_HEADER`: icon above, cover, nothing pinned), is
-  the standard page; the editor doesn't store such a one.
+  properties under the title, in that order. A pinned property that is in a section too is shown there as well, and what hides
+  it there (a condition, that of its section, "never", empty and "when filled") hides it in the header: it counts as hidden
+  once. The title is always on top. No `header`, or one like the standard (`STANDARD_HEADER`: icon above, cover, nothing
+  pinned), is the standard page; the editor doesn't store such a one.
 - *The side column* (C4.2) stands beside the main one where there is room, else below it, and after it on paper. "More" and
   the hidden properties stand with the layout's last section of properties, in whichever column that is. A `links` section in
   `side` puts the row's links there; a layout that names none has them under the properties of the main column.

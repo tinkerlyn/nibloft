@@ -194,12 +194,13 @@ it("sends a page as its layout arranges it, and no name or id of anything that i
   expect(bug.page.layout.header).toEqual({ icon: "beside", pinned: [it.kind.id, it.browser.id] });
   expect(outline(bug.page.layout)).toEqual([
     ["Report", [["Steps to see it", it.steps.id], "(text)"], [["", it.browser.id]]],
-    // It has no name in the layout either: visitors count the tabs they see. What no section lists stands with the last one.
+    // It has no name in the layout either: visitors count the tabs they see. What no section lists stands with the last one, but
+    // not what is under the title already.
     [
       "",
       [
         ["Numbers", it.estimate.id],
-        ["", ...it.own, it.kind.id, it.rest.id],
+        ["", ...it.own, it.rest.id],
       ],
       [],
     ],

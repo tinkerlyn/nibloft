@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
 import {
   hasConditions,
@@ -254,6 +255,15 @@ export function prepareRowEdit(
   assertProjectKeys(db, userId, databaseId, properties, stored ?? {}, values);
   checkRoleLinks(db, databaseId, properties, rowId, values);
   return { properties, values, title: title ?? input.title };
+}
+
+/** An empty template for the rows of a database. Its values are then written like those of any row. */
+export function insertRowTemplate(tx: DbLike, userId: string, databaseId: string, { id = randomUUID() as string, position = 0 } = {}) {
+  const { page: database } = requireDatabase(tx, userId, databaseId, "editor", { structure: true });
+  tx.insert(pages)
+    .values({ id, kind: "row", template: true, workspaceId: database.workspaceId, parentId: database.id, title: "", props: {}, position, createdBy: userId })
+    .run();
+  return id;
 }
 
 export function writeRowEdit(tx: DbLike, userId: string, databaseId: string, rowId: string, edit: ReturnType<typeof prepareRowEdit>) {

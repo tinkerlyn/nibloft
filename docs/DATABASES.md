@@ -236,14 +236,54 @@ the person responsible and the due date. The columns can have any name.
 
 A tracker tells Nibloft that some databases of a space belong together: one with the work items, one with the projects, and
 sprints, initiatives and releases if you have them. Nibloft then finds their columns by what they mean, whatever they are
-called. So far a tracker is set up by hand, and nothing builds on it yet. A guided setup and what it is good for, such as
-sprints, come later.
+called. What builds on that, such as starting and finishing a sprint, comes later.
 
 It belongs to the feature **Product management**, which an administrator makes available in **Administration › Plugins** and an
-owner of the space switches on in the space's settings ([more](PLUGINS.md#features-for-spaces)).
+owner of the space switches on in the space's settings ([more](PLUGINS.md#features-for-spaces)). From then on the space has
+**Trackers** in the sidebar, with the databases of each under its name: that of the page above its work items.
 
-- **Add a tracker** is there as well. Choose the databases; work items and projects are needed. Nothing in them changes. A
-  space can have several trackers, for example one for each team, and a database is in one at most.
+### Setting up a new tracker
+
+An owner of the space chooses **Set up a tracker**, in **Trackers** or in the space's settings. The dialog asks for a name, the
+first project with its key (`WEB` numbers the items WEB-1, WEB-2 and so on), and how you work. The answers that are there
+already make a good tracker for a small software team.
+
+| | Software | Product | General |
+| --- | --- | --- | --- |
+| Types | Task, Feature, Bug, Epic | Feature, Improvement, Bug, Epic | Task, Problem, Goal |
+| Statuses | Backlog, To do, In progress, In review, Done, Cancelled | the same | To do, In progress, Waiting, Done, Cancelled |
+| Estimates, unless you choose otherwise | points | T-shirt sizes | none |
+| Sprints | yes | no | no |
+| Releases | yes | yes | no |
+
+You get a page with the databases below it, and the board opens with a first item to try. Everything is an ordinary page,
+database, view, layout and template: rename, change or delete what you like. The names are in the language of whoever sets it up.
+
+- **Work items** have a board, a backlog, the planning of sprints, your own items and all of them by project. A bug and an epic
+  have [pages](#customising-the-page-of-a-row) of their own, each type has a template, and [links between items](#links-on-the-page-of-a-row)
+  are on. An item has one assignee, one project, one sprint and one release. Status, assignee and due date are those of a
+  [task list](#task-lists). A template is called like its type, and so is a new item until you give it a title.
+- **The page of a project, a sprint or a release** lists its items, with room for your text below, and shows how many are done.
+  Cancelled items aren't counted, and whoever may read only some of the items gets the numbers of those.
+- **A project you add later** is planned at first. Give it a key, in the field under its title: without one its items have no ID.
+  The page of a new project says so.
+- **Roadmap and changelog**, if you want one, is a page with the releases that are planned and those that are out. Nobody
+  outside sees it until you publish it with **Share**. Then everyone with the link sees the releases with their name, date, status
+  and notes, and can open the page of each and read its text. Work items, projects and sprints stay private. The page says so at
+  its top; delete that box first.
+- **Place.** At the top of the space, or below a page. There, whoever can read that page can read the tracker too. If a public
+  link shows that page with its subpages, the whole tracker is public as soon as it is there. The dialog says so before you start,
+  and the roadmap page at its top.
+- **If it stops**, because of an error or because the server was restarted, **Trackers** says at which step. **Continue** goes on
+  there, also in another browser or by another owner, and nothing is made twice. What you have changed in the meantime stays: a
+  column or an option you deleted isn't made again, and your own layout, view or default template isn't replaced. Only the
+  databases have to be there, unlocked: if one is missing, the message names it. **Discard** forgets the setup; what it has made
+  stays and can be used.
+
+### Making a tracker of your own databases
+
+- **Add a tracker** is in the space's settings. Choose the databases; work items and projects are needed. Nothing in them
+  changes. A space can have several trackers, for example one for each team, and a database is in one at most.
 - Below each database are the meanings its columns can have: project, type, priority, sprint, estimate and so on. Choose a
   column for those you want. Only columns that fit are offered: the sprint is a relation to the tracker's own sprints. Project
   and sprint take one entry only. If rows have several, Nibloft says so and asks before it keeps the first in each.
@@ -447,7 +487,7 @@ locked.
   has no condition itself. If something differs from project to project, give the property the condition. If it differs
   by type, make a layout for the type, or put the properties into a section and give the section the condition. The condition of
   a property holds in every layout.
-- **"More"** is the last section. It holds every property in no section, and new columns.
+- **"More"** is the last section. It holds every property that is in no section and not under the title, and new columns.
 - **Links** between rows aren't among the properties: they have a section of their own, on any tab and in either column. A
   condition can still ask about them.
 - Files, notebooks and whiteboards have no header like this: there the properties under the title and the side column stand in

@@ -334,8 +334,8 @@ the same list, naming the routes and places that go away when an administrator s
 
 **Features for spaces** are off until an administrator makes them available and the owner of a space switches them on there
 (table `space_features`). The first is Product management (`product-management.ts`), whose trackers are read through
-`trackers.ts` alone. Their routes (under `/api/features/`), event handlers, jobs, timers and kinds of notices are declared in
-`space-features.ts` and only run through it (`feature-work.ts`, `feature-notices.ts`). It asks one question each time: may this person use this feature for this thing?
+`trackers.ts` alone and set up step by step by `tracker-setup.ts`. Their routes (under `/api/features/`), event handlers, jobs,
+timers and kinds of notices are declared in `space-features.ts` and only run through it (`feature-work.ts`, `feature-notices.ts`). It asks one question each time: may this person use this feature for this thing?
 The web app learns which are on with the list of spaces. See [Features for spaces](PLUGINS.md#features-for-spaces).
 
 ## The web app

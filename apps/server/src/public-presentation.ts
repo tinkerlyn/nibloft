@@ -37,7 +37,8 @@ export function publicPresentation(input: {
 }): { cover: boolean; layout: PublicLayout } {
   const { document, properties, values, published, hasValue, typed, hasText } = input;
   const stored = resolveLayout(document, properties, values);
-  const own = stored && completeLayout(stored);
+  // Without a header, what stands there alone is among the other properties.
+  const own = stored && completeLayout(typed ? { ...stored, header: undefined } : stored);
   const arranged = arrangePage({ document, layout: own, properties, elsewhere: (id) => !published(id), values, gone: false, hasValue });
   const sections = arranged.sections.map((section): PublicSection => ({ kind: "properties", ...section }));
   const text: PublicSection[] = [{ kind: "text" }];

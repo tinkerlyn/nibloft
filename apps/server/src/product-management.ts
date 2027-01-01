@@ -1,3 +1,4 @@
+import { startSetupInput } from "@nibloft/shared/tracker-setup";
 import { createTrackerInput, PRODUCT_MANAGEMENT, setTrackerColumnInput, updateTrackerInput, type TrackerDatabases } from "@nibloft/shared/trackers";
 import { eq } from "drizzle-orm";
 import type { FastifyRequest } from "fastify";
@@ -8,6 +9,8 @@ import { trackers, workspaces } from "./db/schema.js";
 import { notFound, parseBody } from "./http.js";
 import { recordChanges } from "./row-changes.js";
 import type { FeatureUse, SpaceFeature, Thing } from "./space-features.js";
+import { partProgress } from "./tracker-progress.js";
+import { continueSetup, forgetSetup, setupsIn, spaceOfSetup, startSetup } from "./tracker-setup.js";
 import {
   createTracker,
   removeTracker,
@@ -19,7 +22,7 @@ import {
   trackersIn,
 } from "./trackers.js";
 
-/** The feature "Product management" of a space: so far its trackers (trackers.ts) and their settings. */
+/** The feature "Product management" of a space: its trackers (trackers.ts), their settings, and setting them up (tracker-setup.ts). */
 
 const tracker: Thing = (db, id) => db.select({ workspaceId: trackers.workspaceId }).from(trackers).where(eq(trackers.id, id)).get()?.workspaceId;
 
@@ -57,6 +60,9 @@ function askFor(use: FeatureUse, databases: TrackerDatabases, tx: DbLike) {
   for (const id of Object.values(databases)) if (id) use.page(id, "editor", tx);
   return databases;
 }
+
+const by = (use: FeatureUse, req: FastifyRequest) => ({ app: req.server, use, req });
+const setupOf = (req: FastifyRequest) => (req.params as { setupId: string }).setupId;
 
 export const productManagement: SpaceFeature = {
   id: PRODUCT_MANAGEMENT,
@@ -114,6 +120,47 @@ export const productManagement: SpaceFeature = {
       things: { databaseId: "page" },
       role: "viewer",
       handler: (use, req) => ({ tracker: trackerDatabaseInfo(req.server.db, use.userId, (req.params as { databaseId: string }).databaseId) }),
+    },
+    {
+      // Those with something left to do. Only owners hear of them.
+      method: "GET",
+      path: "/spaces/:spaceId/setups",
+      things: { spaceId: "space" },
+      role: "full",
+      handler: (use, req) => ({ setups: setupsIn(req.server, use.workspaceId) }),
+    },
+    {
+      method: "POST",
+      path: "/spaces/:spaceId/setups",
+      things: { spaceId: "space" },
+      role: "full",
+      handler: async (use, req) => ({ setup: await startSetup(by(use, req), parseBody(startSetupInput, req.body)) }),
+    },
+    {
+      // Goes on where it stopped, whoever started it.
+      method: "POST",
+      path: "/setups/:setupId/continue",
+      things: { setupId: spaceOfSetup },
+      role: "full",
+      handler: async (use, req) => ({ setup: await continueSetup(by(use, req), setupOf(req)) }),
+    },
+    {
+      method: "DELETE",
+      path: "/setups/:setupId",
+      things: { setupId: spaceOfSetup },
+      role: "full",
+      handler: (use, req) => {
+        forgetSetup(by(use, req), setupOf(req));
+        return { ok: true };
+      },
+    },
+    {
+      // How much is done of a project, a sprint or a release, of what the reader may read.
+      method: "GET",
+      path: "/progress/:pageId",
+      things: { pageId: "page" },
+      role: "viewer",
+      handler: (use, req) => ({ progress: partProgress(req.server.db, use.userId, (req.params as { pageId: string }).pageId) }),
     },
   ],
 };

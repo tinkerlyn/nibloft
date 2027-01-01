@@ -319,3 +319,8 @@ Newest last. Keep this list up to date with each significant change.
   regularly, finish work that was started, also after a restart, and tell people with notices that each can switch off by kind.
 - 2027-01-01: an item or an ordinary page can be linked to any page under "Links", such as a specification, which shows it under
   "Linked from"; each only to those who can read both. Web links are on ordinary pages too.
+- 2027-01-01: Product management sets a tracker up: a few questions, then databases for work items, projects, sprints and releases with
+  a board, templates, a page for bugs and one for epics, and a first item. A setup that is interrupted goes on where it was. The
+  page of a project, a sprint or a release shows how much of it is done. A page with a roadmap and changelog can be added.
+- 2027-01-01: a property that stands under the title of a database page and in no section is no longer repeated under "More". A
+  database in a page can be shown without its title.

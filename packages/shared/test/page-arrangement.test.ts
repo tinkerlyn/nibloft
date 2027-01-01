@@ -213,14 +213,17 @@ test("a column with a place elsewhere is neither shown nor counted, and still de
 
 const pinning = (from: ReturnType<typeof layout>, ...pinned: string[]) => ({ ...from, header: { icon: "beside" as const, cover: false, pinned } });
 
-test("pinned columns show in their order, and in their section too", () => {
+test("pinned columns show in their order, and in their section too, but not among those without one", () => {
   const document = doc([pinning(layout("l", [section("s", ["steps", "kind"])], undefined, [section("side", ["done"])]), "done", "budget", "kind")]);
   const page = arrangePage({ document, properties, values: {} });
   assert.deepEqual(page.pinned, ["done", "budget", "kind"]);
   assert.deepEqual(
     page.sections.map(({ propertyIds }) => propertyIds),
-    [["steps", "kind"], ["done"], ["budget"]],
+    [["steps", "kind"], ["done"]],
   );
+  // What hides one is still counted.
+  const limited = arrangePage({ document: { ...document, properties: { budget: on("kind", "bug") } }, properties, values: {} });
+  assert.deepEqual([limited.pinned, limited.hidden.map(({ propertyId }) => propertyId)], [["done", "kind"], ["budget"]]);
   // Gone, the title, or with a place of its own.
   const odd = doc([pinning(layout("l", []), "gone", "name", "kind", "steps")]);
   assert.deepEqual(arrangePage({ document: odd, properties, elsewhere: (id) => id === "kind", values: {} }).pinned, ["steps"]);

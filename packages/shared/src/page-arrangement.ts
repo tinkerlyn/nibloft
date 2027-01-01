@@ -91,7 +91,7 @@ export function resolveLayout(
 export type HiddenReason = "condition" | "section" | "never" | "empty";
 
 export interface ArrangedSection {
-  /** Null: the last section, "More", with the columns that stand in no section. */
+  /** Null: the last section, "More", with the columns that stand neither in a section nor in the header. */
   id: string | null;
   /** "": the name of its kind, in the reader's language. */
   title: string;
@@ -103,7 +103,7 @@ export interface ArrangedSection {
 export interface PageArrangement {
   /** Those with something to show. */
   sections: ArrangedSection[];
-  /** The columns shown under the title, in the order of the header. They stand in their section too, and are hidden with it. */
+  /** The columns shown under the title, in the order of the header. One that has a section stands there too, and is hidden with it. */
   pinned: string[];
   /** In the order of `properties`: for the line "n hidden properties" and what it opens. */
   hidden: { propertyId: string; reason: HiddenReason }[];
@@ -161,13 +161,15 @@ export function arrangePage(input: ArrangeInput): PageArrangement {
   for (const section of layout ? layoutSections(layout) : [])
     if (isPropertiesSection(section))
       shown.push({ id: section.id, title: section.title, folded: section.folded, propertyIds: showing(section.items, holds(section.when)) });
+  const { pinned } = headerOf(layout);
   const rest = [...columns.keys()].filter((id) => !placed.has(id)).map((propertyId) => ({ propertyId, show: "always" as const }));
-  shown.push({ id: null, title: "", folded: false, propertyIds: showing(rest) });
+  // One that stands in the header and in no section has its place.
+  shown.push({ id: null, title: "", folded: false, propertyIds: showing(rest).filter((id) => !pinned.includes(id)) });
 
   const sections = shown.filter(({ propertyIds }) => propertyIds.length);
   return {
     sections: sections.map((section) => ({ ...section, headed: sections.length > 1 || section.folded || !!section.title })),
-    pinned: headerOf(layout).pinned.filter((id) => columns.has(id) && !reasons.has(id)),
+    pinned: pinned.filter((id) => columns.has(id) && !reasons.has(id)),
     hidden: properties.flatMap(({ id }) => {
       const reason = reasons.get(id);
       return reason ? [{ propertyId: id, reason }] : [];

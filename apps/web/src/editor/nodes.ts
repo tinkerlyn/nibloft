@@ -238,7 +238,8 @@ export const DatabaseBlock = Node.create<{ publicToken: string | null; pageId: s
       // How the block is shown, for small spaces: without its view tabs, without its filter, sort… buttons.
       hideViews: { default: false, parseHTML: (el) => el.dataset.hideViews === "true", renderHTML: (a) => (a.hideViews ? { "data-hide-views": "true" } : {}) },
       hideTools: { default: false, parseHTML: (el) => el.dataset.hideTools === "true", renderHTML: (a) => (a.hideTools ? { "data-hide-tools": "true" } : {}) },
-      // How its title is shown: as plain text rather than a link, without the database's icon.
+      // How its title is shown: not at all, as plain text rather than a link, without the database's icon.
+      hideTitle: { default: false, parseHTML: (el) => el.dataset.hideTitle === "true", renderHTML: (a) => (a.hideTitle ? { "data-hide-title": "true" } : {}) },
       hideLink: { default: false, parseHTML: (el) => el.dataset.hideLink === "true", renderHTML: (a) => (a.hideLink ? { "data-hide-link": "true" } : {}) },
       hideIcon: { default: false, parseHTML: (el) => el.dataset.hideIcon === "true", renderHTML: (a) => (a.hideIcon ? { "data-hide-icon": "true" } : {}) },
       // The title's style (text, heading 1…3), its bold, italic, underline, strike and color; folding the rows away.

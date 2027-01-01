@@ -224,10 +224,13 @@ shared page or project can use what the feature offers on that page, and hears n
 
 ### Product management
 
-Nibloft knows which databases of a space hold the work items, the projects and the sprints, and what their columns mean. Such
-a set of databases is a **tracker**. This is the first part: trackers are set up by hand in the settings of the space, and
-nothing else uses them yet. What people can do with them is in [Trackers](DATABASES.md#trackers); how code finds a column of
-one is in [the contract](TRACKER_CONTRACTS.md#trackers).
+Nibloft knows which databases of a space hold the work items, the projects, the sprints and the releases, and what their columns
+mean. Such a set of databases is a **tracker**. A guided setup makes a new one, and your own databases can be one too. What
+people can do is in [Trackers](DATABASES.md#trackers); how code finds a column of one, and how a setup is built, is in the
+contract ([trackers](TRACKER_CONTRACTS.md#trackers), [setting one up](TRACKER_CONTRACTS.md#setting-up-a-tracker)).
+
+It has one [place](#places-in-the-web-app), **Trackers**, and one section, `progress`, on the page of a project, a sprint or a
+release.
 
 ### Making a feature for spaces
 

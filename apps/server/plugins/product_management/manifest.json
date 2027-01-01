@@ -9,11 +9,11 @@
   },
   "version": "1.0.0",
   "description": {
-    "en": "Makes databases of a space a tracker: Nibloft knows which ones hold the work items, the projects and the sprints, and what their columns mean.",
-    "fr": "Fait de bases de données d'un espace un suivi : Nibloft sait lesquelles contiennent les éléments de travail, les projets et les sprints, et ce que signifient leurs colonnes.",
-    "de": "Macht Datenbanken eines Bereichs zu einem Tracker: Nibloft weiß, welche die Aufgaben, die Projekte und die Sprints enthalten und was ihre Spalten bedeuten.",
-    "es": "Convierte bases de datos de un espacio en un seguimiento: Nibloft sabe cuáles contienen los elementos de trabajo, los proyectos y los sprints, y qué significan sus columnas.",
-    "it": "Trasforma dei database di uno spazio in un tracker: Nibloft sa quali contengono le attività, i progetti e gli sprint, e che cosa significano le loro colonne."
+    "en": "Plan work with your team: a guided setup creates databases for work items, projects, sprints and releases, with a board to start on. Your own databases can be a tracker too.",
+    "fr": "Planifiez le travail de votre équipe : un assistant crée des bases de données pour les éléments de travail, les projets, les sprints et les versions, avec un tableau pour commencer. Vos propres bases de données peuvent aussi former un suivi.",
+    "de": "Arbeit im Team planen: Eine geführte Einrichtung legt Datenbanken für Aufgaben, Projekte, Sprints und Releases an, mit einem Board für den Anfang. Auch eigene Datenbanken können ein Tracker sein.",
+    "es": "Planifica el trabajo de tu equipo: un asistente crea bases de datos para elementos de trabajo, proyectos, sprints y versiones, con un tablero para empezar. Tus propias bases de datos también pueden formar un seguimiento.",
+    "it": "Pianifica il lavoro del tuo team: una configurazione guidata crea database per attività, progetti, sprint e release, con una bacheca per iniziare. Anche i tuoi database possono essere un tracker."
   },
   "scope": "space"
 }
