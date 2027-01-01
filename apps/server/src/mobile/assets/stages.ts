@@ -69,7 +69,7 @@ function checkTarget(db: DbLike, userId: string, target: Target) {
   // As in the browser (`/pages/:pageId/comments/files`): whoever may comment on the page, also on a locked one.
   if (target.kind === "commentFile") return commentPageAccess(db, userId, target.pageId, true).page.workspaceId;
   assertPageTypeCreatable(db, "file");
-  return checkFileDestination(db, { ...target.destination, userId, whole: true });
+  return checkFileDestination(db, { ...target.destination, userId });
 }
 
 /** The file that is to wait for a comment, if this upload is for one. */
@@ -355,7 +355,7 @@ export function createAssetStages(app: FastifyInstance) {
           const { destination } = target;
           const title = destination.title ?? (path.basename(fields.filename, path.extname(fields.filename)) || fields.filename);
           const attachment: StoredPdf = { ...fields, mimeType: "application/pdf", pageCount };
-          page = recordChanges(tx, newOperation("ipad", userId), () => insertFilePage(tx, { ...destination, id: randomUUID(), userId, title, attachment, whole: true }));
+          page = recordChanges(tx, newOperation("ipad", userId), () => insertFilePage(tx, { ...destination, id: randomUUID(), userId, title, attachment }));
           file = fields;
           audit(tx, req, { action: "page.file_created", target: { type: "page", id: page.id } }, { atomic: true });
           if (destination.databaseId) queueRowCreation(tx, destination.databaseId, page.id);

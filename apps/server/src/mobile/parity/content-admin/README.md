@@ -19,7 +19,7 @@ Discovery advertises `operations.contentAdmin.history`, `templates`, `import` an
 | GET /api/databases/:id | GET /api/mobile/v1/content/templates/rows | Database viewer | Online | Document row templates | — |
 | POST /api/databases/:id/templates | Same | Unlocked database editor | Online | Document row templates | — |
 | PUT /api/databases/:id/default-template | Same | Unlocked database editor | Online | Document row templates | — |
-| POST /api/databases/:id/rows | POST /api/mobile/v1/content/templates/rows | Database editor | Online | Document with supported children | Without an explicit or default template, the device gets 404. The browser can create a blank row. |
+| POST /api/databases/:id/rows | POST /api/mobile/v1/content/templates/rows | Database editor, or editor of the project the row is in | Online | Document with supported children | Without an explicit or default template, the device gets 404. The browser can create a blank row. |
 | GET /api/pages/:id/export | Same | Page viewer | Online | Document, File, Notebook, Whiteboard | — |
 | GET /api/workspaces/:id/export | Same | Space member and viewer of each result | Online | Document, File, Notebook, Whiteboard | — |
 | GET /api/databases/:id/export | Same | Database viewer and viewer of each result | Online | Database properties and rows | A linked view with an unreadable owner page returns 404 on a device. The browser exports the view. |

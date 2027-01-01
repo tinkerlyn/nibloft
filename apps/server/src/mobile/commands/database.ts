@@ -32,17 +32,19 @@ import {
   createDatabaseView,
   deleteDatabaseProperty,
   deleteDatabaseView,
-  requireViewEditor,
   updateDatabaseProperty,
   updateDatabaseView,
+  viewEditor,
   writePropertyDefinition,
 } from "../../database-mutations.js";
+import { asSent, toldAmong, type ReadPart } from "../../database-part.js";
 import { rowSnapshot } from "../../automations.js";
 import {
   canReadAs,
   columnAsSent,
   getRowPage,
   listProperties,
+  listViews,
   liveRowOf,
   narrowedGroups,
   readableColumns,
@@ -59,7 +61,9 @@ import { assertUnlocked } from "../../locks.js";
 import { savePresentation } from "../../presentations.js";
 import { storedPresentation } from "../../stored-presentation.js";
 import { setPropertyMeaning, setTaskColumns } from "../../property-meanings.js";
-import { prepareRowEdit, requireDatabase, requireRow, writeRowEdit } from "../../row-creation.js";
+import { makesRowsInPart, requireRowMaker } from "../../row-rights.js";
+import { getPageRole } from "../../permissions.js";
+import { checkPlace, prepareRowEdit, requireDatabase, requireRow, writeRowEdit } from "../../row-creation.js";
 import { placeRow } from "../../row-order.js";
 import { MAX_PROPERTIES, MAX_ROWS, MAX_VIEWS } from "../database/limits.js";
 import { readDatabaseCreate, recordDatabaseCreate, recordDatabaseReceipt, type CreateReceipt } from "./database-receipts.js";
@@ -99,14 +103,9 @@ const viewRow = (tx: DbLike, { id, databaseId, owner }: ViewTarget) =>
     .get();
 const viewScopeKey = ({ databaseId, owner }: ViewTarget) => ["view", databaseId, owner?.pageId ?? null, owner?.blockId ?? null];
 
-/** `written`: the settings that a command writes. */
-function viewState({ tx, actor, revisions }: StateContext, target: ViewTarget, written: readonly string[] = []) {
+/** `written`: the settings that a command writes. `part`: of whoever reads only some rows, who is sent the view as `loadPart` has it. */
+function viewState({ tx, actor, revisions }: StateContext, target: ViewTarget, part: ReadPart | null, written: readonly string[] = []) {
   const view = viewRow(tx, target);
-  const stored = view && toViewInfo(view);
-  const properties = stored ? listProperties(tx, target.databaseId) : [];
-  const canRead = canReadAs(tx, actor.userId);
-  // As the device's copy has it. The revisions are of that too: their hashes would let a guess at the rest be checked.
-  const config = stored && readableGroups(tx, target.databaseId, properties, [stored], canRead)[0]!.config;
   const versions = view
     ? new Map(
         tx
@@ -114,6 +113,13 @@ function viewState({ tx, actor, revisions }: StateContext, target: ViewTarget, w
           .map(({ field, version }) => [field, version]),
       )
     : new Map<string, number>();
+  const identity = versions.get("identity") ?? 0;
+  if (part) return viewOfPartState({ tx, revisions }, target, part, identity);
+  const stored = view && toViewInfo(view);
+  const properties = stored ? listProperties(tx, target.databaseId) : [];
+  const canRead = canReadAs(tx, actor.userId);
+  // As the device's copy has it. The revisions are of that too: their hashes would let a guess at the rest be checked.
+  const config = stored && readableGroups(tx, target.databaseId, properties, [stored], canRead)[0]!.config;
   // A device whose copy has the present value isn't sent it again when somebody changed it and changed it back: it can't
   // know of a new version, so its proof is of the value. Not where the write would take away what is kept from this person:
   // that may have changed, and they are asked. Hidden groups in an order, or folded, are put back (`keepUnreadGroups`),
@@ -130,7 +136,6 @@ function viewState({ tx, actor, revisions }: StateContext, target: ViewTarget, w
     version: versions.get(name),
     byValue: name === "view" ? !kept.size : !lost.has(name.slice("config:".length)),
   });
-  const identity = versions.get("identity") ?? 0;
   const state = revisions.exact(target.id, viewScopeKey(target), identity, {
     view: field("view", view ? { name: view.name, type: view.type, position: view.position, config } : null),
     ...(config && {
@@ -146,7 +151,33 @@ function viewState({ tx, actor, revisions }: StateContext, target: ViewTarget, w
       ),
     }),
   });
-  return { view, identity, ...state };
+  return { config: view?.config, identity, ...state };
+}
+
+/**
+ * A view on a page, as somebody with a part of the database has it: one that names something hidden isn't there. The proofs are
+ * of what they are sent alone, without the versions, which move with the rest; a change keeps the rest (`settingsFromPart`).
+ */
+function viewOfPartState({ tx, revisions }: Pick<StateContext, "tx" | "revisions">, target: ViewTarget, part: ReadPart, created: number) {
+  const told = target.owner && toldAmong(part, listViews(tx, target.databaseId, target.owner)).find(({ id }) => id === target.id);
+  const sent = told && asSent(part, told);
+  const field = (value: unknown) => ({ value: asValue(value), byValue: true });
+  const identity = sent ? created : 0;
+  const state = revisions.exact(target.id, viewScopeKey(target), identity, {
+    view: field(sent ? { name: sent.name, type: sent.type, position: sent.position, config: sent.config } : null),
+    ...(sent && {
+      name: field(sent.name),
+      type: field(sent.type),
+      position: field(sent.position),
+      ...Object.fromEntries(
+        settings.map((setting) => [
+          `config:${setting}`,
+          field(Object.hasOwn(sent.config, setting) ? { value: sent.config[setting as keyof typeof sent.config] } : null),
+        ]),
+      ),
+    }),
+  });
+  return { config: sent?.config, identity, ...state };
 }
 
 /** Whether the cells of a column stand where a session saw them, or were since changed by its own commands alone. */
@@ -264,13 +295,19 @@ function positionState({ tx, actor, revisions }: StateContext, { id, databaseId 
   const sub = subItemProps(listProperties(tx, databaseId, MAX_PROPERTIES + 1));
   const links = sub && row?.props?.[sub.parent.id];
   const shown = sub && links ? cellEntries(tx, sub.parent, links, canReadAs(tx, actor.userId)).shown : [];
-  const version = tx.get<{ version: number }>(sql`SELECT version FROM mobile_database_row_order_fields WHERE row_id = ${id}`)?.version;
+  // The place of a row is for who has a role on the database. Others have the parent that they are sent.
+  const placed = !!getPageRole(tx, actor.userId, databaseId);
+  const version = placed ? tx.get<{ version: number }>(sql`SELECT version FROM mobile_database_row_order_fields WHERE row_id = ${id}`)?.version : undefined;
   const parent = row ? { parentId: Array.isArray(links) ? (links[0] ?? null) : null, parentPropertyId: sub?.parent.id ?? null } : null;
   return {
     sub,
     ...revisions.exact(id, ["rowPosition", databaseId], row?.createdAt.getTime() ?? 0, {
       // A parent in the trash isn't on the device.
-      position: { value: row ? { position: row.position, ...parent, parentId: shown[0] ?? null } : null, basis: parent, version },
+      position: {
+        value: row ? { position: placed ? row.position : 0, ...parent, parentId: shown[0] ?? null } : null,
+        basis: placed ? parent : parent && { ...parent, parentId: shown[0] ?? null },
+        version,
+      },
     }),
   };
 }
@@ -280,7 +317,7 @@ function requireStructure({ tx, actor }: StateContext, databaseId: string) {
 }
 
 function requireMove({ tx, actor }: StateContext, { databaseId, id }: Scoped) {
-  requireDatabase(tx, actor.userId, databaseId, "editor");
+  requireRowMaker(tx, actor.userId, databaseId);
   const { page } = requireRow(tx, actor.userId, databaseId, id, "editor");
   if (page.template) throw invalidCommand("A template has no manual row position.");
   return page;
@@ -290,9 +327,9 @@ type RevisionQuery = Extract<MobileCommandRevisionQuery, { kind: string }>;
 export function databaseCommandRevision(ctx: StateContext, query: RevisionQuery) {
   if (query.kind === "view") {
     const owner = query.pageId && query.blockId ? { pageId: query.pageId, blockId: query.blockId } : undefined;
-    requireViewEditor(ctx.tx, ctx.actor.userId, query.databaseId, owner ?? null);
-    const state = viewState(ctx, { ...query, owner });
-    if (!state.view) throw notFound();
+    const part = viewEditor(ctx.tx, ctx.actor.userId, query.databaseId, owner ?? null);
+    const state = viewState(ctx, { ...query, owner }, part);
+    if (!state.config) throw notFound();
     return state.snapshot();
   }
   if (query.kind === "rowPosition") {
@@ -313,9 +350,9 @@ function currentCreation(ctx: StateContext, saved: CreateReceipt) {
   const { databaseId, targetId: id } = saved;
   const owner = saved.pageId && saved.blockId ? { pageId: saved.pageId, blockId: saved.blockId } : undefined;
   if (saved.kind === "view") {
-    requireViewEditor(ctx.tx, ctx.actor.userId, databaseId, owner ?? null);
-    const state = viewState(ctx, { id, databaseId, owner });
-    if (state.view && state.identity === saved.identity) return state.snapshot();
+    const part = viewEditor(ctx.tx, ctx.actor.userId, databaseId, owner ?? null);
+    const state = viewState(ctx, { id, databaseId, owner }, part);
+    if (state.config && state.identity === saved.identity) return state.snapshot();
   } else {
     requireStructure(ctx, databaseId);
     const state = propertyState(ctx, { id, databaseId });
@@ -451,14 +488,14 @@ export const databaseHandlers: DatabaseHandlers = {
   "view.create": (ctx, { id, payload, base }) => {
     const { tx, actor } = ctx;
     const { databaseId, owner } = payload;
-    requireViewEditor(tx, actor.userId, databaseId, owner ?? null);
+    const part = viewEditor(tx, actor.userId, databaseId, owner ?? null);
     noBase(base);
     assertFree(tx, databaseViews, payload.id);
     viewCapacity(tx, databaseId, owner);
     // createDatabaseView refuses a source view on a page the actor cannot read.
     createDatabaseView(tx, actor.userId, databaseId, payload.id, payload);
     recordDatabaseReceipt(ctx, id, databaseId, true, owner);
-    const state = viewState(ctx, payload);
+    const state = viewState(ctx, payload, part);
     const target = state.snapshot();
     recordDatabaseCreate(ctx, id, "view", databaseId, target, state.identity, owner);
     return target;
@@ -466,10 +503,10 @@ export const databaseHandlers: DatabaseHandlers = {
   "view.update": (ctx, command) => {
     const { tx, actor, revisions, dependency } = ctx;
     const { id, databaseId, owner, name, type, position, config, unsetConfig } = command.payload;
-    requireViewEditor(tx, actor.userId, databaseId, owner ?? null);
+    const part = viewEditor(tx, actor.userId, databaseId, owner ?? null);
     const unset = unsetConfig ?? [];
     const settings = [...Object.keys(config ?? {}), ...unset];
-    const state = viewState(ctx, command.payload, settings);
+    const state = viewState(ctx, command.payload, part, settings);
     if (new Set(settings).size !== settings.length) throw invalidCommand("Each view setting can be changed once.");
     const fields = [
       ...Object.keys({ ...(name !== undefined && { name }), ...(type !== undefined && { type }), ...(position !== undefined && { position }) }),
@@ -477,25 +514,25 @@ export const databaseHandlers: DatabaseHandlers = {
     ];
     if (!fields.length) throw invalidCommand("Supply a view setting to edit.");
     state.compare(revisions.bases(command, dependency), fields);
-    if (!state.view) throw notFound();
-    const merged = settings.length ? { ...state.view.config, ...config } : undefined;
+    if (!state.config) throw notFound();
+    const merged = settings.length ? { ...state.config, ...config } : undefined;
     for (const setting of unset) delete merged![setting];
     // The command holds only what was changed: together with what the view has, it can be too much.
     if (merged && namedRowCount(merged) > VIEW_FILTER_MAX_ROWS) throw invalidCommand(t("filter.viewRowsLimit", { max: VIEW_FILTER_MAX_ROWS }));
     updateDatabaseView(tx, actor.userId, databaseId, id, { name, type, position, config: merged });
     recordDatabaseReceipt(ctx, command.id, databaseId, true, owner);
-    return viewState(ctx, command.payload).snapshot();
+    return viewState(ctx, command.payload, part).snapshot();
   },
   "view.delete": (ctx, command) => {
     const { tx, actor, revisions, dependency } = ctx;
     const { id, databaseId, owner } = command.payload;
-    requireViewEditor(tx, actor.userId, databaseId, owner ?? null);
-    const state = viewState(ctx, command.payload);
+    const part = viewEditor(tx, actor.userId, databaseId, owner ?? null);
+    const state = viewState(ctx, command.payload, part);
     state.compare(revisions.bases(command, dependency), ["view"]);
-    if (!state.view) throw notFound();
+    if (!state.config) throw notFound();
     deleteDatabaseView(tx, actor.userId, databaseId, id);
     recordDatabaseReceipt(ctx, command.id, databaseId, true, owner);
-    return viewState(ctx, command.payload).snapshot();
+    return viewState(ctx, command.payload, part).snapshot();
   },
   "property.create": (ctx, command) => {
     const { tx, actor, revisions, dependency, request } = ctx;
@@ -645,7 +682,9 @@ export const databaseHandlers: DatabaseHandlers = {
     const state = positionState(ctx, command.payload);
     const { anchor, ...sourceBase } = command.base;
     state.compare(revisions.bases({ ...command, base: sourceBase }, dependency), ["position"]);
-    checkRowWork(tx, databaseId);
+    const inPart = makesRowsInPart(tx, actor.userId, databaseId);
+    // Nobody with a part is told how many rows there are: as in the browser, which has no limit.
+    if (!inPart) checkRowWork(tx, databaseId);
     if (parentId !== undefined) {
       if (!state.sub) throw invalidCommand("Enable sub-items before setting a parent.");
       assertUnlocked(row);
@@ -658,11 +697,12 @@ export const databaseHandlers: DatabaseHandlers = {
     }
     if (typeof after === "string") {
       const anchorRow = getRowPage(tx, databaseId, after);
-      if (anchorRow || anchor === undefined) requireRow(tx, actor.userId, databaseId, after, "viewer");
+      if (anchorRow || anchor === undefined || inPart) requireRow(tx, actor.userId, databaseId, after, "viewer");
       const anchorBase = revisions.bases({ ...command, payload: { id: after }, base: anchor === undefined ? {} : { position: anchor } }, dependency);
       positionState(ctx, { id: after, databaseId }).compare(anchorBase, ["position"]);
     } else if (anchor !== undefined) throw invalidCommand("An anchor revision requires an anchor row.");
-    if (after !== undefined) placeRow(tx, databaseId, id, { after });
+    const place = after === undefined || !inPart ? after !== undefined && { after } : checkPlace(tx, actor.userId, databaseId, id, { after });
+    if (place) placeRow(tx, databaseId, id, place);
     recordDatabaseReceipt(ctx, command.id, databaseId, false);
     return positionState(ctx, command.payload).snapshot();
   },

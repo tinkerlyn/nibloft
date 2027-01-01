@@ -14,7 +14,8 @@ import { pages } from "../../db/schema.js";
 import { canReadAs, getRowPage, listProperties, toRow } from "../../databases.js";
 import { HttpError, notFound } from "../../http.js";
 import { cellEntries } from "../../link-writes.js";
-import { hasItemAlone, isTrashed, requirePageRole } from "../../permissions.js";
+import { narrowedTo } from "../../narrowing.js";
+import { getPageRole, hasItemAlone, isTrashed, requirePageRole } from "../../permissions.js";
 import { canonicalPayloadHash } from "../../page-creation.js";
 
 /** Whether an incoming clock beats the stored one. On ties the stored value stays. */
@@ -27,6 +28,18 @@ type FieldState = MobileCommandTarget["fields"][string];
 /** `exact`: cells written as whole lists of links, which only the current state may be replaced by. `changes`: cells
  * written by the links that change, which need no base. */
 type CellRules = { exact?: ReadonlySet<string>; changes?: ReadonlySet<string> };
+type ProjectedCell = {
+  clock: number;
+  hash: string;
+  value: FieldState["value"];
+  trashed?: string[];
+  /** The hashes of the cell before each of these went to the trash: a device that saw it then still knows it. */
+  earlier?: () => string[];
+  /** Instead of the hash and the clock, for links to rows that this person can't all read. */
+  links?: string;
+  /** A column they aren't sent: only in an answer to a command that wrote it. */
+  unsent?: true;
+};
 type ReadDependency = (id: string) => Applied | undefined;
 
 export class CommandConflict extends Error {
@@ -103,6 +116,11 @@ export function createRevisions(actor: Actor, secret: string) {
     return sign(id, "location", `catalog-location:${hash}`);
   }
 
+  /** Of the links that somebody is sent of a cell which may have others. */
+  function linksHash(id: string, field: string, seen: string[] | null, epoch = "") {
+    return epoch + sign(id, field, `links:${canonicalPayloadHash(seen)}`).slice(epoch.length);
+  }
+
   function privateTaskHash(id: string, field: string, value: FieldState["value"], identity: unknown) {
     return createHmac("sha256", secret).update(JSON.stringify(["personal-task-field-v1", id, field, [value, identity]])).digest("hex");
   }
@@ -136,26 +154,21 @@ export function createRevisions(actor: Actor, secret: string) {
     };
   }
 
-  function project(
-    id: string,
-    created: number,
-    clock: number,
-    cells: ReadonlyMap<string, { clock: number; hash: string; value: FieldState["value"]; trashed?: string[]; earlier?: () => string[] }>,
-    binding = id,
-  ) {
+  function project(id: string, created: number, clock: number, cells: ReadonlyMap<string, ProjectedCell>, binding = id) {
     function fieldState(field: string): FieldState {
-      const { clock, hash, value } = cells.get(field)!;
-      return { revision: revisionFor(binding, field, created, clock, hash), value };
+      const { clock, links, hash, value } = cells.get(field)!;
+      return { revision: revisionFor(binding, field, created, links ? 0 : clock, links ?? hash), value };
     }
 
     function snapshot(fields?: Iterable<string>, trashedLinks = false): MobileCommandTarget {
-      const hash = canonicalPayloadHash([...cells].map(([field, cell]) => [field, cell.clock, cell.hash]));
+      const sent = [...cells].filter(([, cell]) => !cell.unsent);
+      const hash = canonicalPayloadHash(sent.map(([field, { clock, links, hash }]) => [field, links ? 0 : clock, links ?? hash]));
       const body = `${clock}.${created}.${hash}`;
       return {
         id,
         revision: `${body}.${sign(binding, null, body)}`,
         fields: Object.fromEntries(
-          [...(fields ?? cells.keys())].map((field) => {
+          [...(fields ?? sent.map(([field]) => field))].map((field) => {
             const trashed = trashedLinks ? cells.get(field)!.trashed : undefined;
             return [field, { ...fieldState(field), ...(trashed?.length && { trashed }) }];
           }),
@@ -191,8 +204,6 @@ export function createRevisions(actor: Actor, secret: string) {
     const created = row.createdAt.getTime();
     const { position: _placed, ...own } = row.clocks ?? {};
     const alone = hasItemAlone(db, actor.userId, row);
-    // Only the item's own changes count here.
-    const syncClock = alone ? Math.max(0, ...Object.values(own)) : row.syncClock;
     const clocks: Record<string, number> = alone ? own : (row.clocks ?? {});
     const orders = new Map(
       db
@@ -203,20 +214,7 @@ export function createRevisions(actor: Actor, secret: string) {
         )
         .map((entry) => [entry.field, entry]),
     );
-    const cells = new Map<
-      string,
-      {
-        value: FieldState["value"];
-        hash: string;
-        orderKey: string;
-        clockKeys: string[];
-        state: string;
-        clock: number;
-        trashed?: string[];
-        /** The hashes of the cell before each of these went to the trash: a device that saw it then still knows it. */
-        earlier?: () => string[];
-      }
-    >();
+    const cells = new Map<string, ProjectedCell & { orderKey: string; clockKeys: string[]; state: string }>();
 
     function add(field: string, orderKey: string, value: FieldState["value"] | CellValue, clockKeys: string[], epoch?: string, basis: unknown = value) {
       const { hash, state, clock } = fieldVersion(clocks, basis, orders.get(orderKey), clockKeys, epoch);
@@ -240,20 +238,32 @@ export function createRevisions(actor: Actor, secret: string) {
         const { values } = toRow(stored, properties);
         const epochs = cellEpochs(db, row.parentId);
         const canRead = canReadAs(db, actor.userId);
+        // Whoever has the item without its database isn't told of a column that they aren't sent.
+        const role = canRead.grants(row.parentId) === true ? null : (getPageRole(db, actor.userId, id) ?? "viewer");
+        const sent = role && new Set(narrowedTo(db, actor.userId, row.parentId, [{ values, role }], { canRead, properties }).properties.map(({ id }) => id));
         for (const property of properties) {
           const field = `p:${property.id}`;
           const clockKey = property.type === "title" ? "title" : field;
           const value = values[property.id] ?? null;
           add(field, clockKey, value, [clockKey], epochs.get(property.id));
-          if (property.type !== "relation" || value === null) continue;
+          const cell = cells.get(field)!;
+          if (sent && !sent.has(property.id)) cell.unsent = true;
+          if (property.type !== "relation") continue;
+          const whole = !!property.config.databaseId && canRead.grants(property.config.databaseId) === true;
+          if (whole && value === null) continue;
           // As the device's copy has the cell. Its clock is still that of the whole cell, which moves with each write.
           const { shown, trashed, earlier } = cellEntries(db, property, value, canRead);
           const seen = shown.length ? shown : null;
           const hash = (entries: string[] | null) => cellHash(entries, epochs.get(property.id));
-          Object.assign(cells.get(field)!, { value: seen, hash: hash(seen), trashed, earlier: () => earlier().map(hash) });
+          Object.assign(cell, { value: seen, hash: hash(seen), trashed, earlier: () => earlier().map(hash) });
+          // Of rows they can't all read, the proof is of those they can alone, and the same for a cell that has no others.
+          if (!whole) cell.links = linksHash(id, field, seen, epochs.get(property.id));
         }
       }
     }
+    // Of an item without its database, only the changes count that its reader is sent.
+    const hidden = new Set([...cells].flatMap(([, { unsent, links, clockKeys }]) => (unsent || links ? clockKeys : [])));
+    const syncClock = alone ? Math.max(0, ...Object.entries(own).flatMap(([key, clock]) => (hidden.has(key) ? [] : [clock]))) : row.syncClock;
 
     return { ...project(id, created, syncClock, cells), cells, clocks, syncClock };
   }
@@ -339,6 +349,8 @@ export function createRevisions(actor: Actor, secret: string) {
       const fresh =
         revision === state.fieldState(field).revision ||
         !!cell.earlier?.().some((hash) => revision === revisionFor(id, field, state.created, cell.clock, hash)) ||
+        // The earlier form, for a change that waits on a device.
+        (!!cell.links && revision === revisionFor(id, field, state.created, cell.clock, cell.hash)) ||
         (field === "location" && revision === revisionFor(id, field, state.created, cell.clock, catalogLocationHash(id, cell.hash)));
       // A page's field_clock has no workspaceId entry. Use the page clock for a workspace-only change.
       const current =

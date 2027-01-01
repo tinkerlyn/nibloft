@@ -27,6 +27,7 @@ import {
   reorderSpaces,
   requireDuplicateSource,
   requireLifecyclePage,
+  requireLifecycleToTrash,
   restorablePage,
   restorePage,
   trashPage,
@@ -91,7 +92,6 @@ export async function prepareSidebarCommand(
       finish({ type: "page.restore" });
     } else if (command.type === "row.duplicate") {
       await duplicateRow(db, collab, config.dataDir, change, actor.userId, command.payload.databaseId, id, {
-        whole: true,
         rootId: command.payload.copyId,
         commitCopy: (write, effects) => finish({ type: "row.duplicate", write, ...effects }),
       });
@@ -168,7 +168,7 @@ export const sidebarHandlers: SidebarHandlers = {
     const { id } = command.payload;
     const base = revisions.bases(command, dependency);
     revisions.assertIdentity(tx, id, base);
-    const { page, chain } = requireLifecyclePage(tx, actor.userId, id);
+    const { page, chain } = requireLifecycleToTrash(tx, actor.userId, id);
     revisions.compareLifecycle(tx, id, base);
     if (isTrashed(chain)) throw new HttpError(409, "target_trashed", t("error.pageTrashed"));
     assertTrashablePage(tx, actor.userId, id);

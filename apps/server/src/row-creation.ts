@@ -92,10 +92,10 @@ const linkedByView = (
 /**
  * Where to put a row that somebody moves by hand: beside a row they can read, if they may make rows in this database. The order
  * is one for everybody, so a row goes first of all only for a reader of the whole, and else before the first one they have. Null:
- * they have no other, and it stays where it is. `whole`: as for `requireRowMaker`.
+ * they have no other, and it stays where it is.
  */
-export function checkPlace(db: DbLike, userId: string, databaseId: string, rowId: string, place: RowPlace, whole = false): RowPlace | null {
-  const { within } = requireRowMaker(db, userId, databaseId, whole);
+export function checkPlace(db: DbLike, userId: string, databaseId: string, rowId: string, place: RowPlace): RowPlace | null {
+  const { within } = requireRowMaker(db, userId, databaseId);
   const target = "before" in place ? place.before : place.after;
   if (target === null) {
     if (within?.access.kind !== "part") return place;
@@ -123,15 +123,13 @@ export interface NewRow {
   pageType?: KnownPageType;
   /** Keys it is to have, by the id or name of the ID column: see wished-keys.ts. */
   keys?: Record<string, string | number>;
-  /** Only for editors of the whole database: see `requireRowMaker`. */
-  whole?: boolean;
   /** The project of the template it is made from, for somebody who may make rows in some projects only. */
   templateProject?: string;
 }
 
 /** Shared validation for blank, typed and template-based rows. */
 export function prepareRow(db: DbLike, input: NewRow) {
-  const maker = requireRowMaker(db, input.userId, input.databaseId, input.whole);
+  const maker = requireRowMaker(db, input.userId, input.databaseId);
   const { page: database, within } = maker;
   if (input.keys) requireKeyWishes(db, input.userId, database.id);
   const properties = listProperties(db, database.id);
@@ -213,7 +211,7 @@ export function finishRow(tx: DbLike, input: NewRow, properties: DatabasePropert
     if (p.type === "relation" && Array.isArray(targets)) syncTwin(tx, p, input.id, [], targets as string[]);
   }
   if (input.after !== undefined) {
-    const place = checkPlace(tx, input.userId, input.databaseId, input.id, { after: input.after }, input.whole);
+    const place = checkPlace(tx, input.userId, input.databaseId, input.id, { after: input.after });
     if (place) placeRow(tx, input.databaseId, input.id, place);
   }
   settleKeys(tx, input.databaseId, [input.id]);

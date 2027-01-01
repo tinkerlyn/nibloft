@@ -477,3 +477,27 @@ describe.each(["title", "location"] as const)("page %s replay", (field) => {
     expect((await revise(id)).fields[field]).toEqual(current);
   });
 });
+
+it("gives the same answer again after the database isn't shared any more", async () => {
+  const member = await inviteUser(app, admin, { name: "Member", email: "left@example.com", password: "member-password" });
+  const shared = await database();
+  const share = { userId: await member.id(), role: "editor" };
+  ok(await admin.put(`/api/pages/${shared.id}/shares`, share));
+  const device = await signInDevice(anon, member);
+  const { row } = ok(await admin.post(`/api/databases/${shared.id}/rows`, { title: "Row" }));
+  const { revision } = (await revise(row.id, device)).fields[`p:${shared.text}`]!;
+  const cells = (value: string) =>
+    make(
+      "row.setCells",
+      { id: row.id, databaseId: shared.id, values: { [shared.text]: value } },
+      { [`p:${shared.text}`]: revision },
+      [],
+      uuidAt(Date.now() - 60_000),
+    );
+  const commands = [cells("Mine"), make("row.create", { id: randomUUID(), databaseId: shared.id, title: "New", values: {} }), cells("Too late")];
+  const first = await outcomes(commands, device);
+  expect(first.map(({ outcome }) => outcome)).toEqual(["applied", "applied", "conflicted"]);
+  ok(await admin.request("DELETE", `/api/pages/${shared.id}/shares/${share.userId}`));
+  expect((await anon.request("GET", `${PATH}/revisions?id=${row.id}`, undefined, bearer(device.access_token))).statusCode).toBe(404);
+  expect(await outcomes(commands, device)).toEqual(first);
+});

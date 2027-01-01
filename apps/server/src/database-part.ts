@@ -19,6 +19,7 @@ import {
   type DatabaseProperty,
   type DatabaseRow,
   type DatabaseViewInfo,
+  type RowTemplate,
   type ViewConfig,
   type ViewFilter,
 } from "@nibloft/shared";
@@ -300,7 +301,7 @@ export function loadPart(part: ReadPart, place: PartPlace = {}) {
   const views = viewsOfPart(part, place, { people, related, rollupTargets });
   if (views.some((view) => view.type === "gallery")) addImagePreviews(db, rows);
   Object.assign(related, namedInFilters(db, properties, views, canRead, related, place.page, optionConditions(properties)));
-  const templates = templatesOf(part);
+  const templates = templatesOfPart(db, access);
   const data: DatabaseData = {
     id: page.id,
     title: page.title,
@@ -324,10 +325,11 @@ export function loadPart(part: ReadPart, place: PartPlace = {}) {
   return { data, undecided };
 }
 
-/** The row templates they read. */
-function templatesOf({ db, access, scope }: ReadPart) {
+/** The row templates of their projects, each with the one it is for where they may make rows. */
+export function templatesOfPart(db: DbLike, access: PartAccess): RowTemplate[] {
   const told = listRowTemplates(db, access.page.id).filter(({ id }) => access.rows.has(id));
-  return access.createIn.size && scope ? withProjects(db, told, scope) : told;
+  const scope = access.createIn.size && accessColumnOf(db, access.page.id);
+  return scope ? withProjects(db, told, scope) : told;
 }
 
 /** Says what somebody may do with a row, where that is more than reading it. */
@@ -375,7 +377,7 @@ export function partVersion(part: ReadPart, place: PartPlace = {}): string {
     [...access.rows].sort(([a], [b]) => (a < b ? -1 : 1)),
     [page.title, page.icon, page.locked, access.rows.has(page.defaultTemplateId ?? "") && page.defaultTemplateId],
     rowsAsRead(db, all, rows, canRead),
-    templatesOf(part),
+    templatesOfPart(db, access),
     properties,
     viewsAsSent(part, place),
     place.linked,

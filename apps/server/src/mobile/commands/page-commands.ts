@@ -20,9 +20,11 @@ import { notFound } from "../../http.js";
 import { assertUnlocked } from "../../locks.js";
 import { assertPageCover, writePageEdit } from "../../page-editing.js";
 import { reservedPageId } from "../../page-ids.js";
-import { CAN_CREATE_ROOT_PAGES, requirePageRole, requireWorkspaceRole } from "../../permissions.js";
+import { getPageMeta } from "../../pages.js";
+import { CAN_CREATE_ROOT_PAGES, databaseAccess, requirePageRole, requireWorkspaceRole } from "../../permissions.js";
 import { requireRow } from "../../row-creation.js";
 import { requireRowDuplicate } from "../../row-duplication.js";
+import { rowLeft } from "../../row-rights.js";
 import { deleteTrashedPage, requireLifecyclePage } from "../../sidebar-actions.js";
 import { definitionEdited } from "../parity/actions/definitions.js";
 import { enqueueEffect, enqueueRowEffect } from "./effects.js";
@@ -112,7 +114,7 @@ export const pageHandlers: PageHandlers = {
     const { tx, actor, revisions, preparation } = ctx;
     const { id, databaseId, copyId } = command.payload;
     requireEmptyBase(command.base);
-    requireRowDuplicate(tx, actor.userId, databaseId, id, true);
+    requireRowDuplicate(tx, actor.userId, databaseId, id);
     assertCopyId(tx, copyId);
     if (!preparation) throw new PrepareSidebarCommand(command, actor);
     if (preparation.type === "failed") throw preparation.error;
@@ -139,6 +141,13 @@ export function replayPageCommand(
     const upload = deviceFileCellUpload(tx, actor, fileUploadId);
     if (!upload || upload.rowId !== id) throw notFound();
     checkDeviceFileCell(tx, actor.userId, { kind: "fileCell", databaseId, rowId: id, propertyId: upload.propertyId, workspaceId: upload.workspaceId });
+  }
+  const target = outcome.outcome === "applied" ? outcome.target : outcome.current;
+  const row = getPageMeta(tx, target.id);
+  if (row?.kind === "row" && row.parentId && rowLeft(tx, actor.userId, row.id)) {
+    // A row that left the part of its database that they read: that the command was applied stays true, and no value is told again.
+    if (outcome.outcome === "conflicted" || databaseAccess(tx, actor.userId, row.parentId)?.kind !== "part") throw notFound();
+    return { ...outcome, target: { ...target, fields: {} } };
   }
   if (command.type === "gallery.create" && outcome.outcome === "applied") {
     const { page } = requirePageRole(tx, actor.userId, outcome.target.id, "viewer");

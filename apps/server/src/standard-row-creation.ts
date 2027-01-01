@@ -35,7 +35,7 @@ type Commit<T> = { value: T; created: boolean };
  * for rows of its own project (`templateProject`), and is not told of any other. The default one is left out where it isn't one.
  */
 export function standardRowTemplate(db: DbLike, input: StandardRow) {
-  const { page: database, within } = requireRowMaker(db, input.userId, input.databaseId, input.whole);
+  const { page: database, within } = requireRowMaker(db, input.userId, input.databaseId);
   assertJsonPageType(db, input.pageType, input.templateId);
   const templateId = input.templateId === undefined && !input.pageType ? database.defaultTemplateId : input.templateId;
   const template = templateId ? findRowTemplate(db, database.id, templateId) : undefined;
@@ -53,7 +53,7 @@ export function standardRowTemplate(db: DbLike, input: StandardRow) {
 }
 
 export function writeStandardBlankRow(tx: DbLike, input: StandardRow, id?: string) {
-  requireRowMaker(tx, input.userId, input.databaseId, input.whole);
+  requireRowMaker(tx, input.userId, input.databaseId);
   assertJsonPageType(tx, input.pageType, input.templateId);
   const page = insertRow(tx, { ...input, id: id ?? newUnreservedPageId(tx) });
   initJsonBody(tx, page);
@@ -146,7 +146,7 @@ export async function withStandardRowCreation<T>(
     position: nextPosition(db, database.workspaceId, databaseId),
     userId,
     only: partOf(db, input, template.id),
-    requireParent: (tx) => requireRowMaker(tx, userId, databaseId, input.whole).page,
+    requireParent: (tx) => requireRowMaker(tx, userId, databaseId).page,
     onFilesCopied: app.extractor.wake,
     onCreate(tx, copiedId) {
       const live = standardRowTemplate(tx, { ...input, templateId: template.id });

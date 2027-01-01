@@ -20,9 +20,9 @@ function requireOwnProject({ within }: RowMaker, props: Record<string, unknown> 
   if (project === null || !within.projects.has(project)) throw needsProject(within.column);
 }
 
-/** The database, if this person may copy a row of it. A copy is a new row: it needs a project of theirs, that of the original. `whole`: see `requireRowMaker`. */
-export function requireRowDuplicate(db: DbLike, userId: string, databaseId: string, rowId: string, whole = false) {
-  const maker = requireRowMaker(db, userId, databaseId, whole);
+/** The database, if this person may copy a row of it. A copy is a new row: it needs a project of theirs, that of the original. */
+export function requireRowDuplicate(db: DbLike, userId: string, databaseId: string, rowId: string) {
+  const maker = requireRowMaker(db, userId, databaseId);
   const { page: source } = requireRow(db, userId, maker.page.id, rowId, "viewer");
   if (source.template) throw notFound();
   requireOwnProject(maker, db.select({ props: pages.props }).from(pages).where(eq(pages.id, rowId)).get()?.props);
@@ -37,9 +37,9 @@ export function duplicateRow(
   userId: string,
   databaseId: string,
   rowId: string,
-  { whole, ...options }: Pick<CopyTarget, "rootId" | "commitCopy" | "onFilesCopied"> & { whole?: boolean } = {},
+  options: Pick<CopyTarget, "rootId" | "commitCopy" | "onFilesCopied"> = {},
 ) {
-  const database = requireRowDuplicate(db, userId, databaseId, rowId, whole);
+  const database = requireRowDuplicate(db, userId, databaseId, rowId);
   return copyTree(db, collab, dataDir, rowId, {
     ...options,
     change,
@@ -47,7 +47,7 @@ export function duplicateRow(
     parentId: databaseId,
     position: nextPosition(db, database.workspaceId, databaseId),
     userId,
-    requireParent: (tx) => requireRowDuplicate(tx, userId, databaseId, rowId, whole),
+    requireParent: (tx) => requireRowDuplicate(tx, userId, databaseId, rowId),
     onCreate(tx, id) {
       const properties = listProperties(tx, databaseId);
       const props = (tx.select({ props: pages.props }).from(pages).where(eq(pages.id, id)).get()?.props ?? {}) as Record<string, CellValue>;
@@ -56,7 +56,7 @@ export function duplicateRow(
       for (const p of omitted) delete props[p.id];
       const cut = keepOwnLinks(tx, userId, databaseId, properties, props);
       // Its cells were read before its files were copied: the original can have changed projects since.
-      requireOwnProject(requireRowMaker(tx, userId, databaseId, whole), props);
+      requireOwnProject(requireRowMaker(tx, userId, databaseId), props);
       if (omitted.length || cut.length) {
         tx.update(pages).set({ props }).where(eq(pages.id, id)).run();
       }

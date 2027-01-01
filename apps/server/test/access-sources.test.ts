@@ -129,7 +129,7 @@ it("leaves access to a part of a database switched off, but for the tests that a
     // Which sections of a layout come with the first project: for devices, to start over then.
     "src/presentations.ts": 2,
     // Writing with rights on a part: nowhere else is asked whether they count.
-    "src/row-rights.ts": 10,
+    "src/row-rights.ts": 12,
   });
   const tests = files("test").filter((file) => file !== "test/access-sources.test.ts" && /partialDatabases\b.*\bon\b.*=/.test(read(file)));
   expect(tests).toEqual(["test/helpers.ts"]);

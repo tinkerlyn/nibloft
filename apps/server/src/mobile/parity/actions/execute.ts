@@ -29,6 +29,7 @@ import { insertPage, requireNewPageDestination } from "../../../page-creation.js
 import { isTrashed, requirePageRole } from "../../../permissions.js";
 import { recordChanges } from "../../../row-changes.js";
 import { insertRow, prepareRowEdit, requireDatabase, requireRow, writeRowEdit } from "../../../row-creation.js";
+import { makesRowsInPart } from "../../../row-rights.js";
 import { newUnreservedPageId } from "../../../page-ids.js";
 import type { UserRow } from "../../../users.js";
 import { mobileActionBrowserRoutes } from "../../access/operations.js";
@@ -65,7 +66,7 @@ export function actionHandler(app: {
     if (!definition) throw definitionDeleted();
     if (command.type === "form.submit" && "button" in definition && !definition.button.config.form) throw definitionDeleted();
     const revision = tokens.issue(observation);
-    if (revision !== payload.definitionRevision) throw definitionEdited();
+    if (revision !== payload.definitionRevision && tokens.issue(observation, true) !== payload.definitionRevision) throw definitionEdited();
 
     if ("automation" in definition && (command.type === "automation.pause" || command.type === "automation.resume")) {
       const automation = setAutomationEnabled(tx, definition.automation, userId, command.type === "automation.resume");
@@ -164,7 +165,7 @@ class ActionExecution {
     switch (operation.type) {
       case "add_row": {
         const { databaseId } = operation;
-        assertLive(requireDatabase(tx, userId, databaseId, "editor", { includeTrashed: true }));
+        if (!makesRowsInPart(tx, userId, databaseId)) assertLive(requireDatabase(tx, userId, databaseId, "editor", { includeTrashed: true }));
         const row = recordChanges(tx, change, () =>
           insertRow(tx, { ...parseBody(createRowInput, { values: operation.values }), id: newUnreservedPageId(tx), databaseId, userId }),
         );

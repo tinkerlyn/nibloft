@@ -1,7 +1,7 @@
 import type { MobileCommandRevisionBatchItem, MobileCommandTarget } from "@nibloft/shared";
 import type { DbLike } from "../../db/index.js";
 import { HttpError } from "../../http.js";
-import { requireLifecyclePage } from "../../sidebar-actions.js";
+import { requireLifecycleToTrash } from "../../sidebar-actions.js";
 import type { createRevisions } from "./revisions.js";
 
 /**
@@ -15,7 +15,7 @@ export function pageRevision(
   { id, field }: MobileCommandRevisionBatchItem,
   trashedLinks = false,
 ): MobileCommandTarget {
-  if (field === "lifecycle") requireLifecyclePage(tx, userId, id);
+  if (field === "lifecycle") requireLifecycleToTrash(tx, userId, id);
   else if (field === "location") revisions.currentPage(tx, id, "full");
   else if (field === "cover" || field === "icon") revisions.currentPage(tx, id, "viewer");
   else revisions.currentPage(tx, id, "editor");

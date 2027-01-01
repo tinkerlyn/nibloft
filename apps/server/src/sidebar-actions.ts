@@ -45,6 +45,15 @@ export function requireLifecyclePage(db: DbLike, userId: string, id: string) {
   return target;
 }
 
+/** The same for the way to the trash alone, which an editor of a row may send it. One that is there already is for those who can restore it. */
+export function requireLifecycleToTrash(db: DbLike, userId: string, id: string) {
+  const target = requirePageRole(db, userId, id, roleToTrash(getPageMeta(db, id)), { includeTrashed: true });
+  if (isTrashed(target.chain)) return requireLifecyclePage(db, userId, id);
+  assertNotBlock(target.page);
+  assertLifecycleOfRow(db, userId, target.page);
+  return target;
+}
+
 export function addFavorite(db: DbLike, userId: string, pageId: string) {
   assertNotBlock(requirePageRole(db, userId, pageId, "viewer").page);
   const last =

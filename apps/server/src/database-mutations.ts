@@ -60,10 +60,10 @@ export const ownerOf = (v: { ownerPageId: string | null; ownerBlockId: string | 
   v?.ownerPageId && v.ownerBlockId ? { pageId: v.ownerPageId, blockId: v.ownerBlockId } : null;
 
 /**
- * Who may change views: the database's editors; for a linked view, also the editors of the page showing it, as long as
+ * Who may change views, with all of the database: its editors; for a linked view, also the editors of the page showing it, as long as
  * they can read the database (filtering rows one can read changes nothing for others).
  */
-export function requireViewEditor(db: DbLike, userId: string, databaseId: string, owner: ViewOwner | null) {
+function requireViewEditor(db: DbLike, userId: string, databaseId: string, owner: ViewOwner | null) {
   if (!owner) return requireDatabase(db, userId, databaseId, "editor", { structure: true });
   const access = requireDatabase(db, userId, databaseId, "viewer");
   // They belong to the page showing them: its lock counts, not the database's.
@@ -77,7 +77,7 @@ export function requireViewEditor(db: DbLike, userId: string, databaseId: string
  * a page they edit. Not where visitors see them: a public link shows what its author may read, and each new condition would tell
  * its editor something of rows that are hidden from them.
  */
-function viewEditor(db: DbLike, userId: string, databaseId: string, owner: ViewOwner | null): ReadPart | null {
+export function viewEditor(db: DbLike, userId: string, databaseId: string, owner: ViewOwner | null): ReadPart | null {
   const access = owner && databaseAccess(db, userId, databaseId);
   if (!owner || access?.kind !== "part") return (requireViewEditor(db, userId, databaseId, owner), null);
   const host = access.opens && requirePageRole(db, userId, owner.pageId, "editor");
