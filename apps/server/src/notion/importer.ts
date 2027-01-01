@@ -45,6 +45,7 @@ import { settleOwnedLists } from "../property-meanings.js";
 import { finishRows, recordChanges, tidying } from "../row-changes.js";
 import { CAN_CREATE_ROOT_PAGES, getPageRole, requirePageRole, requireWorkspaceRole } from "../permissions.js";
 import { getInstanceSettings } from "../settings.js";
+import { moveSubtreeToSpace } from "../spaces-move.js";
 import { checkStorageTransfer, writeStoredAttachment } from "../storage-quota.js";
 import {
   NotionClient,
@@ -975,7 +976,8 @@ async function importPages(o: ImportOptions): Promise<void> {
         }
         // Files added to the block since come along.
         checkStorageTransfer(tx, [entry.id], host.workspaceId, o.userId);
-        tx.update(pages).set({ parentId: hostId, workspaceId: host.workspaceId, deletedAt: null }).where(eq(pages.id, entry.id)).run();
+        if (block.workspaceId !== host.workspaceId) moveSubtreeToSpace(tx, [entry.id], host.workspaceId);
+        tx.update(pages).set({ parentId: hostId, deletedAt: null }).where(eq(pages.id, entry.id)).run();
         return { moved: block.parentId !== hostId || block.workspaceId !== host.workspaceId };
       },
       { behavior: "immediate" },

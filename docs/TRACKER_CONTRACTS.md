@@ -1008,15 +1008,17 @@ tokens. They aren't open to devices yet (C12.5), nor in the device's copy of a d
 
 - *Access* is the role on this page and nothing else, as with files. Every refusal is the 404 of a page that isn't there.
 - *One line for each address on a page.* `address` is what an address is known by, and `webLinkAddress` of `@nibloft/shared` the only
-  place that makes it. A provider (C12.2) finds its links by it, whatever way they were written; `url` is what opens.
+  place that makes it; `url` is what opens. A provider finds its links by `reference`, its own name for the thing (below).
 - *Two titles.* `title` is what the address says of itself, `name` what somebody called it; people see `name`, else `title`, else
   the address. So whoever refreshes a link writes `title` and never has to ask whether it was renamed.
-- *`provider`, `kind`, `state` and `data` are empty*, and in no answer, until a provider fills them. `checked_at` says when the address was
-  last looked at.
-- *The server reads an address once*, after the answer to adding it, through `fetchLinkPreview`. Reading the links, or the row, never
+- *`by_member`* says whether who added the link was a member of the space then ("Writing a link provider" says what for); false after a move to another space. Who it was isn't kept.
+- *`provider`, `reference`, `kind`, `state`, `data` and `refresh_at` are empty* without a provider that knows the address. `checked_at` says
+  when the page was read, or from when the provider's last answer is: the date of the state.
+- *The server reads an address once*, after the answer to adding it, through `fetchLinkPreview`, and not at all if a provider knows it.
+  One budget for each person, `app.pageReadAllowed`, counts this and link previews. Reading the links, or the row, never
   fetches anything.
 - *They come with the row*, as `webLinks` beside it, so that the page needs no request more. The event `web-links` names the page, goes to the people
-  who can read it, and has their open page read the row again. A provider that fills a new column adds it to the trigger.
+  who can read it, and has their open page read the row again. Its trigger looks at the title, the name, the kind, the state, and a date that was over a day old.
 - *The section "Links" comes with the first one* in a database without a kind of link; layouts say nothing of it, as their `links` section
   is stored in every database. "Add web link" in the page's menu (`useAddWebLink`) is the way to the first.
 - *Nothing copies them*: of two items with one pull request both would follow it. No public answer, export or MCP tool has them.
@@ -1361,6 +1363,93 @@ on. Product management has none yet.
 - A question that fails is logged for each row of an import, and the server's log has the whole error, which can quote a cell.
 - All handlers are given the same `cells`. Don't change them.
 - `forPerson` judges columns by the database of the event. If rows can be moved to another database one day, look at it again.
+
+## Writing a link provider
+
+A link provider knows some addresses on the web and says more of them than their title: "PR #41 · merged". It is code of this
+repository (`LinkProvider` in `apps/server/src/link-providers.ts`, C12.2). A feature for spaces lists its own under `linkProviders`; one
+that belongs to no feature and is always on goes into `LINK_PROVIDERS`. **There is none yet**; GitHub (P11) is the first. The one in
+`test/link-providers.test.ts` shows each rule.
+
+```ts
+linkProviders: (app) => [
+  {
+    id: "github", // stored with each link: never rename it
+    name: () => "GitHub",
+    privateTitles: true,
+    kinds: { pull: (reference) => `PR #${reference.split("#")[1]}` },
+    states: {
+      open: { label: () => t("github.open"), tone: "green" },
+      merged: { label: () => t("github.merged"), tone: "purple" },
+    },
+    recognise: (url, space) => pullRequestOf(url, connectedRepositories(app.db, space.workspaceId)), // { reference: "owner/repository#41", kind: "pull" }
+    refresh: async (links, { space, signal }) => {
+      const found = await askGitHub(links, space.settings(), signal);
+      return found.map((pull) => ({ reference: pull.reference, title: pull.title, state: pull.merged ? "merged" : "open" }));
+    },
+  },
+],
+```
+
+- **The reference** is the provider's own name for a thing: the same for all spellings of its address, and with everything that
+  `refresh` needs, as it is all it gets beside the kind. Lower case, if capitals make no difference there. 300 characters at most.
+  A second link with the same reference on a page is refused like a second address, once the provider has looked at the first.
+- **`recognise`** must be fast and wait for nothing: the whole server waits while it runs. It is called once while a person's link is written, and
+  for every link that nobody knows when they are looked through. So it looks at the address and perhaps at tables of its own. Say null for what the connection of this space can't read: the link then gets the title of its page, as without a provider. If it
+  throws, the link is added as a plain one. The first provider that knows an address keeps it.
+- **`refresh`** gets up to 25 references of one space and one host, each once, and gives a list with `reference`, `state` and, if it
+  wants, `title`, `kind` and `data`. What is left out of an answer stays as it was; `title: null` takes the title away ("show number and state only").
+  A thing left out of the list altogether keeps its state with its date, and is asked about again in the next turn. **Leave out a link that you
+  can't handle instead of throwing**: a throw holds up all links of its host in the space.
+- **Who added the link counts, if `privateTitles`.** Such a provider knows a link only if a member of the space added it, whatever their role.
+  Somebody who can edit a single item could otherwise add one address after the other and read the titles of everything the space is connected to.
+  A guest's link is a plain one (`by_member` in the table), also in later rounds and when they become a member. A member who wants its
+  state removes it and adds it again. Who may read the item reads the titles of its links as before. Links from before
+  the column was there count as a guest's. What counts is the moment of adding: a member who leaves the space and keeps the item by a share
+  goes on reading the states and titles of the links they added, also of a connection that came later.
+- **What it says is the text of a stranger.** Titles are cut at 300 characters and lose control and direction characters. An entry
+  with a state or a kind that isn't declared, or with over 4,000 characters of `data`, is refused as a whole. `data` is for the
+  provider's own use and is sent to nobody.
+- **When it is asked.** `refresh_at` is the queue, so nothing is lost in a restart. A new link comes first, a fraction of a second after it was
+  added. Then each comes again after `every` (15 minutes if not said), those that waited longest first. At most four requests run at once, and no
+  more than 300 links a minute for a provider and 100 for a host (the host of the links, in all spaces together). If there are more links than that
+  allows, the turns take longer. Links from before the provider was there are looked through in its first round in a space, and again every hour.
+  The date of an answer is when it was asked for.
+- **When it fails**: throw. An answer that is no list, or has nothing usable in it, and one that takes over 30 seconds, are failures too. Then this
+  host in this space waits for 1, 5, 15, 30, 60, 120 and then always 360 minutes, and nothing else waits with it. Those
+  it was asked about then come one at a time, after the others, so one link that it chokes on doesn't take others along. `new SlowDown(seconds)` is for "come
+  back later", a day at most. Its links keep their state with its date. Administrators see the provider, since when and why under "Not
+  delivered" in Administration › Activity log while it lasts; the reason is the kind of the error only, or the text of a `DeliveryError`.
+- **When the connection is new or repaired** call `app.linkProviders.again(id, workspaceId)` after storing it: pauses are over, old links are
+  looked through, and all are asked about at once. An answer that was under way counts for nothing. A space where the feature comes back gets the same by itself.
+- **When a connection is gone** call `app.linkProviders.release(db, id, workspaceId)` in the transaction that removes it. The links it knew in that space are
+  plain again, without their title and state; names that people gave stay. Where a space has several connections, a fourth argument
+  says which references were of this one: `(reference) => reference.startsWith("owner/repository#")`. What `recognise` still knows is found
+  again within the hour, so it mustn't know what nobody can read there any more. Switching the feature off needs no such call.
+- **When the provider tells of a change**, by a call from outside or regular asking of its own:
+  `app.linkProviders.linksChanged(db, "github", { reference, state, title }, workspaceIds)`. It changes all links to it and gives their number. `db` can
+  be the transaction of `once`. **`workspaceIds` are the spaces whose own connection told it.** Somebody in another space can have a link to the
+  same private thing by guessing its address, and must not get its title from a connection that isn't theirs. `"everywhere"` is for what anybody can read there.
+  An answer of `refresh` that was under way doesn't replace what came this way.
+  A fifth argument, `asOf`, is the time when it was so, if that isn't now: that of the event for a call from outside, that of the question for regular asking
+  (not when the thing was last changed). What is known from later stays, whatever arrives last, and the link is asked about in the next round; of two from the same moment the last one to arrive
+  counts. A time still to come counts as now, and a link whose news is over `every` old is asked about in the next round.
+  **Send the title along**, if you know it: a link that had no answer yet otherwise shows its state beside a bare address until the next look.
+- **The feature is asked about each time**: before a round, before an answer is stored, in `linksChanged`, and when the links are read. Where it is off
+  the links are plain, and their stored state waits. So does the title, if `privateTitles`.
+- **Live.** A new title, kind or state sends `web-links` for each page that has the link. If more than 100 pages change within 150 milliseconds,
+  nobody is told, as with every burst: they show it when they are read next.
+- **Not built on the delivery of events (C22) or the timers of features (E1).** A delivery is given up after a day, while a link is refreshed for
+  as long as it exists; and a feature's timer goes through its spaces one after the other, so one slow provider would hold up the next
+  space. What is used of them is E1's question and C22's way of naming errors to administrators.
+- **A page that moves to another space** has plain links there, without the title too: both came through a connection of the old space. They
+  are looked through within the hour, but not by a provider with `privateTitles`: `by_member` is false after a move. Who added them can be a stranger in
+  the new space who still has the page by a share, and whoever moves it may never have seen them. A member adds those again that should have a state.
+
+**Tests.** `await app.linkProviders.idle()` runs a round and what follows from it. Time is `Date.now()`, so `vi.useFakeTimers({ toFake: ["Date"] })`
+gets past a pause.
+
+**Filled in by** C12.2. E3.1 makes it a formal step of a feature, P11.1 and P11.2 are the first provider, C12.5 shows states on the iPad.
 
 ## Watching and notices
 

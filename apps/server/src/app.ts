@@ -88,6 +88,8 @@ import { taskRoutes } from "./routes/tasks.js";
 import { createLinkCleaner } from "./page-links.js";
 import { createTaskIndexer } from "./tasks.js";
 import { builtinPluginsDir, PluginManager } from "./plugins.js";
+import { LINK_PROVIDERS, LinkProviders, type LinkProvider } from "./link-providers.js";
+import { LINK_PREVIEWS_PER_MINUTE } from "./link-preview.js";
 import { guardFeatureRoutes, SPACE_FEATURES, SpaceFeatures, type SpaceFeature } from "./space-features.js";
 import { spaceFeatureRoutes } from "./routes/space-features.js";
 import { requirePluginRequestRoute, withPluginRequest } from "./plugin-policy.js";
@@ -142,6 +144,9 @@ declare module "fastify" {
     collab: Collab;
     plugins: PluginManager;
     spaceFeatures: SpaceFeatures;
+    linkProviders: LinkProviders;
+    /** Pages on the web that a person may have the server read in a minute: for link previews and web links together. Plugins have as many again. */
+    pageReadAllowed: ReturnType<typeof minuteLimiter>;
     extractor: Extractor;
     notifier: Notifier;
     mobilePush: MobilePush;
@@ -278,6 +283,8 @@ export async function buildApp(opts: {
   machineBackups?: (app: FastifyInstance) => MachineBackupSource;
   /** Instead of those of this version, in tests. */
   spaceFeatures?: readonly SpaceFeature[];
+  /** Beside those of the features. */
+  linkProviders?: readonly LinkProvider[];
 }): Promise<FastifyInstance> {
   const app = Fastify({
     logger: opts.logger ?? false,
@@ -297,6 +304,7 @@ export async function buildApp(opts: {
   app.decorate("db", opts.db);
   const spaceFeatures = new SpaceFeatures(opts.db, opts.spaceFeatures ?? SPACE_FEATURES, () => app.plugins, opts.config.appSecret);
   app.decorate("spaceFeatures", spaceFeatures);
+  app.decorate("pageReadAllowed", minuteLimiter(LINK_PREVIEWS_PER_MINUTE));
   // Texts say the name administrators gave the app ("Administration › Branding").
   loadAppName(opts.db);
   // Bring legacy Home pages into account spaces, then retire the legacy capture pages.
@@ -405,6 +413,12 @@ export async function buildApp(opts: {
   spaceFeatures.registerHandlers(app);
   app.addHook("onReady", async () => spaceFeatures.startTimers(app));
   app.addHook("onClose", async () => spaceFeatures.stop());
+  // Asks those who know more of some web links, such as the state of a pull request.
+  const ownProviders = (opts.linkProviders ?? LINK_PROVIDERS).map((provider) => ({ provider, feature: null }));
+  const linkProviders = new LinkProviders(opts.db, spaceFeatures, [...ownProviders, ...spaceFeatures.linkProviders(app)], app.log);
+  app.decorate("linkProviders", linkProviders);
+  app.addHook("onReady", async () => linkProviders.start());
+  app.addHook("onClose", async () => linkProviders.stop());
   const notices = createNotices(opts.db, app.log);
   app.decorate("notices", notices);
   app.addHook("onReady", async () => notices.start());

@@ -27,6 +27,8 @@ export interface WorkspaceSummary {
 export interface SpaceFeatureInfo extends Pick<AdminPluginInfo, "id" | "name" | "description" | "enabled" | "settings" | "values"> {
   /** False: the policy of who owns the space says no, whatever the switch says. */
   allowed: boolean;
+  /** It shows titles of web links that not everybody may see where they come from, to all who can read the item: say so to who connects it. */
+  privateLinkTitles?: true;
 }
 
 export interface WorkspaceMember {

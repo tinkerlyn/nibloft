@@ -1179,10 +1179,14 @@ export const it: Catalogue = {
   "deliveries.dismiss": "Ignora",
   "deliveries.help":
     "Queste reazioni a una modifica, come avvisi o richieste web, non sono avvenute: Nibloft ha provato più volte e poi ha rinunciato. Si possono riprovare una volta risolta la causa, oppure ignorare. Dopo 90 giorni vengono eliminate.",
+  "deliveries.links": "{name}: i link web non vengono aggiornati",
+  "deliveries.linksSince": "nessuna risposta dal {time}, prossimo tentativo il {next}",
+  "deliveries.reason.bad_answer": "La sua risposta non ha senso.",
   "deliveries.reason.interrupted": "Il server si è fermato durante ogni tentativo.",
   "deliveries.reason.no_handler": "Questa versione di Nibloft non ha più la parte che doveva occuparsene.",
   "deliveries.reason.restored":
     "Era ancora in attesa quando è stato creato il backup ripristinato. Potrebbe essere stata inviata nel frattempo, quindi non è stata inviata di nuovo.",
+  "deliveries.reason.slow_down": "Il servizio ha chiesto a Nibloft di attendere.",
   "deliveries.reason.timeout": "Ci è voluto troppo tempo.",
   "deliveries.title": "Non consegnato",
   "dependencies.blocked": "Bloccata da {names}",
@@ -3763,6 +3767,7 @@ export const it: Catalogue = {
   "links.webGroup": "Link web",
   "links.webOwnTitle": "Lascia vuoto per mostrare il titolo della pagina web.",
   "links.webAdd": "Aggiungi link web",
+  "links.stateFrom": "Stato al {time}",
   "links.webNotShown": "Il link è salvato, ma questa pagina non mostra la sezione «Collegamenti»: è nascosta o è stata tolta dalla pagina.",
   "links.arranged": "{names}: nella sezione «Collegamenti».",
   "linkKinds.adopt": "Usa una colonna esistente…",

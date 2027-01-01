@@ -103,7 +103,7 @@ export function rowLinks(
 
 /** `webLinks` beside a row that has some, for whoever may read the row. Not for a device: the page asks for them there. */
 export function rowWebLinks(req: FastifyRequest, rowId: string): { webLinks?: WebLink[] } {
-  const webLinks = req.mobilePrincipal ? [] : webLinksOf(req.server.db, rowId);
+  const webLinks = req.mobilePrincipal ? [] : webLinksOf(req.server.db, req.server.linkProviders, rowId);
   return webLinks.length ? { webLinks } : {};
 }
 

@@ -11,7 +11,10 @@ import { partialDatabases } from "../src/permissions.js";
 export async function makeApp(
   prepare?: (dataDir: string) => void,
   env: Record<string, string> = {},
-  extra: Pick<Parameters<typeof buildApp>[0], "pushSender" | "mobilePushTransport" | "mailSender" | "coverEndpoints" | "logger" | "spaceFeatures"> = {},
+  extra: Pick<
+    Parameters<typeof buildApp>[0],
+    "pushSender" | "mobilePushTransport" | "mailSender" | "coverEndpoints" | "logger" | "spaceFeatures" | "linkProviders"
+  > = {},
 ): Promise<FastifyInstance> {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "nibloft-test-"));
   prepare?.(dataDir);

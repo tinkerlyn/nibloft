@@ -1182,10 +1182,14 @@ export const fr: Messages = {
   "deliveries.dismiss": "Ignorer",
   "deliveries.help":
     "Ces réactions à une modification, par exemple des notifications ou des requêtes web, n'ont pas eu lieu : Nibloft a essayé plusieurs fois, puis a abandonné. Relancez-les une fois la cause corrigée, ou ignorez-les. Elles sont supprimées après 90 jours.",
+  "deliveries.links": "{name} : les liens web ne sont plus actualisés",
+  "deliveries.linksSince": "sans réponse depuis le {time}, prochaine tentative le {next}",
+  "deliveries.reason.bad_answer": "Sa réponse n'a pas de sens.",
   "deliveries.reason.interrupted": "Le serveur s'est arrêté pendant chaque tentative.",
   "deliveries.reason.no_handler": "Cette version de Nibloft n'a plus l'élément qui devait s'en charger.",
   "deliveries.reason.restored":
     "Elle attendait encore quand la sauvegarde restaurée a été faite. Elle a pu être envoyée depuis : elle n'a donc pas été renvoyée.",
+  "deliveries.reason.slow_down": "Le service a demandé à Nibloft d'attendre.",
   "deliveries.reason.timeout": "Cela a pris trop de temps.",
   "deliveries.title": "Non transmis",
   "dependencies.blocked": "Bloquée par {names}",
@@ -3768,6 +3772,7 @@ export const fr: Messages = {
   "links.webGroup": "Liens web",
   "links.webOwnTitle": "Laissez vide pour afficher le titre de la page web.",
   "links.webAdd": "Ajouter un lien web",
+  "links.stateFrom": "État au {time}",
   "links.webNotShown": "Le lien est enregistré, mais cette page n'affiche pas sa section « Liens » : elle est masquée ou a été retirée de la page.",
   "links.arranged": "{names} : dans la section « Liens ».",
   "linkKinds.adopt": "Utiliser une colonne existante…",

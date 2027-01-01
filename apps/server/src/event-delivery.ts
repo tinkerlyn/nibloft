@@ -88,7 +88,7 @@ export interface Delivery<Decision = unknown> {
 export class DeliveryError extends Error {}
 
 /** Any other error may quote what it failed on, so only its kind is kept. The server's log has the whole. */
-function reasonOf(err: unknown): string {
+export function reasonOf(err: unknown): string {
   if (err instanceof DeliveryError) return err.message.slice(0, 300);
   if (!(err instanceof Error)) return "Error";
   const { code } = err as { code?: unknown };

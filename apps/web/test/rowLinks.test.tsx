@@ -761,6 +761,32 @@ describe("web links", () => {
     expect([sent.at(-1), lines()]).toEqual([["DELETE", "/pages/me/web-links/w1", undefined], []]);
   });
 
+  it("show the state that a provider knows, and since when if that is over a day old", async () => {
+    const state = { provider: "github", kind: "pull", state: "merged", label: "PR #41 · merged", tone: "purple" as const };
+    const at = (hours: number) => new Date(Date.now() - hours * 3_600_000).toISOString();
+    web = [
+      { id: "w1", url: SITE, title: "Fix the login", state: { ...state, at: at(23) } },
+      { id: "w2", url: "https://example.com/pulls/42", title: null, state: { ...state, label: "PR #42 · open", tone: "green", at: at(25) } },
+      { id: "w3", url: "https://example.com/a", title: "Plain" },
+    ];
+    role = "viewer";
+    await show();
+    expect(lines()).toEqual(["Fix the loginPR #41 · mergedexample.com", "example.com/pulls/42PR #42 · open", "Plainexample.com"]);
+    const marks = findAll(items, having("data-web-link-state"));
+    expect(marks.map(({ props }) => props.title)).toEqual([undefined, expect.stringMatching(/^State as of .*\d{4}/)]);
+    expect(marks.map((mark) => must(mark.children, having("aria-hidden"), "colour").props.className)).toEqual([
+      expect.stringContaining("bg-purple-500"),
+      expect.stringContaining("bg-green-500"),
+    ]);
+    // A long state leaves half of the line to the title, and the host makes room for one on a phone, but never without one.
+    for (const mark of marks) {
+      expect(mark.props.className).toContain("max-w-[50%]");
+      expect(must(mark.children, (el) => el.tag === "span" && !el.props["aria-hidden"], "label").props.className).toContain("truncate");
+    }
+    const hosts = findAll(items, (el) => el.tag === "span" && text(el) === "example.com");
+    expect(hosts.map(({ props }) => String(props.className).includes("max-sm:hidden"))).toEqual([true, false]);
+  });
+
   it("are read again after each change, for what others did meanwhile", async () => {
     web = [{ id: "w1", url: SITE, title: "Fix the login" }];
     const stale = () => world.qc.getQueryState(rowKey(here))!.isInvalidated;

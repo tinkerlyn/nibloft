@@ -1184,10 +1184,14 @@ export const de: Catalogue = {
   "deliveries.dismiss": "Verwerfen",
   "deliveries.help":
     "Diese Reaktionen auf eine Änderung, zum Beispiel Benachrichtigungen oder Web-Anfragen, sind ausgeblieben: Nibloft hat es mehrmals versucht und dann aufgegeben. Sie lassen sich erneut versuchen, sobald die Ursache behoben ist, oder verwerfen. Nach 90 Tagen werden sie gelöscht.",
+  "deliveries.links": "{name}: Weblinks werden nicht aktualisiert",
+  "deliveries.linksSince": "keine Antwort seit {time}, nächster Versuch {next}",
+  "deliveries.reason.bad_answer": "Die Antwort ergibt keinen Sinn.",
   "deliveries.reason.interrupted": "Der Server wurde bei jedem Versuch angehalten.",
   "deliveries.reason.no_handler": "Diese Version von Nibloft hat den Teil nicht mehr, der das erledigen sollte.",
   "deliveries.reason.restored":
     "Sie wartete noch, als die wiederhergestellte Sicherung erstellt wurde. Vielleicht wurde sie seitdem gesendet, deshalb wurde sie nicht noch einmal gesendet.",
+  "deliveries.reason.slow_down": "Der Dienst hat Nibloft gebeten zu warten.",
   "deliveries.reason.timeout": "Es hat zu lange gedauert.",
   "deliveries.title": "Nicht zugestellt",
   "dependencies.blocked": "Blockiert durch {names}",
@@ -3772,6 +3776,7 @@ export const de: Catalogue = {
   "links.webGroup": "Weblinks",
   "links.webOwnTitle": "Leer lassen, um den Titel der Webseite zu zeigen.",
   "links.webAdd": "Weblink hinzufügen",
+  "links.stateFrom": "Stand: {time}",
   "links.webNotShown": "Der Link ist gespeichert, aber diese Seite zeigt ihren Abschnitt „Verknüpfungen“ nicht: Er ist ausgeblendet oder wurde von der Seite genommen.",
   "links.arranged": "{names}: im Abschnitt „Verknüpfungen“.",
   "linkKinds.adopt": "Vorhandene Spalte verwenden …",
