@@ -36,8 +36,8 @@ export interface Line {
   expected: Partial<Record<keyof typeof columns, string | 404>>;
   /** Absent, and without a `suite`: `project-leaks.test.ts` has the tests of this line, under the same name. */
   pending?: Package;
-  /** "writes": `project-leaks-writes.test.ts` has them; "past": `project-leaks-past.test.ts`; "finds": `project-leaks-finds.test.ts`; "live": `project-leaks-live.test.ts`. */
-  suite?: "writes" | "past" | "finds" | "live";
+  /** "writes": `project-leaks-writes.test.ts` has them; "past": `project-leaks-past.test.ts`; "finds": `project-leaks-finds.test.ts`; "live": `project-leaks-live.test.ts`; "device": `project-leaks-device.test.ts`. */
+  suite?: "writes" | "past" | "finds" | "live" | "device";
   routes?: string[];
 }
 
@@ -393,7 +393,13 @@ export const matrix: Line[] = [
     place: "People in pickers, on the web and the device, for G and E",
     expected: { a: "people of A", b: "no", none: "no", ended: "no", counts: "readable only", writes: "a person outside A: refused" },
     suite: "past",
-    routes: ["GET /api/users", "GET /api/users/lookup", "GET /api/mobile/v1/database/people", "GET /api/mobile/v1/personal/tasks/assignees", "GET /api/mobile/v1/personal/comments/people"],
+    routes: [
+      "GET /api/users",
+      "GET /api/users/lookup",
+      "GET /api/mobile/v1/database/people",
+      "GET /api/mobile/v1/personal/tasks/assignees",
+      "GET /api/mobile/v1/personal/comments/people",
+    ],
   },
   {
     place: "Who has access",
@@ -510,7 +516,7 @@ export const matrix: Line[] = [
   {
     place: "The iPad's list of pages, with subpages of items, and its library links",
     expected: { a: "the project, its partial frame, subpages", b: "no", none: "no", points: "link: no", moved: "subpage removed", ended: "removed" },
-    pending: "C28.7",
+    suite: "device",
     routes: [
       "GET /api/mobile/v1/catalog/snapshot",
       "POST /api/mobile/v1/catalog/changes",

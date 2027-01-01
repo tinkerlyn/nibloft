@@ -4,8 +4,9 @@ import type { Db } from "../../db/index.js";
 import { guestPolicyJournalScope, guestWorkspaceAllowedSql } from "../../guest-policy-sql.js";
 import { readablePages } from "../../routes/library.js";
 import { knownUserIds } from "../../users.js";
-import { catalogBindings, catalogEntriesFor, stageCatalogPages } from "../catalog/projection.js";
+import { catalogBindings, catalogEntriesFor } from "../catalog/projection.js";
 import { catalogSidebarSecrets } from "../catalog/revisions.js";
+import { catalogPages } from "../catalog/rights.js";
 import type { CatalogProjectionClock } from "../changes/watermark.js";
 import type { MobilePrincipal } from "../sessions/store.js";
 
@@ -63,7 +64,7 @@ export function libraryMetadataCheckpoints(db: Db) {
     ${catalogEntriesFor(0, true)}
     SELECT id, creator_name, editor_name, creator_actor, editor_actor, created_at, updated_at FROM ordered_pages ORDER BY id
   `);
-  const stage = sql.prepare(stageCatalogPages());
+  const stage = catalogPages(db);
   const clear = sql.prepare("DELETE FROM mobile_catalog_projection");
   const spaces = sql
     .prepare<{ userId: string; guest: number }, string>(
@@ -110,7 +111,7 @@ export function libraryMetadataCheckpoints(db: Db) {
     const hash = createHash("sha256");
     const revision = createHash("sha256").update(user.id);
     const actors = new Set<string>();
-    for (const row of authorRows.iterate({ ...catalogBindings(user), ...bindings })) {
+    for (const row of authorRows.iterate({ ...catalogBindings(db, user), ...bindings })) {
       if (row.creator_actor) actors.add(row.creator_actor);
       if (row.editor_actor) actors.add(row.editor_actor);
       if (row.creator_name !== null || row.editor_name !== null) hash.update(JSON.stringify([row.id, row.creator_name, row.editor_name]));
@@ -140,7 +141,7 @@ export function libraryMetadataCheckpoints(db: Db) {
     possible: possiblyChanged,
     changed(user: Principal["user"], since: string, checkpoint: AuthorProof, gap = false) {
       if (!gap && !possiblyChanged(user, since, checkpoint)) return false;
-      stage.run({ ...catalogBindings(user), snapshotId: "" });
+      stage({ ...catalogBindings(db, user), snapshotId: "" });
       try {
         return proof(user).digest !== checkpoint.digest;
       } finally {

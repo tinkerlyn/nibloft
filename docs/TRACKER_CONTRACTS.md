@@ -1698,6 +1698,37 @@ and sends them after the update, to the new server. So:
 **Partial readers.** Frames are narrowed by the function that narrows the web's answers. A frame says "partial", never
 what is missing.
 
+*The list of pages* (catalog, C28.7) of somebody with a project and no role on the database of its items has:
+
+- the pages below the items they can read, with the role they have there and no parent: the item itself isn't in the list;
+- the database as a page with `partial: true`, role `viewer`, no parent and no place in the sidebar. `position` and
+  `editVersion` are 0 and it has no dates and no proofs, since those would tell of changes to hidden items. C28.8 keeps it
+  that way, and gives an item's frame no place or edit version that a hidden item can change;
+- **no item that is reached through a project alone**, also not as a favourite, a recent page, the home page or the
+  destination of captures, and no link from or to one. A device can't open it before it has a copy of a part. `rights.ts`
+  (`withheld`) is the one place where C28.8 opens this.
+
+`partial` on a page is a new field of a frame. The version stays as it is, because no server sends the field while
+`partialDatabases` is off. **Whoever switches it on raises the version in the same release**, by C28.11 at the latest: the
+app of 0.6.0 refuses a list of pages with a field it doesn't know. An app that knows the field needs no change of its
+database, since it stores the frame as it came.
+
+*The journal* (device migration 0042) has an entry `project_row`, with the project as its parent, for each item that enters
+or leaves a project and has or had pages below it or is somebody's favourite or the like, and `project_setting`, with the
+database of projects, when `access_columns` changes. The library links have a clock of the kind `project` for the same. **All
+three count only for people with a share of a project itself** (`changes/relevance.ts`, `library/links.ts`). An entry or clock of
+the project's page would also reach whoever has the list of projects or a page below one: they would get a new cursor, or an
+answer that takes longer, because of an item they may not know of. Without an access column nothing is written.
+
+*Open until the switch goes on:*
+
+- An item that enters or leaves a project changes `updatedAt` of that project, through the relation back, so the project's
+  frame is sent again to everybody who has the project in their list.
+- `/catalog/revisions` names the item as the `parentId` of a page below it, where the frame says `null`. The item is readable.
+- An item in the trash that is moved or deleted for good makes the links of its project's readers check again, without a change.
+- Nothing turns an existing row into a template. If a route ever does, the pages below it disappear for the project's readers,
+  and the journal has to tell them: today it doesn't.
+
 **Filled in by** every package with a part for the iPad, in the order below.
 
 ## Access to rows
@@ -1811,7 +1842,8 @@ type DatabaseAccess =
   use is on its list, with the reason.
 - Ask that view with the person or the pages given as values, or through `permissions.ts`. Never for one page inside a
   query over others (`WHERE page_id = p.id`): SQLite then works out the shares of everybody first. `project-access-scale`
-  checks the plans of the most common requests.
+  checks the plans of the most common requests. For many pages of one person give a list (`page_id IN (SELECT value FROM
+  json_each(?))`); joined to another table it is as slow.
 - The access column is in the table `access_columns`. An answer carries `accessPropertyId` for whole
   readers, and beside `createIn` for whoever may make rows in some projects: they fill it in.
 - The access column is a relation that takes one entry only (`holdsOne`). `setAccessColumn` asks for it, and until C28.9
@@ -1819,7 +1851,12 @@ type DatabaseAccess =
 - `row_scopes` holds the project of each item and since when, `row_scope_past` the earlier ones. Triggers write both, in
   the statement that changes the item, and nothing else does. A row that is inserted with its project was made there
   (`since` = 0). Whatever makes a row in several statements calls `madeInItsScope` at the end, in the same transaction.
-  A migration that makes `pages` anew, or replaces its triggers, puts back those of `src/db/row-scopes.ts` (server).
+  A migration that makes `pages` anew, or replaces its triggers, puts back those of `src/db/row-scopes.ts` (server), and
+  those of the device migration 0042, which are on `pages`, `row_scopes` and `access_columns`.
+- *An iPad's list of pages and its links* read who was given what from the temporary table `mobile_page_rights`
+  (`mobile/catalog/rights.ts`). It is filled for one person, used and emptied again in one go. It has the pages shared with
+  them, and of the items they reach through a project only those that can make a difference to the list. `direct` tells the
+  two apart: what is shared itself stands in the sidebar.
 - The times of a row only go up. `since` equals the `until` before it exactly when the row went straight from one project
   to the other; after any gap it is later.
 - `partialDatabases`, a constant, stays off until C28.11. It is asked in `databaseAccess`, in `setAccessColumn`, for the names of
@@ -1855,6 +1892,8 @@ to ask about (`test/project-leaks-data.ts`: everything hidden has the word HIDDE
 general tests: it searches every answer for hidden texts and ids (`searched`, `withoutTrace`); it changes only hidden rows
 and expects equal answers, ETag and order included; and it lists all routes, each by its method and path, so that a new one
 fails until it is entered.
+`test/project-leaks-device.test.ts` keeps the list of pages and the links of an iPad up to date in two ways, by the changes it
+is told of and by reading them anew, and expects the same of both: that finds a change that the journal tells the wrong people.
 All of it runs with `partialDatabases` off and on. **Each package adds its routes, live events and frames in the same pull
 request**, and a review checks that first. To take over a line of the table: remove its `pending` and write
 `describe(line("…"))` with the same name; without one of the two the suite fails.

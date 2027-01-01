@@ -39,8 +39,11 @@ const shares: Record<string, [count: number, reason: string]> = {
   "src/events.ts": [7, "Tells who gains or loses a share; and who has one at all, and on which pages, before the role on what changed is asked"],
   "src/guest-policy-sql.ts": [2, "In which spaces guests have something: a project and its items are in one"],
   "src/machine/team-access.ts": [4, "Removes the shares of somebody who leaves a team"],
-  "src/mobile/catalog/projection.ts": [3, "The iPad's list of pages: SQLite refuses the wider view this deep in the query (C28.7)"],
+  "src/mobile/catalog/projection.ts": [2, "In which order the iPad's sidebar lists what is shared"],
+  "src/mobile/catalog/rights.ts": [1, "What the iPad's sidebar lists, before the rows reached through it are added from the other view"],
+  "src/mobile/changes/relevance.ts": [1, "The same for what changed: the rows a change leads to are added from the other view"],
   "src/mobile/catalog/trash.ts": [1, "Asks for full access, which no access column gives"],
+  "src/mobile/library/links.ts": [1, "Whose links change when a row comes into a project or leaves it: a share of the project itself gives its rows"],
   "src/mobile/library/metadata.ts": [3, "The people of users.ts, as the iPad stores them; and in which spaces somebody has something"],
   "src/mobile/parity/account-admin/delete-account.ts": [2, "Which shares an account leaves behind"],
 };
@@ -65,6 +68,7 @@ const migrations: Record<string, string> = {
   "migrations/mobile/0004_s04_catalog.sql": "Tells devices of changed shares; and which rows anything refers to, not for whom",
   "migrations/mobile/0005.01_s05_relevance.sql": "Tells devices of changed shares",
   "migrations/mobile/0031_s18_library_device_api.sql": "Tells devices of changed shares",
+  "migrations/mobile/0042_s26_project_journal.sql": "Tells devices which row came into a project or left it, and of the setting itself. Writes none of them",
 };
 
 it("knows every migration that reads the shares, or writes what follows from an access column", () => {
@@ -101,6 +105,9 @@ it("writes an access column in one place, and what follows from it nowhere", () 
     "src/db/schema.ts",
     // Only asks whether a row points anywhere.
     "src/events.ts",
+    // Finds the items of somebody's projects that have pages below them, and those a change leads to. Their roles come from the view.
+    "src/mobile/catalog/rights.ts",
+    "src/mobile/changes/relevance.ts",
     // Hears of them, to tell those who had an item, and those who have it now.
     "src/part-events.ts",
     // The rows of somebody's projects (`databaseAccess`), and since when they are in them (`historyStart`).

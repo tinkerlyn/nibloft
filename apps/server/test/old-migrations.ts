@@ -10,6 +10,7 @@ const NEEDS: Record<string, string> = {
   "0039_s23_notices": "_comment_reactions",
   "0040_s24_comment_reactions": "_comment_reactions",
   "0041_s25_push_kinds": "_watching_and_notices",
+  "0042_s26_project_journal": "_access_columns",
 };
 
 /**

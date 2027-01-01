@@ -1,0 +1,7 @@
+{
+  "sha256": "c00f6d68c879d47aa381034b2f79af709f382b466bfa615319ff889916c821f1",
+  "dependsOn": [
+    "0005.02_s05_probe_checkpoints",
+    "0031_s18_library_device_api"
+  ]
+}

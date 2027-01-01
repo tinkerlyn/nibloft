@@ -29,9 +29,16 @@ afterEach(() => {
   if (dir) fs.rmSync(dir, { recursive: true, force: true });
 });
 
+/** Without the given ones, and without later ones that need them. */
 function stageMobile(target: string, excluded: readonly string[]) {
-  fs.cpSync(mobileDir, target, { recursive: true, filter: (source) => !excluded.some((slot) => path.basename(source).startsWith(slot.slice(0, 4))) });
-  fs.writeFileSync(path.join(target, "journal.json"), JSON.stringify(journal.filter((tag) => !excluded.includes(tag))));
+  const needs = (tag: string): string[] => {
+    const file = path.join(mobileDir, `${tag}.json`);
+    return (fs.existsSync(file) && JSON.parse(fs.readFileSync(file, "utf8")).dependsOn) || [];
+  };
+  const left = new Set(excluded);
+  for (const tag of journal) if (needs(tag).some((needed) => left.has(needed))) left.add(tag);
+  fs.cpSync(mobileDir, target, { recursive: true, filter: (source) => ![...left].some((slot) => path.basename(source).startsWith(slot.slice(0, 4))) });
+  fs.writeFileSync(path.join(target, "journal.json"), JSON.stringify(journal.filter((tag) => !left.has(tag))));
   return target;
 }
 

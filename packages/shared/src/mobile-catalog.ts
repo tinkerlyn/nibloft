@@ -97,6 +97,8 @@ export const mobileCatalogEntrySchema = z.discriminatedUnion("type", [
     icon: z.string().nullable(),
     position: z.int(),
     role: z.enum(PAGE_ROLES),
+    // A database of which this account has some rows only, through a share of the project they belong to. Left out for all others.
+    partial: z.literal(true).optional(),
     library: z
       .strictObject({
         createdAt: z.iso.datetime(),

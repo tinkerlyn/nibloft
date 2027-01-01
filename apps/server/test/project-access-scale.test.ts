@@ -1,11 +1,14 @@
 import { randomUUID } from "node:crypto";
 import type { ServerResponse } from "node:http";
+import { eq } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { setAccessColumn } from "../src/access-columns.js";
 import { createSession, SESSION_COOKIE } from "../src/auth/sessions.js";
 import { canReadAs, collectPeople, enrichRows, listProperties, listRowPages, toRow } from "../src/databases.js";
-import { pagePermissions } from "../src/db/schema.js";
+import { pagePermissions, users } from "../src/db/schema.js";
+import { createCatalogReconciler } from "../src/mobile/changes/reconcile.js";
+import { catalogRelevance } from "../src/mobile/changes/relevance.js";
 import { narrowedTo } from "../src/narrowing.js";
 import { databaseAccess, getPageRole, pageRolesForReaders, requirePageRole } from "../src/permissions.js";
 import { insertUser } from "../src/users.js";
@@ -27,7 +30,7 @@ beforeAll(async () => {
   app = await makeApp();
   const owner = await setupAdmin(app);
   const ownerId = await owner.id();
-  tracker = await makeTracker(owner, { items: 200, projects: 40 });
+  tracker = await makeTracker(owner, { items: 200, projects: 51 });
   const sql = app.db.$client;
   const { items, projects } = tracker;
   // The items a hundred times over, each with its links.
@@ -194,3 +197,76 @@ it("looks up the shares of a page or a person, and never goes through those of e
   }
   expect(got.some((chunk) => chunk.includes('"page"'))).toBe(true);
 });
+
+/** The last one, as it adds pages. What the iPad of somebody with 50 projects asks for: items without a page below them cost nothing. */
+it("lists the pages of 50 projects for an iPad in under 150 ms, and looks at few of the 20,000 items", async () => {
+  const sql = app.db.$client;
+  const user = app.db.select().from(users).where(eq(users.id, reader)).get()! as Parameters<ReturnType<typeof createCatalogReconciler>>[0];
+  let looked = 0;
+  const register = sql.function.bind(sql) as (name: string, run: (id: string) => unknown) => typeof sql;
+  const spy = vi
+    .spyOn(sql, "function")
+    .mockImplementation(((name: string, run: (id: string) => unknown) =>
+      register(name, name === "mobile_changes_candidate_step" ? (id) => (looked++, run(id)) : run)) as never);
+  const reconcile = createCatalogReconciler(app.db);
+  spy.mockRestore();
+  // As today's app asks for it.
+  const list = () => {
+    looked = 0;
+    const answer = reconcile(user, undefined, 2, "{}", true, true);
+    if (typeof answer === "string") throw new Error(answer);
+    return answer.frames!.length;
+  };
+  const fastestOf = (work: () => unknown) => {
+    let fastest = Infinity;
+    for (let run = 0; run < 60 && fastest >= 150; run++) {
+      const start = performance.now();
+      work();
+      fastest = Math.min(fastest, performance.now() - start);
+    }
+    return fastest;
+  };
+  // The sidebar's own entry, their projects and their part of the tracker, and the space each account has.
+  const alone = list();
+  // The projects, and the one item that was opened above.
+  expect([alone, looked]).toEqual([53, 51]);
+  expect(fastestOf(list)).toBeLessThan(150);
+
+  const below = sql.prepare(
+    "INSERT INTO pages (id, workspace_id, parent_id, title) SELECT 'below-' || id, workspace_id, id, 'Below' FROM pages WHERE parent_id = ? AND kind = 'row' AND rowid % 10 = 0",
+  );
+  below.run(tracker.items.id);
+  const readable = sql
+    .prepare(
+      "SELECT count(*) FROM row_scopes s JOIN page_permissions g ON g.page_id = s.scope_row_id AND g.user_id = ? WHERE EXISTS (SELECT 1 FROM pages WHERE parent_id = s.row_id AND deleted_at IS NULL)",
+    )
+    .pluck()
+    .get(reader) as number;
+  expect(readable).toBeGreaterThan(1500);
+  expect(list()).toBe(alone + readable - (sql.prepare("SELECT count(*) FROM pages WHERE id = ?").pluck().get(`below-${cases.trashed}`) as number));
+  // The item and the page below it: far from the 160,000 at which a device is refused.
+  expect(looked - 2 * readable).toBeOneOf([50, 51]);
+  expect(fastestOf(list)).toBeLessThan(150);
+
+  // What an iPad costs that asks after a change which is none of its business.
+  const relevant = catalogRelevance(app.db);
+  const clock = () => String(sql.prepare("SELECT max(seq) FROM mobile_catalog_changes").pluck().get());
+  const since = clock();
+  sql.prepare("UPDATE pages SET title = 'Cycles' WHERE id = ?").run(tracker.sprints.id);
+  const asked = () => relevant({ kind: "mobile", user, sessionId: "", clientId: "" } as Parameters<typeof relevant>[0], since, clock(), 2);
+  expect(asked()).toBe(false);
+  expect(fastestOf(asked)).toBeLessThan(150);
+
+  for (const work of [list, asked]) {
+    for (const [source, values] of await statementsOf(work)) {
+      if (!/effective_page_|row_scopes/.test(source)) continue;
+      const plan = sql.prepare(`EXPLAIN QUERY PLAN ${source}`).all(...values) as { detail: string }[];
+      // Never the rights of everybody, nor all rows that are in a project.
+      const whole = /^SCAN (pp|pg|gm|s|page_permissions|page_group_permissions|row_scopes)\b/;
+      expect(
+        plan.map(({ detail }) => detail).filter((step) => whole.test(step)),
+        source,
+      ).toEqual([]);
+    }
+  }
+}, 120_000);

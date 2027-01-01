@@ -465,7 +465,7 @@ it("materializes snapshots in a deterministic frame order", async () => {
     (id, source_order, workspace_id, kind, title, position, created_at, page_type, role_rank, section, directly_shared)
     SELECT id, rowid, workspace_id, kind, title, position, created_at, page_type, 4, 'space', 0 FROM pages WHERE id = ?`);
   for (const id of ["zzz", "aaa", "mmm"]) stage.run(id);
-  sqlite.prepare(materializeCatalog()).run({ ...catalogBindings(user), snapshotId: "physical-order-fixture" });
+  sqlite.prepare(materializeCatalog()).run({ ...catalogBindings(app.db, user), snapshotId: "physical-order-fixture" });
   const ids = sqlite
     .prepare(
       `SELECT page_id FROM temp.mobile_catalog_entries

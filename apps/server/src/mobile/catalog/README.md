@@ -35,6 +35,16 @@ A database row gets a frame when the user can open it in the browser and has a g
 
 The catalog omits page bodies, file contents, internal synced-block pages, capture column presets, page covers, and activity badges. Public-link-only pages stay outside the signed-in catalog. Browser tab state and pins are stored in that browser. Plugin actions, badges and widgets run in the browser's plugin runtime. Static navigation, plugin execution and reminders are outside the offline catalog.
 
+### Somebody with one project
+
+With access through a project (switched off until the work on it is complete, see "Access to rows" in
+[TRACKER_CONTRACTS.md](../../../../../docs/TRACKER_CONTRACTS.md)), a person can read some rows of a database without having the
+database. Their catalog has the ordinary pages below those rows, without a parent and outside the sidebar tree, and one page
+entry for the database with `partial: true`. That entry carries no dates, no proofs, and zero for `position` and
+`editVersion`, as a change to a hidden row could show in them. The rows themselves are left out, also as favorites, recents,
+Home and capture destination, until a device can hold a part of a database. `rights.ts` works out both, and the same table
+decides the library links.
+
 ## Watermark and S05
 
 `watermark` is `{ incarnation, seq, frameCount, proof }`. The last two fields let the changes service check a baseline’s size before decoding it. Keep the watermark as issued. The incarnation comes from `sync_instance`, which is rotated on backup restore. The sequence is a base-ten string carrying a SQLite integer without losing precision in JSON. The migration adds an independent `mobile_catalog_changes` journal. Like `sync_changes`, SQLite triggers write sequenced entries in the same transaction as the change. That older journal covers a different set of entities and S05 can use the catalog's sequence directly.

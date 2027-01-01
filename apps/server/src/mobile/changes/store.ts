@@ -71,7 +71,7 @@ export function createCatalogChangesStore(db: Db, secret: string) {
   const batches = new Map<string, Batch>();
   const watermarks = secrets.map(catalogWatermarks);
   const revisions = catalogRevisionReader(db, secret);
-  const changed = catalogRelevance(sqlite);
+  const changed = catalogRelevance(db);
   const authors = libraryMetadataCheckpoints(db);
   const positions = catalogReaderPositions(db);
   const accessHead = catalogAccessHead(db);

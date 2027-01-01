@@ -31,7 +31,8 @@ it("includes every frame field and nested page field in the fingerprint", () => 
     return null;
   }
 
-  const latest = new Map(vectors.map(({ entry }) => [entry.type, entry]));
+  // With the field that only the frame of a part of a database has.
+  const latest = new Map(vectors.map(({ entry }) => [entry.type, entry.type === "page" ? { ...entry, partial: true as const } : entry]));
   for (const variant of mobileCatalogEntrySchema.options) {
     const entry = latest.get(variant.shape.type.value)!;
     expect(Object.keys(entry).sort()).toEqual(Object.keys(variant.shape).sort());

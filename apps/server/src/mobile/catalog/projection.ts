@@ -1,10 +1,14 @@
 import { isSidebarItem, PAGE_ROLES, WORKSPACE_ROLES, WORKSPACE_ROLE_TO_PAGE_ROLE, roleRank, type MobileCatalogSidebarVersion } from "@nibloft/shared";
+import type { Db } from "../../db/index.js";
 import { guestInstanceAllowedSql, guestWorkspaceAllowedSql } from "../../guest-policy-sql.js";
+import { partsOf } from "../../permissions.js";
 import { localTeamSharesOnlySql } from "../../team-access-sql.js";
 import type { MobilePrincipal } from "../sessions/store.js";
 
-export function catalogBindings(user: MobilePrincipal["user"]) {
+export function catalogBindings(db: Db, user: MobilePrincipal["user"]) {
   return {
+    /** The databases they open a part of. */
+    parts: JSON.stringify([...partsOf(db, user.id).keys()]),
     userId: user.id,
     guest: Number(user.role === "guest"),
     home: user.homePageId,
@@ -16,7 +20,6 @@ export function catalogBindings(user: MobilePrincipal["user"]) {
   };
 }
 
-const pageRank = `CASE role ${PAGE_ROLES.map((role) => `WHEN '${role}' THEN ${roleRank(role)}`).join(" ")} END`;
 const workspaceRank = `CASE role ${WORKSPACE_ROLES.map((role, i) => `WHEN '${role}' THEN ${WORKSPACE_ROLES.length - i}`).join(" ")} END`;
 const membershipPageRank = `CASE members.rank ${WORKSPACE_ROLES.map(
   (role, i) => `WHEN ${WORKSPACE_ROLES.length - i} THEN ${roleRank(WORKSPACE_ROLE_TO_PAGE_ROLE[role])}`,
@@ -31,6 +34,8 @@ const candidate = `p.kind <> 'row' OR p.id IN (SELECT id FROM reference_candidat
 const captureDestination = `role_rank >= ${roleRank("editor")} AND (page_type IS NULL OR page_type = 'document')`;
 
 /**
+ * Everything below reads who was given what from `mobile_page_rights` (rights.ts), which has to be filled first.
+ *
  * Walk only workspace members' pages and the subtrees of effective shares. UNION deduplicates overlapping
  * share subtrees. Each candidate is then walked once from its highest candidate ancestor. Missing parents
  * act as roots. A parent cycle has no root and contributes nothing.
@@ -59,9 +64,7 @@ const visibility = (ancestorBudget?: string, candidateBudget?: string, allPages 
 WITH RECURSIVE
 ${workspaceMembers(guest)},
   grants AS MATERIALIZED (
-    SELECT page_id, max(${pageRank}) AS rank, max(${pageRank}) FILTER (WHERE NOT local_only) AS foreign_rank
-    FROM effective_page_permissions
-    WHERE user_id = @userId AND ${guestInstanceAllowedSql(guest)} GROUP BY page_id
+    SELECT page_id, rank, foreign_rank, direct FROM mobile_page_rights WHERE ${guestInstanceAllowedSql(guest)}
   ),
 ${
   allPages
@@ -172,10 +175,11 @@ ${
 };
 
 // Includes readable rows and synced bodies even when they have no sidebar frame. An inaccessible
-// ancestor remains a dependency while it can change a readable descendant's lifecycle.
+// ancestor remains a dependency while it can change a readable descendant's lifecycle. So does a database whose rows can be
+// reached through a project (@tracked): moved to another space and back, it takes the pages below its rows along.
 const libraryGuest = "@guest OR EXISTS (SELECT 1 FROM users WHERE id = @userId AND role = 'guest')";
 export const stageLibraryReach = `${visibility(undefined, undefined, true, libraryGuest)}
-  , dependencies AS MATERIALIZED (SELECT DISTINCT id FROM above)
+  , dependencies AS MATERIALIZED (SELECT id FROM above UNION SELECT value FROM json_each(@tracked))
   , graph_pages AS MATERIALIZED (SELECT value FROM json_each(@graph))
 INSERT INTO mobile_library_reach(session, id, allowed, graph, kind, parent)
 SELECT @session, coalesce(v.id, a.id), coalesce(v.role_rank > 0 AND NOT v.trashed, 0), g.value IS NOT NULL, p.kind, p.parent_id
@@ -189,6 +193,7 @@ FROM mobile_catalog_entries frozen
 JOIN pages p ON p.id = frozen.page_id
 LEFT JOIN visibility live ON live.id = p.id
 WHERE frozen.snapshot_id = @snapshotId AND coalesce(live.role_rank, 0) < frozen.role_rank
+  AND NOT (json_extract(frozen.payload, '$.partial') IS NOT NULL AND p.id IN (SELECT value FROM json_each(@parts)))
 LIMIT 1`;
 
 // Stage the readable frames once. The second statement joins them to personal references and computes order.
@@ -205,7 +210,7 @@ SELECT p.id, p.rowid, p.workspace_id, p.parent_id, p.kind, p.title, p.icon, p.po
       AND NOT EXISTS (SELECT 1 FROM workspaces account WHERE account.id = p.workspace_id AND account.kind = 'account') THEN 'space'
     WHEN NOT v.in_space AND v.shared_tree AND v.shared_depth <= ${ancestorLimit} THEN 'shared'
   END,
-  p.id IN (SELECT page_id FROM grants)${sidebar ? ", p.locked, p.mobile_catalog_edit_version" : ""}
+  p.id IN (SELECT page_id FROM grants WHERE direct)${sidebar ? ", p.locked, p.mobile_catalog_edit_version" : ""}
 FROM visibility v JOIN pages p ON p.id = v.id
 WHERE v.role_rank > 0 AND NOT v.trashed AND p.kind <> 'block'`;
 
@@ -309,6 +314,15 @@ WITH ${members}, ${personal},
       }
     )
     FROM ordered_pages
+    UNION ALL
+    -- A database somebody opens a part of: what the web sends them of it (loadPart), and nothing that a change to the rest
+    -- of it moves, such as its place, its edit version or when it was last edited.
+    SELECT p.id, ${roleRank("viewer")}, json_object(
+      'type', 'page', 'id', p.id, 'workspaceId', p.workspace_id, 'parentId', NULL,
+      'kind', 'database', 'pageType', NULL, 'title', p.title, 'icon', p.icon, 'position', 0, 'role', 'viewer', 'tree', NULL,
+      'partial', json('true')${sidebar ? ", 'locked', json(CASE WHEN p.locked THEN 'true' ELSE 'false' END), 'editVersion', 0" : ""}
+    )
+    FROM json_each(@parts) part CROSS JOIN pages p WHERE p.id = part.value
     UNION ALL
     SELECT NULL, NULL, json_object(
       'type', 'favorite', 'pageId', f.page_id, 'order', row_number() OVER (ORDER BY f.position, f.created_at, f.page_id) - 1

@@ -1061,7 +1061,7 @@ describe("every place that asks who can read", () => {
       );
     expect(personalReminderBadge(app.db)(principal!, now, "stamp")).toBe(2);
 
-    const relevance = catalogRelevance(sql());
+    const relevance = catalogRelevance(app.db);
     const clock = () => String(value("SELECT coalesce(max(seq), 0) FROM mobile_catalog_changes"));
     const concerns = async (id: string) => {
       const since = clock();

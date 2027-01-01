@@ -4,7 +4,9 @@ import type { Db, DbLike } from "../../db/index.js";
 import { guestsAllowed } from "../../guests.js";
 import { HttpError } from "../../http.js";
 import { readablePages } from "../../routes/library.js";
+import { databasesWithProjectsOf } from "../../permissions.js";
 import { catalogBindings, stageLibraryReach } from "../catalog/projection.js";
+import { pageRights, withholdLibraryRows } from "../catalog/rights.js";
 import { streamPositions } from "../changes/cursor.js";
 import { catalogClockQuery, type CatalogClock } from "../changes/generation.js";
 import type { MobilePrincipal } from "../sessions/store.js";
@@ -53,7 +55,9 @@ export function createLibraryLinks(db: Db, secret: string, replayBudget = maxRep
       graph TEXT, backlink INTEGER NOT NULL, PRIMARY KEY(session, id)
     ) WITHOUT ROWID;
   `);
+  const withRights = pageRights(db);
   const stage = sql.prepare(stageLibraryReach);
+  const withhold = sql.prepare(withholdLibraryRows);
   const clearReach = sql.prepare("DELETE FROM mobile_library_reach WHERE session = ?");
   const clearSeen = sql.prepare("DELETE FROM mobile_library_seen WHERE session = ?");
   const clock = sql
@@ -71,6 +75,10 @@ export function createLibraryLinks(db: Db, secret: string, replayBudget = maxRep
       UNION ALL
       SELECT s.seq FROM group_members m CROSS JOIN mobile_library_link_scopes s ON s.kind = 'group' AND s.id = m.group_id
         WHERE m.user_id = @userId
+      UNION ALL
+      -- Rows that came into a project or left it, for those who read them by a share of the project itself.
+      SELECT s.seq FROM effective_page_permissions g CROSS JOIN mobile_library_link_scopes s ON s.kind = 'project' AND s.id = g.page_id
+        WHERE g.user_id = @userId
       UNION ALL
       SELECT seq FROM mobile_library_link_scopes WHERE kind = 'user' AND id = @userId
     )
@@ -252,7 +260,12 @@ export function createLibraryLinks(db: Db, secret: string, replayBudget = maxRep
     const start = () => {
       clearReach.run(session);
       const graph = JSON.stringify(readablePages(db, user.id).map((page) => page.id));
-      stage.run({ ...catalogBindings(user), ...bind, guest: 0, graph });
+      const tracked = JSON.stringify(databasesWithProjectsOf(db, user.id));
+      const bindings = { ...catalogBindings(db, user), ...bind, guest: 0, graph, tracked, snapshotId: "" };
+      withRights(bindings, () => {
+        stage.run(bindings);
+        withhold.run(bind);
+      });
       return clock.get(bind)!;
     };
     if (!cursor) {
