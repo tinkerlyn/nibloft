@@ -6,6 +6,7 @@ import { vi } from "vitest";
 import { makeTestTempDir, removeTestTempDirSync } from "../../../scripts/test-temp.mjs";
 import { pages } from "../src/db/schema.js";
 import type { Delivery } from "../src/event-delivery.js";
+import type { LinkProvider } from "../src/link-providers.js";
 import type { FeatureSpace, FeatureTimer, FeatureUse, SpaceFeature } from "../src/space-features.js";
 import { makeApp } from "./helpers.js";
 
@@ -31,6 +32,7 @@ export interface Calls {
   /** Instead of noting the event or the round. */
   deliver?: (delivery: Delivery) => unknown;
   round?: (space: FeatureSpace) => unknown;
+  linkProviders?: readonly LinkProvider[];
 }
 
 /** "Repositories" of the feature: its own things, each in a space. */
@@ -77,6 +79,7 @@ export function probe(calls: Calls): SpaceFeature & { timers: FeatureTimer[] } {
         },
       },
     ],
+    linkProviders: () => calls.linkProviders ?? [],
     handlers: () => [
       {
         name: "probe-rows",
@@ -103,7 +106,12 @@ export function probe(calls: Calls): SpaceFeature & { timers: FeatureTimer[] } {
 }
 
 /** A server whose only plugins are `manifests` ("probe" if not said), with the probe in its list of features. */
-export async function makeProbeApp(calls: Calls, manifests: Record<string, unknown>[] = [MANIFEST], installed: Record<string, unknown>[] = []) {
+export async function makeProbeApp(
+  calls: Calls,
+  manifests: Record<string, unknown>[] = [MANIFEST],
+  installed: Record<string, unknown>[] = [],
+  linkProviders: readonly LinkProvider[] = [],
+) {
   const dir = makeTestTempDir("nibloft-space-features-");
   const write = (root: string, manifest: Record<string, unknown>) => {
     const folder = path.join(root, String(manifest.id));
@@ -114,7 +122,11 @@ export async function makeProbeApp(calls: Calls, manifests: Record<string, unkno
   for (const manifest of manifests) write(dir, manifest);
   vi.stubEnv("BUILTIN_PLUGINS_DIR", dir);
   try {
-    return await makeApp((dataDir) => installed.forEach((manifest) => write(path.join(dataDir, "plugins"), manifest)), {}, { spaceFeatures: [probe(calls)] });
+    return await makeApp(
+      (dataDir) => installed.forEach((manifest) => write(path.join(dataDir, "plugins"), manifest)),
+      {},
+      { spaceFeatures: [probe(calls)], linkProviders },
+    );
   } finally {
     vi.unstubAllEnvs();
     removeTestTempDirSync(dir);

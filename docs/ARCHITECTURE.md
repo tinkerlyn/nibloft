@@ -299,6 +299,7 @@ notices are one ([how they work](TRACKER_CONTRACTS.md#watching-and-notices)); au
 | Events that were delivered (14 days) or given up (90 days) | `event-delivery.ts` (hourly, from `index.ts`) |
 | Plugins' scheduled tasks | `plugins.ts` |
 | Timers of features for spaces, where they are on | `space-features.ts` |
+| States of web links, from who knows them (every minute, only if there is a provider) | `link-providers.ts` |
 
 A button's steps run as the person who clicks it (for a public form, as the author of its link), and name only the
 related rows that person can read. An automation runs as

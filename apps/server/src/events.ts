@@ -499,8 +499,10 @@ export function createLiveEvents(db: Db, log?: { error: (obj: unknown, msg?: str
       BEGIN SELECT nibloft_changed('files', OLD.page_id); END;
     CREATE TEMP TRIGGER IF NOT EXISTS live_web_link_insert AFTER INSERT ON main.external_links
       BEGIN SELECT nibloft_changed('web-links', NEW.page_id); END;
-    CREATE TEMP TRIGGER IF NOT EXISTS live_web_link_update AFTER UPDATE OF title, name ON main.external_links
-      WHEN coalesce(OLD.name, OLD.title) IS NOT coalesce(NEW.name, NEW.title)
+    CREATE TEMP TRIGGER IF NOT EXISTS live_web_link_update AFTER UPDATE OF title, name, kind, state, checked_at ON main.external_links
+      WHEN coalesce(OLD.name, OLD.title) IS NOT coalesce(NEW.name, NEW.title) OR OLD.kind IS NOT NEW.kind OR OLD.state IS NOT NEW.state
+        -- The page says how old a state is when that is over a day (WebLinks.tsx).
+        OR (NEW.state IS NOT NULL AND NEW.checked_at - OLD.checked_at > 86400000)
       BEGIN SELECT nibloft_changed('web-links', NEW.page_id); END;
     CREATE TEMP TRIGGER IF NOT EXISTS live_web_link_delete AFTER DELETE ON main.external_links
       BEGIN SELECT nibloft_changed('web-links', OLD.page_id); END;

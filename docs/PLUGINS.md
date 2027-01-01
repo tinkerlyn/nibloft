@@ -214,6 +214,7 @@ While a feature is off in a space, because of any of the three:
   downloaded by somebody who has no space where it is on.
 - Its timers skip the space, and its event handlers aren't asked about changes there. What waited when somebody switched it
   off is dropped and doesn't come back.
+- Web links that it knows are plain links there, and it is asked nothing about them.
 - Its data and its settings in the space stay. Switched on again, everything is back.
 
 Only the members of a space are told which features are on in it (`features` in `GET /api/workspaces`). Somebody with a single
@@ -247,7 +248,7 @@ allowed in such a manifest (`server`, `client`, `blocks`, `propertyTypes`, `side
 
 What it does is listed in three places in the code:
 
-- **On the server**, `SPACE_FEATURES` in `apps/server/src/space-features.ts`: its routes, timers and event handlers.
+- **On the server**, `SPACE_FEATURES` in `apps/server/src/space-features.ts`: its routes, timers, event handlers and link providers.
 - **In the web app**, `featurePlaces` in `apps/web/src/lib/screens.ts`: its places. Each is at `/workspace/<id>/<path>`, and its
   link in the sidebar, its command in the palette, its preloading and its use in a pane or a tab come with it.
 - **In the settings of a space**, `PARTS` in `apps/web/src/components/SpaceFeatures.tsx`: what its owners set up there beyond the
@@ -278,6 +279,7 @@ forget to:
   ],
   timers: [{ every: 60_000, run: async (space) => { … } }],
   handlers: (app) => [ … ],
+  linkProviders: (app) => [ … ],
 }
 ```
 
@@ -296,6 +298,11 @@ forget to:
   `space.on()` before the next step, in the transaction that writes (`space.on(tx)`).
 - *Event handlers* are ordinary ones ([how to write one](TRACKER_CONTRACTS.md#writing-a-handler)); more under
   [Handlers of a feature](TRACKER_CONTRACTS.md#handlers-of-a-feature-for-spaces).
+- *Link providers* say more of some [web links](DATABASES.md#web-links) than their title, such as the state of a pull request:
+  [how to write one](TRACKER_CONTRACTS.md#writing-a-link-provider). They are asked about links in spaces where the feature is on, and
+  can change no others. If its titles may be private (`privateTitles`), the feature has `privateLinkTitles` in
+  `GET /api/workspaces/:id/features`: its settings have to say that everybody who can read an item reads them there.
+  Only links that a member of the space added get such titles. When a connection is removed, `app.linkProviders.release` takes them away again.
 - *Anything else* (a job of its own, a part inside another route) asks `app.spaceFeatures`: `requirePage` or `requireSpace` for
   a person, `isOn` for what the server does by itself, each time it runs and not only when it is planned.
 - *Access tokens* are refused on these routes, as on every route that isn't in the list of `api-tokens.ts`. The iPad app

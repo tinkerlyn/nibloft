@@ -1179,10 +1179,14 @@ export const es: Catalogue = {
   "deliveries.dismiss": "Descartar",
   "deliveries.help":
     "Estas reacciones a un cambio, como avisos o solicitudes web, no se produjeron: Nibloft lo intentó varias veces y luego desistió. Se pueden volver a intentar cuando se haya corregido la causa, o descartar. Se eliminan a los 90 días.",
+  "deliveries.links": "{name}: los enlaces web no se actualizan",
+  "deliveries.linksSince": "sin respuesta desde el {time}, próximo intento el {next}",
+  "deliveries.reason.bad_answer": "Su respuesta no tiene sentido.",
   "deliveries.reason.interrupted": "El servidor se detuvo durante cada intento.",
   "deliveries.reason.no_handler": "Esta versión de Nibloft ya no tiene la parte que debía encargarse de esto.",
   "deliveries.reason.restored":
     "Seguía en espera cuando se hizo la copia de seguridad restaurada. Es posible que se haya enviado desde entonces, así que no se volvió a enviar.",
+  "deliveries.reason.slow_down": "El servicio ha pedido a Nibloft que espere.",
   "deliveries.reason.timeout": "Tardó demasiado.",
   "deliveries.title": "Sin entregar",
   "dependencies.blocked": "Bloqueada por {names}",
@@ -3764,6 +3768,7 @@ export const es: Catalogue = {
   "links.webGroup": "Enlaces web",
   "links.webOwnTitle": "Déjalo vacío para mostrar el título de la página web.",
   "links.webAdd": "Añadir enlace web",
+  "links.stateFrom": "Estado a fecha de {time}",
   "links.webNotShown": "El enlace se ha guardado, pero esta página no muestra su sección «Enlaces»: está oculta o se quitó de la página.",
   "links.arranged": "{names}: en la sección «Enlaces».",
   "linkKinds.adopt": "Usar una columna existente…",

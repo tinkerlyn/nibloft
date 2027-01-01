@@ -1374,7 +1374,8 @@ export const agentActivity = sqliteTable(
 
 /**
  * Addresses on the web in the section "Links" of an item (web-links.ts). They go with the page and into no copy of it. `address` is
- * what an address is known by (`webLinkAddress`): one line for each on a page, and how a provider finds the links it knows.
+ * what an address is known by (`webLinkAddress`): one line for each on a page. A provider (link-providers.ts) finds the links it knows by
+ * `reference`, its own name for the thing, whatever way the address was written.
  */
 export const externalLinks = sqliteTable(
   "external_links",
@@ -1388,17 +1389,30 @@ export const externalLinks = sqliteTable(
     // What the page it leads to says, and the name that somebody gave the link instead. Null: none.
     title: text("title"),
     name: text("name"),
-    // For providers, which know more of some addresses. Nothing fills these yet.
+    // Whether who added it was a member of the space the page is in: only then a provider whose titles may be private looks at it.
+    byMember: integer("by_member", { mode: "boolean" }).notNull().default(false),
+    // The provider that knows the address, if one does, and what it says of it.
     provider: text("provider"),
+    reference: text("reference"),
     kind: text("kind"),
     state: text("state"),
     data: text("data", { mode: "json" }).$type<Record<string, unknown>>(),
-    // When the address was last looked at.
+    // When the page was last read, or the provider last answered: the date of the state.
     checkedAt: integer("checked_at", { mode: "timestamp_ms" }),
+    // When the provider is to be asked again.
+    refreshAt: integer("refresh_at", { mode: "timestamp_ms" }),
     createdAt: createdAt(),
   },
-  (t) => [uniqueIndex("external_links_page_address").on(t.pageId, t.address), index("external_links_address").on(t.address)],
+  (t) => [
+    uniqueIndex("external_links_page_address").on(t.pageId, t.address),
+    index("external_links_address").on(t.address),
+    index("external_links_reference").on(t.provider, t.reference),
+    index("external_links_refresh").on(t.provider, t.refreshAt),
+  ],
 );
+
+/** What is left of a link when its provider may say nothing more of it: the address, and the name that somebody gave it. */
+export const PLAIN_LINK = { provider: null, reference: null, title: null, kind: null, state: null, data: null, checkedAt: null, refreshAt: null };
 
 /** Links to a button's form, for people without an account: their answers run the button's steps as its author. */
 export const publicForms = sqliteTable(

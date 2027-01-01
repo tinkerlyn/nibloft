@@ -15,6 +15,7 @@ import {
   customIcons,
   databaseProperties,
   databaseViews,
+  externalLinks,
   notionLinks,
   notionPropertyLinks,
   pages,
@@ -1119,6 +1120,11 @@ describe("Notion import", () => {
     app.db.update(pages).set({ workspaceId: personal }).where(eq(pages.id, blockId)).run();
     const { usedBytes } = storageUsage(app.db, team);
     patchPolicy(app.db, team, 0, { limits: { storageBytes: usedBytes + 499 } });
+    const url = "https://forge.example/o/r/pull/41";
+    app.db
+      .insert(externalLinks)
+      .values({ id: "link", pageId: blockId, url, address: url, byMember: true, provider: "forge", reference: "o/r#41", kind: "pull", state: "open", title: "Secret" })
+      .run();
 
     const { job } = await runImport({ refresh: true }, "failed");
     expect(job).toMatchObject({ ...storageError, errorReason: "pool_limit" });
@@ -1138,6 +1144,8 @@ describe("Notion import", () => {
     await runImport({ refresh: true });
     expect(block()).toMatchObject({ workspaceId: teamSpace, parentId: home.id });
     expectUsed(team, usedBytes + 500);
+    // What a connection of the old space said of its links stays behind, as with any page that moves.
+    expect(app.db.select().from(externalLinks).get()).toMatchObject({ byMember: false, provider: null, title: null, state: null });
   });
 
   describe("a synced block that lives in another space by now", () => {

@@ -1,7 +1,7 @@
 import { useState } from "react";
 import type { QueryClient } from "@tanstack/react-query";
 import { Globe, Pencil, X } from "lucide-react";
-import { displayHref, t, type WebLink } from "@nibloft/shared";
+import { dateTimeFormat, displayHref, t, type WebLink, type WebLinkState, type WebLinkTone } from "@nibloft/shared";
 import { WebLinkName } from "../components/LateDialogs";
 import { toastError } from "../components/Toasts";
 import { api } from "../lib/api";
@@ -52,9 +52,34 @@ interface Props {
   onRename?: (id: string, title: string) => Promise<unknown>;
 }
 
+const TONES: Record<WebLinkTone, string> = {
+  gray: "bg-neutral-400",
+  green: "bg-green-500",
+  yellow: "bg-amber-500",
+  red: "bg-red-500",
+  purple: "bg-purple-500",
+  blue: "bg-blue-500",
+};
+const DAY = 24 * 60 * 60 * 1000;
+
+/** "PR #41 · merged". When that is from more than a day ago, its tooltip says from when. */
+function LinkState({ label, tone, at }: WebLinkState) {
+  const old = Date.now() - Date.parse(at) > DAY;
+  const from = old ? t("links.stateFrom", { time: dateTimeFormat({ dateStyle: "medium", timeStyle: "short" }).format(new Date(at)) }) : undefined;
+  return (
+    <span title={from} className="flex max-w-[50%] shrink-0 items-center gap-1.5 text-xs text-neutral-500" data-web-link-state>
+      <span aria-hidden className={`h-2 w-2 shrink-0 rounded-full ${TONES[tone]}`} />
+      <span className="truncate">{label}</span>
+    </span>
+  );
+}
+
 const iconButton = "shrink-0 rounded p-1 text-neutral-400 hover:bg-neutral-200 hover:text-neutral-800 dark:hover:bg-neutral-700 dark:hover:text-neutral-200";
 
-/** The web links of an item, in its section "Links". The host is always said: a title can claim anything. */
+/**
+ * The web links of an item, in its section "Links". The host is always said, as a title can claim anything; only on a phone it makes room
+ * for a state, which comes from a provider that knows the address.
+ */
 export function WebLinkGroup({ links, onRemove, onRename }: Props) {
   const [renaming, setRenaming] = useState<{ link: WebLink; from: HTMLElement } | null>(null);
   const close = () => {
@@ -73,8 +98,11 @@ export function WebLinkGroup({ links, onRemove, onRename }: Props) {
             <a href={link.url} target="_blank" rel="noopener noreferrer" title={link.url} className="flex min-w-0 flex-1 items-center gap-2 px-1 py-1.5">
               <Globe size={14} aria-hidden className="shrink-0 text-neutral-400" />
               <span className="min-w-0 flex-1 truncate">{webLinkName(link)}</span>
+              {link.state && <LinkState {...link.state} />}
               {link.title !== null && (
-                <span className="max-w-[40%] shrink-0 truncate text-xs text-neutral-500">{new URL(link.url).host.replace(/^www\./, "")}</span>
+                <span className={`max-w-[40%] shrink-0 truncate text-xs text-neutral-500 ${link.state ? "max-sm:hidden" : ""}`}>
+                  {new URL(link.url).host.replace(/^www\./, "")}
+                </span>
               )}
             </a>
             {onRename && (

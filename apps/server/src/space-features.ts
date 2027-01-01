@@ -4,6 +4,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest, HTTPMethods } from 
 import type { Db, DbLike } from "./db/index.js";
 import { eventDeliveries, events, pages, spaceFeatures } from "./db/schema.js";
 import type { EventHandler } from "./event-handlers.js";
+import type { LinkProvider } from "./link-providers.js";
 import { HttpError, notFound, requireUser } from "./http.js";
 import { getWorkspaceRole, requirePageRole } from "./permissions.js";
 import { checkSetting, settingValues, shownSettings, type SettingValue } from "./plugin-settings.js";
@@ -31,6 +32,8 @@ export interface SpaceFeature {
   timers?: readonly FeatureTimer[];
   /** They are offered changes of spaces where the feature is on, and get no event once it is off. */
   handlers?: (app: FastifyInstance) => readonly EventHandler<any>[];
+  /** They know more of some web links, in spaces where the feature is on (link-providers.ts). */
+  linkProviders?: (app: FastifyInstance) => readonly LinkProvider[];
 }
 
 /** The features there are. */
@@ -109,6 +112,7 @@ export class SpaceFeatures {
   private readonly key: Buffer;
   private readonly timers: NodeJS.Timeout[] = [];
   private readonly handlers = new Map<string, string[]>();
+  private readonly privateTitles = new Set<string>();
 
   constructor(
     private readonly db: Db,
@@ -156,6 +160,21 @@ export class SpaceFeatures {
     return on;
   }
 
+  /** The spaces where a feature is on, for what the server does by itself in one after the other. */
+  spacesWith(db: DbLike, id: string): string[] {
+    return this.switchedOn(db, id).filter((workspaceId) => this.isOn(db, id, workspaceId));
+  }
+
+  /** By the owner's switch alone. */
+  private switchedOn(db: DbLike, id: string): string[] {
+    return db
+      .select({ id: spaceFeatures.workspaceId })
+      .from(spaceFeatures)
+      .where(and(eq(spaceFeatures.feature, id), eq(spaceFeatures.enabled, true)))
+      .all()
+      .map(({ id }) => id);
+  }
+
   private line(db: DbLike, id: string, workspaceId: string) {
     return db
       .select()
@@ -168,7 +187,8 @@ export class SpaceFeatures {
     return this.plugins().spaceFeatureAvailable(id, db) && pluginsAllowed(db, workspaceScope(db, workspaceId), id);
   }
 
-  private space(id: string, workspaceId: string): FeatureSpace {
+  /** What a timer or a link provider of a feature is given of a space. */
+  space(id: string, workspaceId: string): FeatureSpace {
     return {
       workspaceId,
       settings: () =>
@@ -196,6 +216,7 @@ export class SpaceFeatures {
         allowed: pluginsAllowed(db, workspaceScope(db, workspaceId), id),
         settings: manifest.settings.map(localizeSetting),
         values: shownSettings(manifest.settings, line?.settings ?? {}),
+        ...(this.privateTitles.has(id) && { privateLinkTitles: true as const }),
       };
     });
   }
@@ -301,6 +322,16 @@ export class SpaceFeatures {
     }
   }
 
+  /** The link providers of the features. `LinkProviders` asks the question for them. */
+  linkProviders(app: FastifyInstance) {
+    return this.all.flatMap(({ id: feature, linkProviders }) =>
+      (linkProviders?.(app) ?? []).map((provider) => {
+        if (provider.privateTitles) this.privateTitles.add(feature);
+        return { provider, feature };
+      }),
+    );
+  }
+
   private behindQuestion(id: string, handler: EventHandler): EventHandler {
     const onFor = (db: DbLike, pageId: string | null) => {
       const page = pageId === null ? undefined : db.select({ workspaceId: pages.workspaceId }).from(pages).where(eq(pages.id, pageId)).get();
@@ -346,12 +377,7 @@ export class SpaceFeatures {
 
   /** One round of a timer. A space whose turn fails doesn't keep the others from theirs. */
   async runTimer(app: FastifyInstance, id: string, timer: FeatureTimer) {
-    const spaces = this.db
-      .select({ id: spaceFeatures.workspaceId })
-      .from(spaceFeatures)
-      .where(and(eq(spaceFeatures.feature, id), eq(spaceFeatures.enabled, true)))
-      .all();
-    for (const { id: workspaceId } of spaces) {
+    for (const workspaceId of this.switchedOn(this.db, id)) {
       try {
         // Asked when its turn comes: the ones before it may have taken a while.
         if (this.isOn(this.db, id, workspaceId)) await timer.run(this.space(id, workspaceId), app);

@@ -67,8 +67,18 @@ section **Links**. It opens in a new tab.
 - The title comes from the page itself, a moment after you added the link. If the page has none, needs a login or can't be
   reached from the internet, the address is shown. Nibloft reads the page once, when the link is added, never when somebody opens the row.
 - The pencil gives the link a title of your own. An empty one brings the page's title back.
+- Some addresses can say more than a title: beside it stands what it is and how it is, such as "PR #41 · merged" with a coloured
+  mark. That takes a part of Nibloft that knows the address, and **there is none yet**: GitHub will be the first. Such a state is
+  refreshed in the background, and others who have the row open see a new one at once. Point at a state that is more than a day old to see
+  from when it is. Where that part is switched off, the link shows no state, and its address instead of a title that
+  may be private. Both are back when it is switched on again.
+- Such a link is on a row once, however its address is written: a pull request and its list of files are the same link.
+- Where titles may be private, as in a closed repository, such a part only looks at links that a member of the space added. The link of somebody who has
+  just this row shared with them stays a plain one. For its title and state a member removes it and adds it again.
 - Everybody who can read the row sees its web links, with their titles; who can edit the row can add, rename and remove them, also
   with this one row and nothing else of the database. On a locked row nobody does. Others who have the row open see a change at once.
+- A row that moves to another space leaves titles and states that a part of Nibloft gave behind. If that knows its links in the new space
+  too, it is asked there within the hour. Where titles may be private, a member of the new space removes such a link and adds it again.
 - A row has each address once. Capital letters in the name of the site, a slash at the end, and the usual port written out make no
   difference; `http` and `https`, `www.`, and what follows a `?` or a `#` do. Only `http` and `https` addresses are taken, and
   100 for a row at most. A name and password in a pasted address are left out.

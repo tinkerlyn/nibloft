@@ -161,7 +161,7 @@ function charsetOf(contentType: string, body: Buffer): string {
   return declared?.toLowerCase() ?? "utf-8";
 }
 
-/** Previews of links a person may ask for in a minute: in link chips, and as many of plugins. */
+/** Pages that a person may have the server read in a minute: for link chips and web links together (`app.pageReadAllowed`), and as many for plugins. */
 export const LINK_PREVIEWS_PER_MINUTE = 60;
 
 /** The address of a page to preview, as someone typed it: http(s) only. */
