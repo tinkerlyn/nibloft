@@ -5,6 +5,7 @@ import { Check, FileText, Paperclip, X } from "lucide-react";
 import { offeredOptions, t, writtenCell, type CellInput, type CellValue, type DatabaseProperty, type DatabaseRow, type RelatedRow } from "@nibloft/shared";
 import { listsFiles, newItemCells, templateFor, templatesFor, type NewItemDatabase, type NewItemSettings, type SimilarItem } from "@nibloft/shared/new-item";
 import { holdsOne } from "@nibloft/shared/property-meanings";
+import { PRODUCT_MANAGEMENT, type TrackerInfo } from "@nibloft/shared/trackers";
 import { Cell } from "../database/Cell";
 import { offeredIn } from "../database/offers";
 import { HiddenProperties, PropertySections } from "../database/PropertySections";
@@ -14,6 +15,7 @@ import { useSettled } from "../database/rowSearch";
 import { DatabasePluginWorkspace } from "../plugins/resourceScope";
 import { api, ApiError } from "../lib/api";
 import { randomId } from "../lib/browser";
+import { featureOn } from "../lib/features";
 import { RowGlyph } from "../lib/icons";
 import { uploadImage } from "../lib/image-upload";
 import type { NewItemRequest } from "../lib/newItem";
@@ -21,6 +23,7 @@ import { chosenFiles, emptyDraft, isEmptyDraft, keepFiles, openedDraft, readUse,
 import { useRefreshPages, useWorkspaces } from "../lib/queries";
 import { useSession } from "../lib/session";
 import { pageTitle } from "../lib/tree";
+import { path as trackerPath } from "../trackers/api";
 import { toast } from "./Toasts";
 import { Button, CancelButton, Modal, Select, useModalClose } from "./ui";
 
@@ -80,7 +83,19 @@ function NewItemForm({ userId, request, onClose }: { userId: string; request: Ne
   const wanted = draft.databaseId ?? recent[0];
   const known = databases.data;
   const usable = (id: string | undefined) => !!id && !!known?.some((database) => database.id === id);
-  const databaseId = !known || usable(wanted) ? wanted : (recent.find(usable) ?? known[0]?.id);
+  // Where nothing was used before that can be: the work items of the space's tracker, if it has one such database. Asked once.
+  const space = request.workspaceId;
+  const tracked = useQuery({
+    queryKey: ["new-item", "tracker", space],
+    queryFn: async () => (await api<{ trackers: TrackerInfo[] }>(trackerPath(`/spaces/${space}/trackers`))).trackers,
+    enabled: !!space && !!featureOn(PRODUCT_MANAGEMENT, space) && !!known && !usable(wanted) && !recent.some(usable),
+    staleTime: Infinity,
+    retry: false,
+  });
+  const items = (tracked.data ?? []).map(({ parts }) => parts.find(({ part }) => part === "items")?.database?.id).filter(usable);
+  // Several trackers: none of them is "the" tracker, and the choice stays with the person.
+  const offered = items.length === 1 ? items[0] : known?.[0]?.id;
+  const databaseId = !known || usable(wanted) ? wanted : (recent.find(usable) ?? (tracked.isLoading ? undefined : offered));
 
   const read = useQuery({ ...settingsQuery(databaseId ?? ""), enabled: !!databaseId });
   const settings = read.data?.id === databaseId ? read.data : undefined;
@@ -136,6 +151,8 @@ function NewItemForm({ userId, request, onClose }: { userId: string; request: Ne
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const sent = useRef<{ body: string; key: string } | null>(null);
+  // Where this was made from hears of the first item of it. A discarded draft is no longer from there.
+  const from = useRef(request.onCreated);
   const titleInput = useRef<HTMLInputElement>(null);
   const root = useRef<HTMLFormElement>(null);
 
@@ -201,6 +218,9 @@ function NewItemForm({ userId, request, onClose }: { userId: string; request: Ne
       return setError(e instanceof ApiError || e instanceof Error ? e.message : String(e));
     }
     sent.current = null;
+    const tell = from.current;
+    from.current = undefined;
+    void tell?.(row);
     const key = Object.values(row.keys ?? {})[0];
     const name = [key, pageTitle(row.title)].filter(Boolean).join(" ");
     const link = { label: t("capture.open"), to: `/page/${row.id}` };
@@ -446,6 +466,7 @@ function NewItemForm({ userId, request, onClose }: { userId: string; request: Ne
               type="button"
               variant="ghost"
               onClick={() => {
+                from.current = undefined;
                 keepFiles(userId, {});
                 setFiles({});
                 setError(null);

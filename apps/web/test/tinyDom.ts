@@ -74,6 +74,8 @@ export class TinyNode {
   }
   addEventListener() {}
   dispatchEvent() {}
+  /** React calls it for `autoFocus`. */
+  focus() {}
   querySelector(selector: string): TinyNode | null {
     return this.all().find((node) => node !== this && matches(node, selector)) ?? null;
   }

@@ -52,7 +52,8 @@ export function saveDraft(userId: string, draft: NewItemDraft) {
 export function openedDraft(userId: string, request: NewItemRequest): NewItemDraft {
   const stored = readDraft(userId);
   const databaseId = request.databaseId ?? stored.databaseId;
-  if (!request.title && !request.text && !request.values) return { ...stored, databaseId };
+  // Made from a place, it is about that place, also where nothing of it could be taken over.
+  if (!request.title && !request.text && !request.values && !request.onCreated) return { ...stored, databaseId };
   const asked = { ...emptyDraft(databaseId), title: request.title ?? "", text: request.text ?? "", values: request.values ?? {} };
   return isEmptyDraft(stored) ? asked : { ...asked, kept: stored };
 }

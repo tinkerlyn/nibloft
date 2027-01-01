@@ -5802,4 +5802,7 @@ export const it: Catalogue = {
   "newItem.nothing": "Inserisci prima un titolo.",
   "newItem.kept": "Il tuo elemento non finito viene conservato e ritorna dopo questo.",
   "newItem.allFields": "Tutti i campi…",
+  "newItem.fromThis": "Crea un elemento da qui",
+  "newItem.notLinkedText": "L’elemento è stato creato, ma non è stato possibile inserire nella pagina il link che porta a esso.",
+  "newItem.notLinkedComment": "L’elemento è stato creato, ma non è stato possibile aggiungere al commento il link che porta a esso.",
 };

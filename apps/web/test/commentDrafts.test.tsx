@@ -27,6 +27,8 @@ vi.mock("../src/comments/queries", () => ({ useComments: () => ({ data: listed.t
 vi.mock("../src/lib/session", async (original) => ({ ...(await original<object>()), useSession: () => ({ user: { id: "me" } }) }));
 vi.mock("../src/lib/queries", async (original) => ({ ...(await original<object>()), useUserDirectory: () => ({ data: [] }) }));
 vi.mock("../src/lib/branding", () => ({}));
+// Drawn in place: what a menu offers is read from the panel.
+vi.mock("../src/database/Popover", () => ({ Popover: ({ children }: { children: React.ReactNode }) => <div data-popover>{children}</div> }));
 
 let root: Root;
 let shown: TinyNode;
@@ -88,13 +90,21 @@ it("keeps resolved comments off the paper, also while they are shown", async () 
   expect([offPaper("data-comments-section"), offPaper("data-thread")]).toEqual([[true], [true]]);
 });
 
-it("offers to delete the comment of somebody else only with full access to the page", async () => {
-  const menus = () => shown.having("aria-label").filter(({ attributes }) => attributes["aria-label"] === t("comments.options")).length;
+it("offers an item of every comment, and to delete one only to its author or somebody with full access to the page", async () => {
+  const options = () => shown.having("aria-label").filter(({ attributes }) => attributes["aria-label"] === t("comments.options"));
+  const entries = () =>
+    shown
+      .having("data-popover")
+      .flatMap((popover) => popover.all().filter(({ nodeName }) => nodeName === "BUTTON"))
+      .map(({ textContent }) => textContent);
+  const openMenu = () => act(async () => propsOf(options()[0]!).onClick({ stopPropagation() {}, currentTarget: {} }));
   await draw(true);
-  expect(menus()).toBe(1);
-  listed.threads = [{ ...thread, comments: [{ ...thread.comments[0]!, authorId: "other" }] }];
+  await openMenu();
+  expect(entries()).toEqual([t("newItem.fromThis"), t("comments.edit"), t("comments.delete")]);
+  listed.threads = [{ ...thread, comments: [{ ...thread.comments[0]!, id: "theirs", authorId: "other" }] }];
   await draw(true);
-  expect(menus()).toBe(0);
+  await openMenu();
+  expect(entries()).toEqual([t("newItem.fromThis")]);
   await draw(true, true);
-  expect(menus()).toBe(1);
+  expect(entries()).toEqual([t("newItem.fromThis"), t("comments.delete")]);
 });

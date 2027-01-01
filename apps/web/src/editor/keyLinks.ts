@@ -85,7 +85,7 @@ export interface Awareness {
  * Whether somebody else's cursor is in this block of text, or what they selected reaches into it. One that can't be found
  * may be there.
  */
-function othersIn(state: EditorState, awareness: Awareness | null | undefined, start: number, end: number): boolean {
+export function othersIn(state: EditorState, awareness: Awareness | null | undefined, start: number, end: number): boolean {
   const b = binding(state);
   if (!b || !awareness) return false;
   const place = (at: unknown) => relativePositionToAbsolutePosition(b.doc, b.type, createRelativePositionFromJSON(at), b.mapping);
@@ -221,7 +221,7 @@ export const KeyLinks = Extension.create<KeyLinkOptions, KeyLinkStorage>({
 const isKept = (state: EditorState, storage: KeyLinkStorage, { key, from }: WrittenKey) =>
   storage.kept.some((kept) => kept.key === key && placeOf(state, kept.anchor) === from);
 
-const undoOf = (editor: Editor): UndoManager | undefined => yUndoPluginKey.getState(editor.state)?.undoManager;
+export const undoOf = (editor: Editor): UndoManager | undefined => yUndoPluginKey.getState(editor.state)?.undoManager;
 
 /** Changing the text while a word is being composed (accents, phone keyboards) would interrupt it. */
 export function whenComposed(editor: Editor, run: () => void) {

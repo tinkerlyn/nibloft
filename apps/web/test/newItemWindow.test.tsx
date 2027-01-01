@@ -1,8 +1,9 @@
 import type { NewItemSettings } from "@nibloft/shared/new-item";
 import { beforeEach, expect, it, vi } from "vitest";
 import { NewItemDialog } from "../src/components/NewItemDialog";
+import { setSpaceFeatures } from "../src/lib/features";
 import { openNewItem, useNewItemRequests, type NewItemRequest } from "../src/lib/newItem";
-import { keepFiles } from "../src/lib/newItemDraft";
+import { keepFiles, rememberUse } from "../src/lib/newItemDraft";
 import { draw, forget, having } from "./hookedTree";
 import { button, change, click, find, findAll, hasButton, must, text, type El, type Item } from "./machineKeysTree";
 
@@ -19,6 +20,9 @@ const world = vi.hoisted(() => ({
   settings: null as unknown,
   similar: [] as unknown[],
   closed: 0,
+  /** Databases beside "Issues", and the trackers of the space: the id of the work items of each. */
+  more: [] as string[],
+  trackers: [] as string[],
 }));
 
 vi.mock("react", async (original) => ({ ...(await original<typeof import("react")>()), ...(await import("./hookedTree")).reactHooks }));
@@ -28,7 +32,9 @@ vi.mock("@tanstack/react-query", () => ({
   useQueryClient: () => ({ getQueriesData: () => [], invalidateQueries: async () => {} }),
   useQuery: ({ queryKey: [, what], enabled = true }: { queryKey: string[]; enabled?: boolean }) => {
     if (!enabled) return {};
-    if (what === "databases") return { data: [{ id: "issues", title: "Issues", icon: null, workspaceId: "space" }] };
+    const database = (id: string) => ({ id, title: id, icon: null, workspaceId: "space" });
+    if (what === "databases") return { data: ["issues", ...world.more].map(database) };
+    if (what === "tracker") return { data: world.trackers.map((id) => ({ parts: [{ part: "items", database: { id } }] })) };
     if (what === "settings") return { data: world.settings };
     if (what === "similar") return { data: world.similar };
     return { data: [] };
@@ -121,7 +127,7 @@ const draftOf = (user: string) => JSON.parse(stored.get(`nt-new-item:${user}`) ?
 beforeEach(() => {
   stored.clear();
   keepFiles("u1", {});
-  Object.assign(world, { user: "u1", posts: [], toasts: [], refuses: null, settings: SETTINGS, similar: [], closed: 0 });
+  Object.assign(world, { user: "u1", posts: [], toasts: [], refuses: null, settings: SETTINGS, similar: [], closed: 0, more: [], trackers: [] });
 });
 
 it("keeps what is half written for its account until it is discarded", () => {
@@ -277,4 +283,64 @@ it("opens by Ctrl or Cmd with Shift and Enter, and when another part of the app 
   openNewItem({ title: "From a comment" });
   expect(asked).toEqual([{}, {}, { title: "From a comment" }]);
   vi.unstubAllGlobals();
+});
+
+it("tells the place it was asked from of the first item made of it, and of no other", async () => {
+  const made: string[] = [];
+  const from = { title: "Fix the login", onCreated: ({ id }: { id: string }) => void made.push(id) };
+  world.user = "teller";
+  open(from);
+  must(items, (el) => el.tag === "input" && el.props.type === "checkbox", "Create another").props.onChange({ target: { checked: true } });
+  redraw();
+  await create();
+  write(titleField(), "Something else");
+  await create();
+  expect(world.posts).toHaveLength(2);
+  expect(made).toEqual(["r1"]);
+});
+
+it("no longer tells the place once what came from it is discarded, nor when it wasn't made", async () => {
+  const made: string[] = [];
+  const from = { title: "Fix the login", onCreated: ({ id }: { id: string }) => void made.push(id) };
+  world.refuses = new Error("no");
+  world.user = "discarder";
+  open(from);
+  await create();
+  world.refuses = null;
+  click(button(items, "Discard draft"));
+  redraw();
+  write(titleField(), "Another one");
+  await create();
+  expect(made).toEqual([]);
+});
+
+it("starts afresh from a place that nothing of could be taken over", () => {
+  world.user = "starter";
+  open();
+  write(titleField(), "Half written");
+  open({ onCreated: () => {} });
+  expect(titleField().props.value).toBe("");
+  expect(text(items)).toContain("Your unfinished item is kept and comes back after this one.");
+});
+
+it("offers the work items of the space's tracker where no database was used before", () => {
+  setSpaceFeatures([{ id: "space", features: ["product_management"] }]);
+  const chosen = () => must(items, (el) => el.tag === "select" && ["issues", "bugs", "tasks"].includes(el.props.value), "database").props.value;
+  world.more = ["bugs", "tasks"];
+  world.trackers = ["bugs"];
+  world.user = "first-time";
+  open({ title: "From a page", workspaceId: "space" });
+  expect(chosen()).toBe("bugs");
+  // With several trackers, none of them is "the" tracker.
+  world.user = "with-two";
+  world.trackers = ["bugs", "tasks"];
+  open({ title: "From a page", workspaceId: "space" });
+  expect(chosen()).toBe("issues");
+  // What was used last comes first.
+  world.trackers = ["bugs"];
+  world.user = "returning";
+  rememberUse("returning", { databaseId: "tasks" });
+  open({ title: "From a page", workspaceId: "space" });
+  expect(chosen()).toBe("tasks");
+  setSpaceFeatures([]);
 });

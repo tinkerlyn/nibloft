@@ -5813,4 +5813,7 @@ export const fr: Messages = {
   "newItem.nothing": "Saisissez d’abord un titre.",
   "newItem.kept": "Votre élément inachevé est conservé et revient après celui-ci.",
   "newItem.allFields": "Tous les champs…",
+  "newItem.fromThis": "Créer un élément à partir de ceci",
+  "newItem.notLinkedText": "L’élément a été créé, mais le lien vers lui n’a pas pu être placé dans la page.",
+  "newItem.notLinkedComment": "L’élément a été créé, mais le lien vers lui n’a pas pu être ajouté au commentaire.",
 };

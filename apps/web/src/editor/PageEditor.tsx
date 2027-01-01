@@ -12,12 +12,14 @@ import { api, useOnline } from "../lib/api";
 import { NodeSelection } from "@tiptap/pm/state";
 import { useQueryClient } from "@tanstack/react-query";
 import { useLocation, useNavigate } from "react-router-dom";
-import { Bold, Code, Italic, Link as LinkIcon, List, ListOrdered, MessageSquarePlus, Strikethrough, Underline } from "lucide-react";
+import { Bold, Code, Italic, Link as LinkIcon, List, ListOrdered, MessageSquarePlus, SquarePlus, Strikethrough, Underline } from "lucide-react";
 import { atLeast, type GroupSummary, type KeyedItem, type PageDetail, type PageSummary, type UserDirectoryEntry } from "@nibloft/shared";
 import { useSession } from "../lib/session";
 import { cachedPageTitle, knowLinkedItems, keys, useGroups, useRefreshPages, useUserDirectory } from "../lib/queries";
 import { baseExtensions } from "./extensions";
 import { KeyLinks } from "./keyLinks";
+import { ItemFromSelection, itemFromSelection } from "./itemFromSelection";
+import { newItemShortcutLabel } from "../lib/newItem";
 import { useSharedEditor } from "./pluginSchema";
 import type { UnknownBlock } from "./unknownBlocks";
 import { createSuggestionExtension } from "./suggestion";
@@ -261,6 +263,8 @@ function CollabEditor({
   );
 
   const editorRef = useMemo(() => ({ current: null as Editor | null }), []);
+  /** "Create item from this" on the selection; false where there is none to make it from. */
+  const createItemRef = useRef<() => boolean>(() => false);
   const userId = user?.id;
   const userName = user?.name;
   // A new list of plugins alone doesn't make a new editor: useSharedEditor decides.
@@ -289,6 +293,7 @@ function CollabEditor({
       }),
       CommentHighlights.configure({ onOpen: (id) => commentsRef.current?.onOpen(id) }),
       SelectionPanels,
+      ItemFromSelection.configure({ create: () => createItemRef.current() }),
       BlockShortcuts,
       BlockSelection,
       BlockSelectionKeys,
@@ -364,6 +369,9 @@ function CollabEditor({
   // Known to the reader: a quote of a file goes where the cursor was in this page, when it is open beside the file.
   const pane = usePane();
   useEffect(() => (editor ? registerEditor(editor, page.id, pane, provider) : undefined), [editor, page.id, pane, provider]);
+  const createItem = () =>
+    !!editor && editable && itemFromSelection(editor, { pageId: page.id, workspaceId: page.workspaceId, pane, qc, awareness: provider.awareness });
+  createItemRef.current = createItem;
 
   // Highlights follow the threads, and wait for the server's copy, where their passages are.
   const threads = comments?.threads;
@@ -461,10 +469,13 @@ function CollabEditor({
           pageId={page.id}
           workspaceId={page.workspaceId}
           onComment={comments?.canComment ? () => startComment(editor, comments) : undefined}
+          onItem={editable ? createItem : undefined}
         />
       )}
-      {/* People who may only comment, and phones, get a menu with just "Comment". */}
-      {editor && comments?.canComment && (touch || !canEdit) && <CommentMenu editor={editor} onComment={() => startComment(editor, comments)} />}
+      {/* People who may only comment, and phones, get a menu with just "Comment"; who can write on a phone, "Create item" too. */}
+      {editor && comments?.canComment && (touch || !canEdit) && (
+        <CommentMenu editor={editor} onComment={() => startComment(editor, comments)} onItem={touch && editable ? createItem : undefined} />
+      )}
       {editor && canEdit && touch && <MobileToolbar editor={editor} pageId={page.id} workspaceId={page.workspaceId} />}
       {/* Round buttons of plugins at the bottom right (the AI assistant's chat…). */}
       {editor && <PagePanels editor={editor} pageId={page.id} workspaceId={page.workspaceId} title={page.title} canEdit={canEdit} touch={touch} />}
@@ -513,7 +524,24 @@ const bubbleShown = ({ editor: e, from, to }: { editor: Editor; from: number; to
   !e.isActive("fileQuote") &&
   !e.isActive("pageLink");
 
-function CommentMenu({ editor, onComment }: { editor: Editor; onComment: () => void }) {
+/** The button of the selection's menus that makes an item of the selected text. */
+function ItemButton({ onClick, children, className }: { onClick: () => void; children?: React.ReactNode; className: string }) {
+  const label = t("newItem.fromThis");
+  return (
+    <button
+      type="button"
+      className={`flex items-center gap-1.5 rounded text-sm hover:bg-neutral-100 dark:hover:bg-neutral-800 ${className}`}
+      onClick={onClick}
+      title={`${label} (${newItemShortcutLabel()})`}
+      aria-label={label}
+      data-item-from-selection
+    >
+      <SquarePlus size={15} /> {children}
+    </button>
+  );
+}
+
+function CommentMenu({ editor, onComment, onItem }: { editor: Editor; onComment: () => void; onItem?: () => void }) {
   return (
     <BubbleMenu
       editor={editor}
@@ -527,11 +555,28 @@ function CommentMenu({ editor, onComment }: { editor: Editor; onComment: () => v
       >
         <MessageSquarePlus size={15} /> {t("comments.comment")}
       </button>
+      {onItem && (
+        <ItemButton className="px-2 py-1" onClick={onItem}>
+          {t("newItem.fromThis")}
+        </ItemButton>
+      )}
     </BubbleMenu>
   );
 }
 
-function FormatMenu({ editor, pageId, workspaceId, onComment }: { editor: Editor; pageId: string; workspaceId: string; onComment?: () => void }) {
+function FormatMenu({
+  editor,
+  pageId,
+  workspaceId,
+  onComment,
+  onItem,
+}: {
+  editor: Editor;
+  pageId: string;
+  workspaceId: string;
+  onComment?: () => void;
+  onItem?: () => void;
+}) {
   const state = useEditorState({
     editor,
     selector: ({ editor: e }) => ({
@@ -553,7 +598,8 @@ function FormatMenu({ editor, pageId, workspaceId, onComment }: { editor: Editor
     <BubbleMenu
       editor={editor}
       shouldShow={bubbleShown}
-      className="nt-pop-up flex items-center gap-0.5 rounded-lg border border-neutral-200 bg-white p-1 shadow-lg dark:border-neutral-700 dark:bg-neutral-900"
+      // Wraps where the window is narrower than the row of buttons, so that none of them is out of reach.
+      className="nt-pop-up flex w-max max-w-[calc(100vw-1rem)] flex-wrap items-center gap-0.5 rounded-lg border border-neutral-200 bg-white p-1 shadow-lg dark:border-neutral-700 dark:bg-neutral-900"
     >
       <TextKindButton editor={editor} />
       <button className={btn(state.bold)} onClick={() => editor.chain().focus().toggleBold().run()} title={t("editor.bold")}>
@@ -610,6 +656,7 @@ function FormatMenu({ editor, pageId, workspaceId, onComment }: { editor: Editor
           </button>
         </>
       )}
+      {onItem && <ItemButton className="px-1.5 py-1.5" onClick={onItem} />}
       {/* Entries that plugins add (the AI assistant…). */}
       <PluginSelectionButtons editor={editor} pageId={pageId} workspaceId={workspaceId} />
     </BubbleMenu>

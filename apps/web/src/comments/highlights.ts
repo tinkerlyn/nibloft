@@ -36,7 +36,7 @@ export function selectionAnchor(editor: Editor): { anchor: { start: string; end:
 }
 
 /** Where an anchor is in the document now; null when its text was deleted. */
-function resolve(state: EditorState, anchor: { start: string; end: string }) {
+export function anchorRange(state: EditorState, anchor: { start: string; end: string }) {
   const b = binding(state);
   if (!b) return null;
   try {
@@ -64,7 +64,7 @@ export function setCommentHighlights(editor: Editor, value: HighlightState) {
 
 /** Where a thread's passage starts, to scroll to it. */
 export function threadPosition(editor: Editor, thread: CommentThread): number | null {
-  return thread.anchor ? (resolve(editor.state, thread.anchor)?.from ?? null) : null;
+  return thread.anchor ? (anchorRange(editor.state, thread.anchor)?.from ?? null) : null;
 }
 
 /** Highlights the passages of open threads; a click on one opens its thread. */
@@ -88,7 +88,7 @@ export const CommentHighlights = Extension.create<{ onOpen: (threadId: string) =
             const decorations: Decoration[] = [];
             for (const th of threads) {
               if (!th.anchor || th.resolvedAt) continue;
-              const range = resolve(state, th.anchor);
+              const range = anchorRange(state, th.anchor);
               if (!range) continue;
               // An image (or another block without text) commented as a whole: the block shows it itself.
               const node = state.doc.nodeAt(range.from);

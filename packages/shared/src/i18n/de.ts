@@ -5814,4 +5814,7 @@ export const de: Catalogue = {
   "newItem.nothing": "Gib zuerst einen Titel ein.",
   "newItem.kept": "Dein unfertiger Eintrag bleibt erhalten und kommt nach diesem zurück.",
   "newItem.allFields": "Alle Felder…",
+  "newItem.fromThis": "Eintrag daraus erstellen",
+  "newItem.notLinkedText": "Der Eintrag wurde erstellt, aber der Link darauf konnte nicht in die Seite eingefügt werden.",
+  "newItem.notLinkedComment": "Der Eintrag wurde erstellt, aber der Link darauf konnte nicht zum Kommentar hinzugefügt werden.",
 };
