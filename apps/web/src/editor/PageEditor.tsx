@@ -283,6 +283,7 @@ function CollabEditor({
       createSuggestionExtension("pageMentions", "@", mentionItems(ctx), t("editor.noPage"), mentionRowItems(ctx)),
       KeyLinks.configure({
         pageId: page.id,
+        awareness: provider.awareness,
         find: async (keys) => (await api<{ items: KeyedItem[] }>(`/items/by-keys?keys=${encodeURIComponent(keys.join())}`)).items,
         onFound: (items) => knowLinkedItems(qc, page.id, items),
       }),
