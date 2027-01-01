@@ -28,6 +28,7 @@ import type {
   ViewType,
   DatabaseViewInfo,
   ViewOwner,
+  WebLink,
 } from "@nibloft/shared";
 import { atLeast, changeWithout, isLinkChange, roleOfRow, UNSAVED_VIEW, withRowPlaced, writtenCell } from "@nibloft/shared";
 import { viewTypeLabel } from "./viewTypeLabel";
@@ -79,6 +80,8 @@ const withRoleOf = (row: DatabaseRow, shown: DatabaseRow | undefined): DatabaseR
 export interface RowData extends Pick<DatabaseData, "properties" | "role" | "people" | "related" | "rollupTargets" | "createIn" | "accessPropertyId" | "limits"> {
   row: DatabaseRow;
   links?: RowLinks;
+  /** Left out when there are none, and where the row is known from a copy of its database alone. */
+  webLinks?: WebLink[];
 }
 export const rowKey = (rowId: string) => ["database-row", rowId] as const;
 

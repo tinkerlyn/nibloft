@@ -14,6 +14,7 @@ import { attachmentRoutes } from "./routes/attachments.js";
 import { annotationRoutes } from "./routes/annotations.js";
 import { coverRoutes } from "./routes/covers.js";
 import { linkPreviewRoutes } from "./routes/link-preview.js";
+import { webLinkRoutes } from "./routes/web-links.js";
 import { createCoverSearch, type CoverEndpoints, type CoverSearch } from "./covers.js";
 import { databaseRoutes } from "./routes/databases.js";
 import { createDatabaseReads, type DatabaseReads } from "./database-reads.js";
@@ -753,6 +754,7 @@ export async function buildApp(opts: {
   await app.register(annotationRoutes, { prefix: "/api" });
   await app.register(coverRoutes, { prefix: "/api" });
   await app.register(linkPreviewRoutes, { prefix: "/api" });
+  await app.register(webLinkRoutes, { prefix: "/api" });
   await app.register(databaseRoutes, { prefix: "/api/databases" });
   await app.register(exportRoutes, { prefix: "/api" });
   await app.register(itemRoutes, { prefix: "/api/items" });

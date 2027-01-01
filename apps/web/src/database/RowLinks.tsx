@@ -2,8 +2,17 @@ import { useRef, useState, type HTMLAttributes, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Ban, Check, Plus, X } from "lucide-react";
-import { MAX_LINKED_ROWS, statusGroupOf, subItemProps, t } from "@nibloft/shared";
-import { closingOptions, linkedRowOf, linkGroups, linkProgress, newLinkedValues, statusColumn, type LinkedRow, type LinkGroup } from "@nibloft/shared/link-kinds";
+import { atLeast, MAX_LINKED_ROWS, statusGroupOf, subItemProps, t, type WebLink } from "@nibloft/shared";
+import {
+  closingOptions,
+  linkedRowOf,
+  linkGroups,
+  linkProgress,
+  newLinkedValues,
+  statusColumn,
+  type LinkedRow,
+  type LinkGroup,
+} from "@nibloft/shared/link-kinds";
 import { isClosedCategory } from "@nibloft/shared/property-meanings";
 import { holdsOne, type LinkRole } from "@nibloft/shared/property-meanings";
 import { LinkItem } from "../components/LateDialogs";
@@ -14,17 +23,25 @@ import { keyedTitle } from "./blocked";
 import { cellMutation, dbKey, nameChosen, rowKey, type RowData } from "./hooks";
 import { OptionChip } from "./OptionPicker";
 import { projectOf } from "./rowRights";
+import { WebLinkGroup, webLinkChanges, webLinkName } from "./WebLinks";
 
 /** What the link dialog does once somebody has chosen. It stays open when the server refuses, which says why. */
 export interface LinkActions {
   link: (role: LinkRole, row: LinkedRow, status: string | null) => Promise<unknown>;
   create: (role: LinkRole, title: string, status: string | null) => Promise<unknown>;
+  /** Left out where there can be none. */
+  addWeb?: (url: string) => Promise<unknown>;
 }
+/** A kind of link, or a web link. */
+export type LinkChoice = LinkRole | "web";
+
+/** Whether somebody can add to the section: items take a right to edit those as well, web links only this one. */
+export const addsLinks = ({ links, role }: RowData) => !!links?.editable || atLeast(role, "editor");
 
 /**
- * The section "Links" of an item: one group for each kind of link that has some, and "Link item". Only in databases where a
- * kind is switched on. It shows what the server sent beside the row (`RowLinks`), and says nothing of links to items that
- * this person can't read. A row template can be linked with rows, but no new row with it: the server knows it as no row.
+ * The section "Links" of an item: one group for each kind of link that has some, its web links, and "Link item". Only in
+ * databases where a kind is switched on, and for items that have web links. It shows what the server sent beside the row
+ * (`RowLinks`), and says nothing of links to items that this person can't read. A row template can be linked with rows, but no new row with it: the server knows it as no row.
  */
 export function RowLinks({
   databaseId,
@@ -42,12 +59,12 @@ export function RowLinks({
 }) {
   const qc = useQueryClient();
   const { mutateAsync: write } = useMutation(cellMutation(qc, databaseId));
-  const [open, setOpen] = useState<{ role: LinkRole | null; from: HTMLElement } | null>(null);
+  const [open, setOpen] = useState<{ role: LinkChoice | null; from: HTMLElement } | null>(null);
   const [said, setSaid] = useState("");
   const section = useRef<HTMLElement>(null);
   const linkButton = useRef<HTMLButtonElement>(null);
-  const { row, properties, related, links } = data;
-  if (!links) return null;
+  const { row, properties, related, links = { rows: [], editable: false }, webLinks = [] } = data;
+  if (!data.links && !webLinks.length) return null;
 
   // One added without a connection is known by its title alone until the server answers.
   const sent = new Set(links.rows.map(({ id }) => id));
@@ -59,7 +76,11 @@ export function RowLinks({
   // Somebody who can add items in some projects only adds them to that of this one, if it is among them.
   const project = data.createIn && projectOf(data, row);
   const shown = groups.filter(({ rows }) => rows.length);
-  if (!shown.length && !editable) return null;
+  // With a template they would go into no row made from it.
+  const editsWeb = atLeast(data.role, "editor") && !locked;
+  const addsWeb = editsWeb && !template;
+  if (!shown.length && !webLinks.length && !editable && !addsWeb) return null;
+  const offered = editable ? groups : [];
   const waiting = groups.find(({ role }) => role === "blockedBy")?.rows.filter(({ holdsUp }) => holdsUp) ?? [];
   const ids = (role: LinkRole) => {
     const { column } = groups.find((group) => group.role === role)!;
@@ -71,7 +92,10 @@ export function RowLinks({
     const column = statusColumn(properties);
     if (status && column) await write({ rowId: row.id, propId: column.id, value: status }).catch(() => {});
   };
+  const web = webLinkChanges(qc, row.id);
+  const sayWeb = (key: "links.linked" | "links.removed", link: WebLink) => setSaid(t(key, { name: webLinkName(link), kind: t("links.web") }));
   const actions: LinkActions = {
+    ...(addsWeb && { addWeb: async (url: string) => sayWeb("links.linked", await web.add(url)) }),
     link: async (role, target, status) => {
       const { column } = ids(role);
       nameChosen(qc, databaseId, row.id, databaseId, target);
@@ -100,19 +124,27 @@ export function RowLinks({
       void qc.invalidateQueries({ queryKey: rowKey(row.id) });
     },
   };
-  const remove = (group: LinkGroup, target: LinkedRow) => {
-    // The focus goes on to the next link, or back to the button when it was the last.
+  /** The focus goes on to the next link, or back to the button when it was the last. */
+  const leave = (link: string) => {
     const buttons = [...(section.current?.querySelectorAll<HTMLElement>("[data-unlink]") ?? [])];
-    const at = buttons.findIndex((el) => el.dataset.unlink === `${group.role}-${target.id}`);
+    const at = buttons.findIndex((el) => el.dataset.unlink === link);
     (buttons[at + 1] ?? buttons[at - 1] ?? linkButton.current)?.focus();
+  };
+  const remove = (group: LinkGroup, target: LinkedRow) => {
+    leave(`${group.role}-${target.id}`);
     setSaid(t("links.removed", { name: keyedTitle(target), kind: t(`links.${group.role}`) }));
     void write({ rowId: row.id, propId: group.column.id, value: { remove: [target.id] } }).catch(() => setSaid(""));
+  };
+  const removeWeb = (link: WebLink) => {
+    leave(`web-${link.id}`);
+    sayWeb("links.removed", link);
+    void web.remove(link.id).catch(() => setSaid(""));
   };
   const close = () => {
     open?.from.focus();
     setOpen(null);
   };
-  const add = (role: LinkRole | null) => (event: { currentTarget: HTMLElement }) => setOpen(open ? null : { role, from: event.currentTarget });
+  const add = (role: LinkChoice | null) => (event: { currentTarget: HTMLElement }) => setOpen(open ? null : { role, from: event.currentTarget });
 
   return (
     <section ref={section} aria-label={t("links.title")} className="mt-3 text-sm" data-links {...watch}>
@@ -134,17 +166,17 @@ export function RowLinks({
       )}
       <div className="flex min-h-8 items-center justify-between gap-2">
         <h2 className="font-medium text-neutral-500">{t("links.title")}</h2>
-        {editable && (
+        {(editable || addsWeb) && (
           <button
             ref={linkButton}
             type="button"
             aria-haspopup="dialog"
             aria-expanded={!!open}
-            onClick={add(null)}
+            onClick={add(offered.length ? null : "web")}
             data-print-hide
             className="flex items-center gap-1 rounded px-2 py-1 text-neutral-500 hover:bg-neutral-100 hover:text-neutral-800 aria-expanded:bg-neutral-100 dark:hover:bg-neutral-800 dark:hover:text-neutral-200 dark:aria-expanded:bg-neutral-800"
           >
-            <Plus size={14} aria-hidden /> {t("links.add")}
+            <Plus size={14} aria-hidden /> {t(offered.length ? "links.add" : "links.web")}
           </button>
         )}
       </div>
@@ -166,11 +198,12 @@ export function RowLinks({
           )}
         </Group>
       ))}
+      {webLinks.length > 0 && <WebLinkGroup links={webLinks} {...(editsWeb && { onRemove: removeWeb, onRename: web.rename })} />}
       {open && (
         <LinkItem
           databaseId={databaseId}
           rowId={row.id}
-          groups={groups}
+          groups={offered}
           first={open.role}
           anchor={open.from}
           // Offered while the item isn't closed already.

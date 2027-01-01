@@ -1,5 +1,5 @@
 import type { FastifyRequest } from "fastify";
-import { atLeast, currentLocale, type DatabaseData, type DatabaseProperty, type DatabaseRow, type PageRole } from "@nibloft/shared";
+import { atLeast, currentLocale, type DatabaseData, type DatabaseProperty, type DatabaseRow, type PageRole, type WebLink } from "@nibloft/shared";
 import { isLinkColumn, linkedIds, type RowLinks } from "@nibloft/shared/link-kinds";
 import { currentTokenScope, withoutTokenScope, withTokenScope } from "./api-tokens.js";
 import { canReadAs, linkedRows, type CanRead } from "./databases.js";
@@ -12,6 +12,7 @@ import { recheckRequest } from "./request-credentials.js";
 import { accessColumnOf, projectsToMakeIn } from "./permissions.js";
 import { cellLimits, mayEditLinks } from "./row-rights.js";
 import { requireRow } from "./row-creation.js";
+import { webLinksOf } from "./web-links.js";
 
 interface Options {
   /** For which reasons the answer may have a message in place of its formulas (by default none: the read is refused). */
@@ -98,6 +99,12 @@ export function rowLinks(
       editable: mayEditLinks(db, userId, databaseId, row.id),
     },
   };
+}
+
+/** `webLinks` beside a row that has some, for whoever may read the row. Not for a device: the page asks for them there. */
+export function rowWebLinks(req: FastifyRequest, rowId: string): { webLinks?: WebLink[] } {
+  const webLinks = req.mobilePrincipal ? [] : webLinksOf(req.server.db, rowId);
+  return webLinks.length ? { webLinks } : {};
 }
 
 /**

@@ -1,9 +1,9 @@
 import { useEffect, useEffectEvent, useId, useRef, useState, type KeyboardEvent } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import { Ban, ChevronLeft, Copy, CopyCheck, CornerDownRight, CornerLeftUp, FileText, OctagonPause, Plus, Waypoints } from "lucide-react";
+import { Ban, ChevronLeft, Copy, CopyCheck, CornerDownRight, CornerLeftUp, FileText, Globe, OctagonPause, Plus, Waypoints } from "lucide-react";
 import { filterText, t, type SelectOption } from "@nibloft/shared";
 import type { LinkedRow, LinkGroup } from "@nibloft/shared/link-kinds";
-import { holdsOne, LINK_ROLES, type LinkRole } from "@nibloft/shared/property-meanings";
+import { holdsOne, LINK_ROLES } from "@nibloft/shared/property-meanings";
 import { toastError } from "../components/Toasts";
 import { Select } from "../components/ui";
 import { useOnline } from "../lib/api";
@@ -12,8 +12,9 @@ import { pageTitle } from "../lib/tree";
 import { keyedTitle } from "./blocked";
 import { OptionChip } from "./OptionPicker";
 import { Popover } from "./Popover";
-import type { LinkActions } from "./RowLinks";
+import type { LinkActions, LinkChoice } from "./RowLinks";
 import { rowsToLink, useSettled } from "./rowSearch";
+import { WebLinkForm } from "./WebLinkForms";
 
 const ICONS = {
   blockedBy: Ban,
@@ -23,7 +24,8 @@ const ICONS = {
   related: Waypoints,
   parent: CornerLeftUp,
   children: CornerDownRight,
-} satisfies Record<LinkRole, unknown>;
+  web: Globe,
+} satisfies Record<LinkChoice, unknown>;
 const line = "flex w-full items-center gap-2 rounded px-2 py-1.5 text-left";
 /** Among the choices, beside the ids of the rows. */
 const NEW = "new";
@@ -34,7 +36,7 @@ interface Props {
   /** One for each kind the database has. */
   groups: LinkGroup[];
   /** The kind to begin with; null: it is asked for. */
-  first: LinkRole | null;
+  first: LinkChoice | null;
   anchor: HTMLElement;
   /** What the item's own status can be set to when it is marked as a duplicate. */
   closing: SelectOption[];
@@ -46,24 +48,32 @@ interface Props {
   onClose: () => void;
 }
 
-/** "Link item": a kind, then an item found by its key or title, or a new one. */
+/** "Link item": a kind, then an item found by its key or title, or a new one. Or the address of a web link. */
 export function LinkItem({ first, groups, ...rest }: Props) {
   const [role, setRole] = useState(first);
   const group = groups.find((one) => one.role === role);
+  const { addWeb } = rest.actions;
+  const choices: LinkChoice[] = [...groups.map((one) => one.role), ...(addWeb ? (["web"] as const) : [])];
+  const onBack = first ? undefined : () => setRole(null);
   return (
     <Popover anchor={rest.anchor} onClose={rest.onClose} width={380} align={first ? "start" : "end"}>
-      <div role="dialog" aria-label={group ? t("links.addKind", { kind: t(`links.${group.role}`) }) : t("links.add")} data-link-item>
+      <div role="dialog" aria-label={role ? t("links.addKind", { kind: t(`links.${role}`) }) : t("links.add")} data-link-item>
         {group ? (
-          <Target key={group.role} group={group} onBack={first ? undefined : () => setRole(null)} {...rest} />
+          <Target key={group.role} group={group} onBack={onBack} {...rest} />
+        ) : role === "web" && addWeb ? (
+          <>
+            <Heading kind="web" onBack={onBack} />
+            <WebLinkForm onAdd={addWeb} onClose={rest.onClose} />
+          </>
         ) : (
-          <Kinds groups={groups} onChoose={setRole} />
+          <Kinds choices={choices} onChoose={setRole} />
         )}
       </div>
     </Popover>
   );
 }
 
-function Kinds({ groups, onChoose }: { groups: LinkGroup[]; onChoose: (role: LinkRole) => void }) {
+function Kinds({ choices, onChoose }: { choices: LinkChoice[]; onChoose: (role: LinkChoice) => void }) {
   const list = useRef<HTMLDivElement>(null);
   const onKeyDown = (event: KeyboardEvent) => {
     const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
@@ -75,7 +85,7 @@ function Kinds({ groups, onChoose }: { groups: LinkGroup[]; onChoose: (role: Lin
   };
   return (
     <div ref={list} role="group" aria-label={t("links.add")} onKeyDown={onKeyDown}>
-      {groups.map(({ role }, i) => {
+      {choices.map((role, i) => {
         const Icon = ICONS[role];
         return (
           <button
@@ -91,6 +101,26 @@ function Kinds({ groups, onChoose }: { groups: LinkGroup[]; onChoose: (role: Lin
           </button>
         );
       })}
+    </div>
+  );
+}
+
+/** The kind that was chosen, with the way back to the others. */
+function Heading({ kind, onBack }: { kind: LinkChoice; onBack?: () => void }) {
+  return (
+    <div className="flex items-center gap-1 px-1 pb-1">
+      {onBack && (
+        <button
+          type="button"
+          aria-label={t("common.back")}
+          title={t("common.back")}
+          onClick={onBack}
+          className="rounded p-1 text-neutral-500 hover:bg-neutral-100 dark:hover:bg-neutral-800"
+        >
+          <ChevronLeft size={14} aria-hidden />
+        </button>
+      )}
+      <span className="font-medium">{t(`links.${kind}`)}</span>
     </div>
   );
 }
@@ -211,20 +241,7 @@ function Target({
   const held = current && moves && !!keyed && chosen < 0;
   return (
     <div>
-      <div className="flex items-center gap-1 px-1 pb-1">
-        {onBack && (
-          <button
-            type="button"
-            aria-label={t("common.back")}
-            title={t("common.back")}
-            onClick={onBack}
-            className="rounded p-1 text-neutral-500 hover:bg-neutral-100 dark:hover:bg-neutral-800"
-          >
-            <ChevronLeft size={14} aria-hidden />
-          </button>
-        )}
-        <span className="font-medium">{t(`links.${role}`)}</span>
-      </div>
+      <Heading kind={role} onBack={onBack} />
       <input
         autoFocus
         value={query}

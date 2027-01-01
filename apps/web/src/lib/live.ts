@@ -38,6 +38,7 @@ type LiveEvent =
   | { type: "notices" }
   | { type: "watching"; pageId: string }
   | { type: "files"; pageId: string }
+  | { type: "web-links"; pageId: string }
   | { type: "annotations"; attachmentId: string }
   | { type: "plugin"; pluginId: string; data: unknown };
 
@@ -287,6 +288,8 @@ export function useLiveEvents(signedIn: boolean, accountId?: string) {
         void reread(qc, watchKey(event.pageId));
         void reread(qc, keys.page(event.pageId));
       } else if (event.type === "files") void reread(qc, pageFilesKey(event.pageId));
+      // They come with the row.
+      else if (event.type === "web-links") void reread(qc, ["database-row", event.pageId]);
       // Annotations of a file changed: a reader showing it asks for what changed since its cursor (reader/annotations.ts).
       else if (event.type === "annotations")
         void Promise.all([

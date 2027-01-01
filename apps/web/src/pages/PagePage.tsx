@@ -95,6 +95,7 @@ import { hasSplitRoom, openInSidePane, usePane, usePaneNarrow } from "../lib/pan
 import { saveSoon, useEditedText } from "../lib/editedText";
 import { readMark } from "../lib/reads";
 import { usePageInference } from "../text-inference/usePageInference";
+import { useAddWebLink } from "../database/AddWebLink";
 import { useArrangePage } from "../database/ArrangeItem";
 
 /** A page, by the id in the address (or the one given, for the home page). */
@@ -188,6 +189,7 @@ function PageView({ page, opened }: { page: PageDetail; opened: number }) {
   const root = useRef<HTMLDivElement>(null);
   const inference = usePageInference(page, menu, () => setMenu(null));
   const arrange = useArrangePage(page, () => setMenu(null));
+  const webLink = useAddWebLink(page, menu, () => setMenu(null));
   const [empty, setEmpty] = useState(false);
   const [blank, setBlank] = useState(false);
   const reportEmpty = useCallback((empty: boolean, blank: boolean) => {
@@ -648,6 +650,7 @@ function PageView({ page, opened }: { page: PageDetail; opened: number }) {
               </div>
             </div>
           )}
+          {webLink.item}
           {arrange.item}
           {documentBody && canWrite && page.kind === "page" && !page.home && (
             <label className="flex cursor-pointer items-center justify-between gap-2 rounded px-2 py-1.5 hover:bg-neutral-100 dark:hover:bg-neutral-800">
@@ -740,6 +743,7 @@ function PageView({ page, opened }: { page: PageDetail; opened: number }) {
       {printing && <PrintDialog allowed={canReleaseContent} onClose={() => setPrinting(false)} />}
       {inference.dialog}
       {arrange.dialog}
+      {webLink.dialog(contents.placesLinks)}
     </div>
   );
 }

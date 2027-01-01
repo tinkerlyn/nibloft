@@ -12,6 +12,7 @@ export { WhatsNewDialog } from "./components/WhatsNew";
 export { ArrangePage } from "./database/ArrangePage";
 export { AutomationsDialog } from "./database/Automations";
 export { LinkItem } from "./database/LinkItem";
+export { AddWebLink, WebLinkName } from "./database/WebLinkForms";
 export { MoveCard } from "./database/MoveCard";
 // Small parts of a database's settings: loaded ahead with the dialogs, so that they open without a connection too.
 export { default as NumberPer } from "./database/NumberPer";
