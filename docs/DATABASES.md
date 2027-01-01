@@ -51,18 +51,37 @@ themselves aren't listed among the properties; tables show them as before.
   cancelled. Unless you choose one, it stays as it is.
 - People who can only read the database see the links without a way to change them. Links to rows that you can't open
   aren't shown, and nothing says that there are any.
-- **Web link**, last in the list of *Link item*, takes an address on the web: a ticket, a pull request, a source. See [Web links](#web-links).
-- **On the iPad** the section is the same, in the place that the [arrangement of the page](#customising-the-page-of-a-row) gives it, and all of it works without a connection: links
+- **Page** and **Web link**, last in the list of *Link item*, take a page of Nibloft, such as a specification, or an address on the
+  web: a ticket, a pull request, a source. See [Pages](#pages) and [Web links](#web-links).
+- **On the iPad** the section is the same, without pages and web links so far, in the place that the
+  [arrangement of the page](#customising-the-page-of-a-row) gives it, and all of it works without a connection: links
   are added and removed, new items are made with their link, and both rows show it at once. A new item gets its key when it
   is sent. Without a connection, **Link item** finds the rows that are on the iPad and says so if there may be others. If the
   server refuses a change later, it is under "Changes not sent" with the reason.
 - "Organise rows" is in the **⋯** menu of the database there too. It needs the connection, because the server reads and
   writes the links of all rows, also of those in the trash.
 
+### Pages
+
+**⋯ › Add link to a page** on the page of any row takes a page: search for it by its title or key, and it stands in the section
+**Links**, under *Pages*, with its key and status if it is an item. The same works on an ordinary page, so a specification can
+link its items as well as an item its specification. The pages of a database and Home have no such section.
+
+- The page that you linked to shows this one under **Linked from**, with "Under its “Links”" below its title. The link is its own:
+  it stays when the text of either page changes. It is removed where it was added, with the cross beside it.
+- You can link any page, item or database that you can read. You need to be able to edit the page that gets the link, not the other
+  one. Two pages are linked once, whichever of the two it was added on. A page has 100 at most.
+- **Nobody sees a link to a page they can't read**, on either side: no title, no number, nothing that says there is one. Who gets the
+  access later sees the link then, and who loses it no longer. A page in the trash is not shown until it is restored; deleting it
+  for good removes its links.
+- Copies of a page, a database or a template don't take these links along, nor do exports. Public pages never show them. They
+  aren't in the item's activity, in search, or on the iPad yet.
+- On a locked page nobody adds or removes them. The page of a row template takes none.
+
 ### Web links
 
-**⋯ › Add web link** on the page of any row takes an address: paste it, and the row shows its title and the site it is on, in the
-section **Links**. It opens in a new tab.
+**⋯ › Add web link** on the page of any row, or of an ordinary page, takes an address: paste it, and the page shows its title
+and the site it is on, in the section **Links**. It opens in a new tab. What is said of a row here holds for an ordinary page too.
 
 - The title comes from the page itself, a moment after you added the link. If the page has none, needs a login or can't be
   reached from the internet, the address is shown. Nibloft reads the page once, when the link is added, never when somebody opens the row.
@@ -84,9 +103,9 @@ section **Links**. It opens in a new tab.
   100 for a row at most. A name and password in a pasted address are left out.
 - Copies of a row, a database or a template don't take web links along, nor do exports. A row in the trash keeps them.
 - Public pages never show them. They aren't on the page of a row template, in the row's activity, or on the iPad yet.
-- In databases with a kind of link the section is always there for who can edit the row, and *Link item* offers web links too. In
-  other databases it comes with the row's first web link, then has *Web link* for the next ones, and goes with the last. The
-  menu is the way to the first one.
+- In databases with a kind of link the section is always there for who can edit the row, and *Link item* offers pages and web
+  links too. In other databases, and on ordinary pages, it comes with the first page or web link, then has *Add link* for the next
+  ones, and goes with the last. The menu is the way to the first one.
 - If the section was taken off the page in *Customise page*, or the row hides its properties, a link added from the menu is kept and
   a message says that the page doesn't show it. It is there once the section is.
 

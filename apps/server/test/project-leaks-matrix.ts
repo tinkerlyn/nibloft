@@ -227,6 +227,17 @@ export const matrix: Line[] = [
       "DELETE /api/pages/:id/web-links/:linkId",
     ],
   },
+  {
+    place: "Pages linked to an item, and items linked to a page",
+    expected: {
+      ...page,
+      points: "only the readable ones, on both sides, and no number of others",
+      moved: "no",
+      writes: "add and remove in 1, to what they can read; else 404",
+      counts: "the most there can be: readable only",
+    },
+    routes: ["GET /api/pages/:id/page-links", "POST /api/pages/:id/page-links", "DELETE /api/pages/:id/page-links/:targetId"],
+  },
   // Nothing takes a wished key yet: the package that lets somebody ask for one (C1.6) refuses it.
   { place: "A page by the key of an item", expected: { ...page, writes: "a wished key: refused" }, routes: ["GET /api/items/by-key/:key"] },
   {

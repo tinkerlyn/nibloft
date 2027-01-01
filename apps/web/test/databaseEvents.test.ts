@@ -244,6 +244,29 @@ it("reads an item again when its web links changed, and no other", async () => {
   leave.forEach((stop) => stop());
 });
 
+it("reads the linked pages and web links of a page again when they changed, and all linked pages when a title may have", async () => {
+  const read = { pagesA: 0, pagesB: 0, webA: 0 };
+  const observe = (queryKey: string[], count: keyof typeof read) =>
+    new QueryObserver(qc, { queryKey, queryFn: async () => ({ links: [], read: ++read[count] }) }).subscribe(() => {});
+  const leave = [observe(["page-links", "a"], "pagesA"), observe(["page-links", "b"], "pagesB"), observe(["web-links", "a"], "webA")];
+  Stream.last.hello();
+  await pass(1000);
+  let before = { ...read };
+  const since = () => ({ pagesA: read.pagesA - before.pagesA, pagesB: read.pagesB - before.pagesB, webA: read.webA - before.webA });
+  Stream.last.tell("page-links", "a");
+  await pass(1000);
+  expect(since()).toEqual({ pagesA: 1, pagesB: 0, webA: 0 });
+  before = { ...read };
+  Stream.last.tell("web-links", "a");
+  await pass(1000);
+  expect(since()).toEqual({ pagesA: 0, pagesB: 0, webA: 1 });
+  before = { ...read };
+  Stream.last.tell("database", "db", { edits: [] });
+  await pass(1000);
+  expect(since()).toEqual({ pagesA: 1, pagesB: 1, webA: 0 });
+  leave.forEach((stop) => stop());
+});
+
 it("keeps a part of the arrangement by row, and the whole once for all rows", async () => {
   const document = { format: 1, layouts: [], properties: {} };
   const asked: string[] = [];

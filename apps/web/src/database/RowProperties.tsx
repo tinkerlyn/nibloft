@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from "react";
+import { useQuery } from "@tanstack/react-query";
 import type { DatabaseProperty } from "@nibloft/shared";
 import { linkedIds } from "@nibloft/shared/link-kinds";
 import { isPropertiesSection, layoutSections, shownTabs } from "@nibloft/shared/page-arrangement";
@@ -7,6 +8,7 @@ import { ALL_PROPERTIES, isDrawn, STANDARD_DOCUMENT } from "../components/Layout
 import { pluginPrints, type PluginSection } from "../components/PluginSections";
 import { PropertyIcon } from "./icons";
 import { PinnedProperties } from "./PinnedProperties";
+import { pageLinksQuery } from "./pageLinks";
 import { HiddenProperties, PropertySections } from "./PropertySections";
 import { t } from "@nibloft/shared";
 import { ReadState } from "./ReadState";
@@ -51,7 +53,11 @@ export function useRowContents(row: RowPage, layout: PresentationLayout, locked 
   // In the database's order: an element that changes its place loses the focus.
   const hidden = data?.properties.filter(({ id }) => below.has(id)) ?? [];
   const listed = data?.properties.filter(row.shows) ?? [];
-  const hasLinks = !!data && (!!data.webLinks || (!!data.links && ((addsLinks(data) && !locked) || linkedIds(data.properties, data.row.values).length > 0)));
+  // Asked for along with the row, not after it: the section is there at once.
+  const pages = useQuery({ ...pageLinksQuery(row.rowId), enabled: !!row.databaseId && !row.off }).data?.links;
+  const hasLinks =
+    !!data &&
+    (!!data.webLinks || !!pages?.length || (!!data.links && ((addsLinks(data) && !locked) || linkedIds(data.properties, data.row.values).length > 0)));
 
   const lists = layoutSections(layout).filter(isPropertiesSection);
   const more = filled ? filled.some(({ id }) => id === null) : listed.length > 0;

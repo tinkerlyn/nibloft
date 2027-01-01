@@ -190,6 +190,14 @@ it("has the web links of an item in a database without kinds of links, and no se
   };
   expect(html([{ id: "w", url: "https://example.com/a", title: "Plan" }])).toMatch(/data-links="true".*data-web-link="w".*Plan/);
   expect(html()).not.toContain("data-links");
+  // The same with a page that somebody added.
+  qc.setQueryData(["page-links", "r"], {
+    links: [{ id: "spec", title: "Spec", icon: null, kind: "page", pageType: "document" }],
+    linkedFrom: [],
+    canEdit: false,
+  });
+  expect(html()).toMatch(/data-links="true".*data-page-link="spec".*Spec/);
+  qc.removeQueries({ queryKey: ["page-links", "r"] });
 });
 
 it("shows the section “Links” with an item's first web link, until its last is removed, and knows when a page has no place for it", async () => {

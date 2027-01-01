@@ -1,7 +1,7 @@
 import { useState } from "react";
-import type { QueryClient } from "@tanstack/react-query";
+import { queryOptions, type QueryClient } from "@tanstack/react-query";
 import { Globe, Pencil, X } from "lucide-react";
-import { dateTimeFormat, displayHref, t, type WebLink, type WebLinkState, type WebLinkTone } from "@nibloft/shared";
+import { dateTimeFormat, displayHref, t, type WebLink, type WebLinks, type WebLinkState, type WebLinkTone } from "@nibloft/shared";
 import { WebLinkName } from "../components/LateDialogs";
 import { toastError } from "../components/Toasts";
 import { api } from "../lib/api";
@@ -10,7 +10,11 @@ import { rowKey, type RowData } from "./hooks";
 /** Without a title, its address. */
 export const webLinkName = ({ title, url }: WebLink) => title ?? `${displayHref(url)}${new URL(url).hash}`;
 
-/** The changes of an item's web links. Each shows at once; then the row is read again, for what others changed. */
+/** Those of a page that is no row: a row's come with the row. */
+export const webLinksKey = (pageId: string) => ["web-links", pageId] as const;
+export const webLinksQuery = (pageId: string) => queryOptions({ queryKey: webLinksKey(pageId), queryFn: () => api<WebLinks>(`/pages/${pageId}/web-links`) });
+
+/** The changes of a page's web links. Each shows at once; then they are read again, for what others changed. */
 export function webLinkChanges(qc: QueryClient, rowId: string) {
   const path = `/pages/${rowId}/web-links`;
   const show = (edit: (links: WebLink[]) => WebLink[]) => {
@@ -19,7 +23,9 @@ export function webLinkChanges(qc: QueryClient, rowId: string) {
       const webLinks = edit(d.webLinks ?? []);
       return { ...d, webLinks: webLinks.length ? webLinks : undefined };
     });
+    qc.setQueryData<WebLinks>(webLinksKey(rowId), (d) => d && { ...d, links: edit(d.links) });
     void qc.invalidateQueries({ queryKey: rowKey(rowId) });
+    void qc.invalidateQueries({ queryKey: webLinksKey(rowId) });
   };
   return {
     add: async (url: string) => {
@@ -77,7 +83,7 @@ function LinkState({ label, tone, at }: WebLinkState) {
 const iconButton = "shrink-0 rounded p-1 text-neutral-400 hover:bg-neutral-200 hover:text-neutral-800 dark:hover:bg-neutral-700 dark:hover:text-neutral-200";
 
 /**
- * The web links of an item, in its section "Links". The host is always said, as a title can claim anything; only on a phone it makes room
+ * The web links of a page, in its section "Links". The host is always said, as a title can claim anything; only on a phone it makes room
  * for a state, which comes from a provider that knows the address.
  */
 export function WebLinkGroup({ links, onRemove, onRename }: Props) {

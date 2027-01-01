@@ -1022,9 +1022,25 @@ tokens. They aren't open to devices yet (C12.5), nor in the device's copy of a d
 - *They come with the row*, as `webLinks` beside it, so that the page needs no request more. The event `web-links` names the page, goes to the people
   who can read it, and has their open page read the row again. Its trigger looks at the title, the name, the kind, the state, and a date that was over a day old.
 - *The section "Links" comes with the first one* in a database without a kind of link; layouts say nothing of it, as their `links` section
-  is stored in every database. "Add web link" in the page's menu (`useAddWebLink`) is the way to the first.
+  is stored in every database. "Add web link" in the page's menu (`useAddLinks`) is the way to the first. An ordinary page has
+  the section too (`PageSectionLinks`), and asks `GET …/web-links` for it.
 - *Nothing copies them*: of two items with one pull request both would follow it. No public answer, export or MCP tool has them.
 - *Not in the change record.* It knows cells, making and trashing, and a deleted comment; a web link is none of these.
+
+**The pages linked to a page** (C12.3): `added-links.ts`, table `page_links`, routes under `/api/pages/:id/page-links`, for the
+browser and API tokens. They aren't open to devices yet (C12.5), nor in the device's copy of a database. Not to be confused with
+the links in a text (`page-links.ts`, table `links`).
+
+- *One row for each pair*, on the page it was added to (`page_id`): that page has it under "Links", the other one (`target_id`)
+  under "Linked from". The same pair the other way round is refused, in `addPageLink`; only the same way round is a key of the table.
+- *Access* is the role on both ends. Reading asks for the ends one by one (`pageReader`), so a page that somebody can't read, or one
+  in the trash, is in no list and in no count. Adding and removing need editor on the holder and viewer on the other, and every
+  refusal is the 404 of a page that isn't there, before anything is said about the other page. The limit of 100 counts only what the
+  person adding can read.
+- *Live.* The event `page-links` names one end and goes to the people who can read both; the other end gets one of its own. A new
+  title, trashing and moving are told by the events for those, after which the web asks again.
+- *Nothing copies them*: duplicates, templates, exports, the backup of a space, public answers and MCP are without them.
+- *Not in the change record*, as web links: it knows cells, making and trashing, and a deleted comment.
 
 **The files of a page** (C4.5): `GET /api/pages/:id/attachments` gives what is attached to a page (`page-files.ts`), for the browser,
 devices and API tokens; `PATCH` and `DELETE /api/pages/:id/attachments/:fileId` rename and delete one, for the browser and devices.

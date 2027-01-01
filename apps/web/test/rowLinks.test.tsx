@@ -1,4 +1,13 @@
-import { writtenCell, type CellInput, type CellValue, type DatabaseProperty, type DatabaseRow, type WebLink } from "@nibloft/shared";
+import {
+  writtenCell,
+  type CellInput,
+  type CellValue,
+  type DatabaseProperty,
+  type DatabaseRow,
+  type PageLinkEntry,
+  type PageLinks,
+  type WebLink,
+} from "@nibloft/shared";
 import { linkedIds, linkedRowOf, LINK_SECTION } from "@nibloft/shared/link-kinds";
 import { LINK_ROLES, type LinkRole } from "@nibloft/shared/property-meanings";
 import { MutationObserver, QueryClient } from "@tanstack/react-query";
@@ -76,7 +85,7 @@ vi.mock("../src/components/ui", () => ({
   Modal: ({ title, children }: { title: string; children: unknown }) => <section aria-label={title}>{children as string}</section>,
 }));
 vi.mock("../src/database/Popover", () => ({ Popover: ({ children }: { children: unknown }) => <aside>{children as string}</aside> }));
-vi.mock("../src/lib/icons", () => ({ RowGlyph: () => null, isTypedBody: () => false }));
+vi.mock("../src/lib/icons", () => ({ PageGlyph: () => null, RowGlyph: () => null, isTypedBody: () => false }));
 
 const column = (id: string, type: DatabaseProperty["type"], config: DatabaseProperty["config"] = {}): DatabaseProperty => ({
   id,
@@ -595,7 +604,7 @@ it("offers the kinds that are switched on, and stays away where there is none", 
   properties = [...all.filter(({ config }) => !config.role), link("related")];
   await visit("me");
   await press(labelled("Link item"));
-  expect(findAll(items, having("data-kind")).map((el) => el.props["data-kind"])).toEqual(["related", "web"]);
+  expect(findAll(items, having("data-kind")).map((el) => el.props["data-kind"])).toEqual(["related", "page", "web"]);
   properties = all.filter(({ config }) => !config.role);
   await visit("me");
   world.qc.setQueryData<RowData>(rowKey("me"), ({ links: _none, ...rest }: any) => rest);
@@ -835,7 +844,7 @@ describe("web links", () => {
     await show();
     web = [{ id: "w1", url: SITE, title: "Fix the login" }];
     await show();
-    expect([lines(), buttons()[0]]).toEqual([["Fix the loginexample.com"], "Web link"]);
+    expect([lines(), buttons()[0]]).toEqual([["Fix the loginexample.com"], "Add link"]);
     kinds = true;
     web = [];
     template = true;
@@ -847,8 +856,91 @@ describe("web links", () => {
   it("can be added by somebody who may edit the item but none of the links to others", async () => {
     editable = false;
     await show();
-    await press(labelled("Web link"));
+    await press(labelled("Add link"));
+    await press(must(items, having("data-kind", "web"), "Web link"));
     await send(SITE);
     expect(lines()).toEqual(["example.com/pulls/41#top"]);
+  });
+});
+
+describe("pages linked", () => {
+  const spec = { id: "spec", title: "Specification", icon: null, kind: "page", pageType: "document" } as PageLinkEntry;
+  const ticket = {
+    id: "other-item",
+    title: "Older ticket",
+    icon: null,
+    kind: "row",
+    pageType: "document",
+    item: { databaseId: "bugs", key: "BUG-7" },
+  } as PageLinkEntry;
+  let pages: PageLinks;
+  let sent: unknown[];
+
+  beforeEach(() => {
+    pages = { links: [], linkedFrom: [], canEdit: true };
+    sent = [];
+    const rowsOnly = world.get;
+    world.get = (path, { method, body } = {}) => {
+      if (path.startsWith("/search?"))
+        return { results: [spec, ticket, { ...spec, id: "me" }, { ...spec, id: "f", file: { attachmentId: "x" } }].map((one) => ({ ...one, path: [] })) };
+      if (!path.includes("/page-links")) return path.includes("/rows/search") ? rowsOnly(path) : whole();
+      if (!method) return structuredClone(pages);
+      sent.push([method, path, body]);
+      if (method === "DELETE") {
+        pages.links = pages.links.filter(({ id }) => id !== path.split("/")[4]);
+        return { ok: true };
+      }
+      const link = body.pageId === "spec" ? spec : ticket;
+      pages.links = [...pages.links, link];
+      return { link };
+    };
+  });
+  const whole = () => {
+    const { row, links } = answer(here);
+    return { row, links, properties, role: "editor", people: {}, related: {}, rollupTargets: {} };
+  };
+  const show = async () => {
+    here = "me";
+    forget();
+    world.qc = new QueryClient();
+    world.qc.setQueryDefaults(rowKey(here), { queryFn: async () => whole() });
+    world.qc.setQueryData(rowKey(here), whole() as unknown as RowData);
+    await settle();
+  };
+  const lines = () => findAll(items, having("data-page-link")).map((line) => text(must(line.children, (el) => el.tag === "a", "link")));
+  const button = (label: string) => must(items, (el) => el.tag === "button" && (el.props["aria-label"] ?? text(el).trim()) === label, label);
+
+  it("are found by the search, added, listed with their key, and removed", async () => {
+    await show();
+    await press(button("Link item"));
+    await press(must(items, having("data-kind", "page"), "Page"));
+    expect(field().props["aria-label"]).toBe("Search for a page…");
+    await search("spec");
+    // Neither the item itself nor a file.
+    expect(targets()).toEqual(["spec", "other-item"]);
+    await key("Enter");
+    expect(sent).toEqual([["POST", "/pages/me/page-links", { pageId: "spec" }]]);
+    expect([dialog(), lines(), said()]).toEqual([undefined, ["Specification"], "Linked: Specification (Page)"]);
+
+    await press(button("Link item"));
+    await press(must(items, having("data-kind", "page"), "Page"));
+    await search("o");
+    expect(targets()).toEqual(["other-item"]);
+    await key("Enter");
+    expect(lines()).toEqual(["Specification", "BUG-7Older ticket"]);
+
+    await press(button("Remove link: BUG-7 Older ticket (Page)"));
+    expect([sent.at(-1), lines(), said()]).toEqual([
+      ["DELETE", "/pages/me/page-links/other-item", undefined],
+      ["Specification"],
+      "Link removed: BUG-7 Older ticket (Page)",
+    ]);
+  });
+
+  it("are shown without controls on a locked item", async () => {
+    pages.links = [spec];
+    locked = true;
+    await show();
+    expect([lines(), findAll(items, (el) => el.tag === "button").length]).toEqual([["Specification"], 0]);
   });
 });

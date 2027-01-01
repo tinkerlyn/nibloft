@@ -1,8 +1,8 @@
 import { useRef, useState, type HTMLAttributes, type ReactNode } from "react";
 import { Link } from "react-router-dom";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Ban, Check, Plus, X } from "lucide-react";
-import { atLeast, MAX_LINKED_ROWS, statusGroupOf, subItemProps, t, type WebLink } from "@nibloft/shared";
+import { atLeast, MAX_LINKED_ROWS, statusGroupOf, subItemProps, t, type PageLinkEntry, type WebLink } from "@nibloft/shared";
 import {
   closingOptions,
   linkedRowOf,
@@ -22,6 +22,9 @@ import { pageTitle } from "../lib/tree";
 import { keyedTitle } from "./blocked";
 import { cellMutation, dbKey, nameChosen, rowKey, type RowData } from "./hooks";
 import { OptionChip } from "./OptionPicker";
+import { leaveLink } from "./leaveLink";
+import { PageLinkGroup, pageLinkName } from "./PageLinkGroup";
+import { pageLinkChanges, pageLinksQuery } from "./pageLinks";
 import { projectOf } from "./rowRights";
 import { WebLinkGroup, webLinkChanges, webLinkName } from "./WebLinks";
 
@@ -30,18 +33,20 @@ export interface LinkActions {
   link: (role: LinkRole, row: LinkedRow, status: string | null) => Promise<unknown>;
   create: (role: LinkRole, title: string, status: string | null) => Promise<unknown>;
   /** Left out where there can be none. */
+  addPage?: (targetId: string) => Promise<unknown>;
   addWeb?: (url: string) => Promise<unknown>;
 }
-/** A kind of link, or a web link. */
-export type LinkChoice = LinkRole | "web";
+/** A kind of link, a page, or a web link. */
+export type LinkChoice = LinkRole | "page" | "web";
 
-/** Whether somebody can add to the section: items take a right to edit those as well, web links only this one. */
+/** Whether somebody can add to the section: items take a right to edit those as well, pages and web links only this one. */
 export const addsLinks = ({ links, role }: RowData) => !!links?.editable || atLeast(role, "editor");
 
 /**
- * The section "Links" of an item: one group for each kind of link that has some, its web links, and "Link item". Only in
- * databases where a kind is switched on, and for items that have web links. It shows what the server sent beside the row
- * (`RowLinks`), and says nothing of links to items that this person can't read. A row template can be linked with rows, but no new row with it: the server knows it as no row.
+ * The section "Links" of an item: one group for each kind of link that has some, its pages, its web links, and "Link item".
+ * Only in databases where a kind is switched on, and for items that have a page or a web link. It shows what the server sent
+ * beside the row (`RowLinks`) and the pages linked to it (`page-links`), and says nothing of links to items or pages that this
+ * person can't read. A row template can be linked with rows, but no new row with it: the server knows it as no row.
  */
 export function RowLinks({
   databaseId,
@@ -64,7 +69,8 @@ export function RowLinks({
   const section = useRef<HTMLElement>(null);
   const linkButton = useRef<HTMLButtonElement>(null);
   const { row, properties, related, links = { rows: [], editable: false }, webLinks = [] } = data;
-  if (!data.links && !webLinks.length) return null;
+  const pages = useQuery(pageLinksQuery(row.id)).data?.links ?? [];
+  if (!data.links && !webLinks.length && !pages.length) return null;
 
   // One added without a connection is known by its title alone until the server answers.
   const sent = new Set(links.rows.map(({ id }) => id));
@@ -77,9 +83,9 @@ export function RowLinks({
   const project = data.createIn && projectOf(data, row);
   const shown = groups.filter(({ rows }) => rows.length);
   // With a template they would go into no row made from it.
-  const editsWeb = atLeast(data.role, "editor") && !locked;
-  const addsWeb = editsWeb && !template;
-  if (!shown.length && !webLinks.length && !editable && !addsWeb) return null;
+  const editsOwn = atLeast(data.role, "editor") && !locked;
+  const addsOwn = editsOwn && !template;
+  if (!shown.length && !webLinks.length && !pages.length && !editable && !addsOwn) return null;
   const offered = editable ? groups : [];
   const waiting = groups.find(({ role }) => role === "blockedBy")?.rows.filter(({ holdsUp }) => holdsUp) ?? [];
   const ids = (role: LinkRole) => {
@@ -94,8 +100,13 @@ export function RowLinks({
   };
   const web = webLinkChanges(qc, row.id);
   const sayWeb = (key: "links.linked" | "links.removed", link: WebLink) => setSaid(t(key, { name: webLinkName(link), kind: t("links.web") }));
+  const page = pageLinkChanges(qc, row.id);
+  const sayPage = (key: "links.linked" | "links.removed", link: PageLinkEntry) => setSaid(t(key, { name: pageLinkName(link), kind: t("links.page") }));
   const actions: LinkActions = {
-    ...(addsWeb && { addWeb: async (url: string) => sayWeb("links.linked", await web.add(url)) }),
+    ...(addsOwn && {
+      addPage: async (targetId: string) => sayPage("links.linked", await page.add(targetId)),
+      addWeb: async (url: string) => sayWeb("links.linked", await web.add(url)),
+    }),
     link: async (role, target, status) => {
       const { column } = ids(role);
       nameChosen(qc, databaseId, row.id, databaseId, target);
@@ -124,12 +135,7 @@ export function RowLinks({
       void qc.invalidateQueries({ queryKey: rowKey(row.id) });
     },
   };
-  /** The focus goes on to the next link, or back to the button when it was the last. */
-  const leave = (link: string) => {
-    const buttons = [...(section.current?.querySelectorAll<HTMLElement>("[data-unlink]") ?? [])];
-    const at = buttons.findIndex((el) => el.dataset.unlink === link);
-    (buttons[at + 1] ?? buttons[at - 1] ?? linkButton.current)?.focus();
-  };
+  const leave = (link: string) => leaveLink(section.current, link, linkButton.current);
   const remove = (group: LinkGroup, target: LinkedRow) => {
     leave(`${group.role}-${target.id}`);
     setSaid(t("links.removed", { name: keyedTitle(target), kind: t(`links.${group.role}`) }));
@@ -139,6 +145,11 @@ export function RowLinks({
     leave(`web-${link.id}`);
     sayWeb("links.removed", link);
     void web.remove(link.id).catch(() => setSaid(""));
+  };
+  const removePage = (link: PageLinkEntry) => {
+    leave(`page-${link.id}`);
+    sayPage("links.removed", link);
+    void page.remove(link.id).catch(() => setSaid(""));
   };
   const close = () => {
     open?.from.focus();
@@ -166,17 +177,17 @@ export function RowLinks({
       )}
       <div className="flex min-h-8 items-center justify-between gap-2">
         <h2 className="font-medium text-neutral-500">{t("links.title")}</h2>
-        {(editable || addsWeb) && (
+        {(editable || addsOwn) && (
           <button
             ref={linkButton}
             type="button"
             aria-haspopup="dialog"
             aria-expanded={!!open}
-            onClick={add(offered.length ? null : "web")}
+            onClick={add(null)}
             data-print-hide
             className="flex items-center gap-1 rounded px-2 py-1 text-neutral-500 hover:bg-neutral-100 hover:text-neutral-800 aria-expanded:bg-neutral-100 dark:hover:bg-neutral-800 dark:hover:text-neutral-200 dark:aria-expanded:bg-neutral-800"
           >
-            <Plus size={14} aria-hidden /> {t(offered.length ? "links.add" : "links.web")}
+            <Plus size={14} aria-hidden /> {t(offered.length ? "links.add" : "links.addLink")}
           </button>
         )}
       </div>
@@ -198,7 +209,8 @@ export function RowLinks({
           )}
         </Group>
       ))}
-      {webLinks.length > 0 && <WebLinkGroup links={webLinks} {...(editsWeb && { onRemove: removeWeb, onRename: web.rename })} />}
+      {pages.length > 0 && <PageLinkGroup links={pages} {...(editsOwn && { onRemove: removePage })} />}
+      {webLinks.length > 0 && <WebLinkGroup links={webLinks} {...(editsOwn && { onRemove: removeWeb, onRename: web.rename })} />}
       {open && (
         <LinkItem
           databaseId={databaseId}

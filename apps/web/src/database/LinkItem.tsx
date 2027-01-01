@@ -11,6 +11,7 @@ import { RowGlyph } from "../lib/icons";
 import { pageTitle } from "../lib/tree";
 import { keyedTitle } from "./blocked";
 import { OptionChip } from "./OptionPicker";
+import { PageLinkForm } from "./PageLinkForms";
 import { Popover } from "./Popover";
 import type { LinkActions, LinkChoice } from "./RowLinks";
 import { rowsToLink, useSettled } from "./rowSearch";
@@ -24,6 +25,7 @@ const ICONS = {
   related: Waypoints,
   parent: CornerLeftUp,
   children: CornerDownRight,
+  page: FileText,
   web: Globe,
 } satisfies Record<LinkChoice, unknown>;
 const line = "flex w-full items-center gap-2 rounded px-2 py-1.5 text-left";
@@ -48,32 +50,76 @@ interface Props {
   onClose: () => void;
 }
 
-/** "Link item": a kind, then an item found by its key or title, or a new one. Or the address of a web link. */
+/** "Link item": a kind, then an item found by its key or title, or a new one. Or a page, or the address of a web link. */
 export function LinkItem({ first, groups, ...rest }: Props) {
   const [role, setRole] = useState(first);
   const group = groups.find((one) => one.role === role);
-  const { addWeb } = rest.actions;
-  const choices: LinkChoice[] = [...groups.map((one) => one.role), ...(addWeb ? (["web"] as const) : [])];
+  const choices: LinkChoice[] = [...groups.map((one) => one.role), ...others(rest.actions)];
   const onBack = first ? undefined : () => setRole(null);
+  const title = groups.length ? t("links.add") : t("links.addLink");
   return (
     <Popover anchor={rest.anchor} onClose={rest.onClose} width={380} align={first ? "start" : "end"}>
-      <div role="dialog" aria-label={role ? t("links.addKind", { kind: t(`links.${role}`) }) : t("links.add")} data-link-item>
+      <div role="dialog" aria-label={role ? nameOf(role) : title} data-link-item>
         {group ? (
           <Target key={group.role} group={group} onBack={onBack} {...rest} />
-        ) : role === "web" && addWeb ? (
-          <>
-            <Heading kind="web" onBack={onBack} />
-            <WebLinkForm onAdd={addWeb} onClose={rest.onClose} />
-          </>
+        ) : role === "page" || role === "web" ? (
+          <Other kind={role} pageId={rest.rowId} actions={rest.actions} onBack={onBack} onClose={rest.onClose} />
         ) : (
-          <Kinds choices={choices} onChoose={setRole} />
+          <Kinds label={title} choices={choices} onChoose={setRole} />
         )}
       </div>
     </Popover>
   );
 }
 
-function Kinds({ choices, onChoose }: { choices: LinkChoice[]; onChoose: (role: LinkChoice) => void }) {
+/** "Add link" of a page that is no item: another page, or the address of a web link. */
+export function AddLink({ pageId, anchor, actions, onClose }: { pageId: string; anchor: HTMLElement; actions: OtherActions; onClose: () => void }) {
+  const [kind, setKind] = useState<"page" | "web" | null>(null);
+  return (
+    <Popover anchor={anchor} onClose={onClose} width={380} align="end">
+      <div role="dialog" aria-label={kind ? nameOf(kind) : t("links.addLink")} data-link-item>
+        {kind ? (
+          <Other kind={kind} pageId={pageId} actions={actions} onBack={() => setKind(null)} onClose={onClose} />
+        ) : (
+          <Kinds label={t("links.addLink")} choices={others(actions)} onChoose={(chosen) => setKind(chosen as "page" | "web")} />
+        )}
+      </div>
+    </Popover>
+  );
+}
+
+type OtherActions = Pick<LinkActions, "addPage" | "addWeb">;
+const others = ({ addPage, addWeb }: OtherActions): ("page" | "web")[] => [...(addPage ? (["page"] as const) : []), ...(addWeb ? (["web"] as const) : [])];
+const nameOf = (role: LinkChoice) =>
+  role === "page" ? t("links.pageAdd") : role === "web" ? t("links.webAdd") : t("links.addKind", { kind: t(`links.${role}`) });
+
+/** What isn't a link between items. */
+function Other({
+  kind,
+  pageId,
+  actions,
+  onBack,
+  onClose,
+}: {
+  kind: "page" | "web";
+  pageId: string;
+  actions: OtherActions;
+  onBack?: () => void;
+  onClose: () => void;
+}) {
+  return (
+    <>
+      <Heading kind={kind} onBack={onBack} />
+      {kind === "page" ? (
+        <PageLinkForm pageId={pageId} onAdd={actions.addPage!} onClose={onClose} />
+      ) : (
+        <WebLinkForm onAdd={actions.addWeb!} onClose={onClose} />
+      )}
+    </>
+  );
+}
+
+function Kinds({ label, choices, onChoose }: { label: string; choices: LinkChoice[]; onChoose: (role: LinkChoice) => void }) {
   const list = useRef<HTMLDivElement>(null);
   const onKeyDown = (event: KeyboardEvent) => {
     const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
@@ -84,7 +130,7 @@ function Kinds({ choices, onChoose }: { choices: LinkChoice[]; onChoose: (role: 
     items[(at + step + items.length) % items.length]?.focus();
   };
   return (
-    <div ref={list} role="group" aria-label={t("links.add")} onKeyDown={onKeyDown}>
+    <div ref={list} role="group" aria-label={label} onKeyDown={onKeyDown}>
       {choices.map((role, i) => {
         const Icon = ICONS[role];
         return (

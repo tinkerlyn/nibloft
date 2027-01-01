@@ -1432,6 +1432,30 @@ export const externalLinks = sqliteTable(
   ],
 );
 
+/**
+ * Pages in the section "Links" of a page (added-links.ts), beside the links in its text, which come and go with the words.
+ * `page_id` is the page that has the link there, `target_id` the one it leads to; a pair is in it once, whichever way round.
+ * They go with either page, and into no copy of one.
+ */
+export const pageLinks = sqliteTable(
+  "page_links",
+  {
+    pageId: text("page_id")
+      .notNull()
+      .references(() => pages.id, { onDelete: "cascade" }),
+    targetId: text("target_id")
+      .notNull()
+      .references(() => pages.id, { onDelete: "cascade" }),
+    createdBy: text("created_by").references(() => users.id, { onDelete: "set null" }),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.pageId, t.targetId] }),
+    index("page_links_target").on(t.targetId),
+    check("page_links_two_pages", sql`${t.pageId} <> ${t.targetId}`),
+  ],
+);
+
 /** What is left of a link when its provider may say nothing more of it: the address, and the name that somebody gave it. */
 export const PLAIN_LINK = { provider: null, reference: null, title: null, kind: null, state: null, data: null, checkedAt: null, refreshAt: null };
 

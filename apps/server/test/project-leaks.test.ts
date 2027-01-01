@@ -1563,6 +1563,126 @@ describe.each([
     }
   });
 
+  describe(line("Pages linked to an item, and items linked to a page"), () => {
+    const at = (id: string, target = "") => `/api/pages/${id}/page-links${target && `/${target}`}`;
+    const says = ({ statusCode, body }: LightMyRequestResponse) => [statusCode, body];
+    const shown = (answer: { links: { id: string }[]; linkedFrom: { id: string }[] }) => [
+      answer.links.map(({ id }) => id),
+      answer.linkedFrom.map(({ id }) => id),
+    ];
+
+    it("show only what can be read at both ends, and are added and removed only between such pages", async () => {
+      const { page, client } = tracker;
+      // Pages of the space that only the owner has.
+      const secretPage = ok(
+        await client.O.post("/api/pages", { workspaceId: ok(await client.O.get(`/api/pages/${page.inA}`)).page.workspaceId, title: `${SECRET} spec` }),
+      ).page.id as string;
+      const made: [string, string][] = [];
+      const put = async (id: string, target: string) => {
+        ok(await client.O.post(at(id), { pageId: target }));
+        made.push([id, target]);
+      };
+      await put(page.inA, page.plain);
+      await put(page.inA, page.inB);
+      await put(page.inA, secretPage);
+      await put(page.none, page.inA);
+      await put(page.alone, page.inA);
+      await put(page.inB, page.alone);
+      try {
+        for (const account of partial) {
+          const reader = searched(tracker, account);
+          const may = ["E", "H", "S"].includes(account);
+          const inProject = account !== "S";
+          expect(ok(await reader.get(at(page.alone))), account).toEqual(
+            inProject
+              ? { links: [expect.objectContaining({ id: page.inA })], linkedFrom: [], canEdit: may }
+              : // Nothing says that there are two links.
+                { links: [], linkedFrom: [], canEdit: true },
+          );
+          if (inProject) {
+            const answer = ok(await reader.get(at(page.inA)));
+            expect(shown(answer), account).toEqual([[page.plain], [page.alone]]);
+            expect(answer.canEdit, account).toBe(may);
+            expect(shown(ok(await reader.get(at(page.plain)))), account).toEqual([[], [page.inA]]);
+          }
+          // Of a page that they can't read, nothing is said: as of one that doesn't exist.
+          const unknown = randomUUID();
+          const holder = inProject ? page.inA : page.alone;
+          const tried = async (target: string) => [await reader.post(at(holder), { pageId: target }), await reader.delete(at(holder, target))].map(says);
+          const absent = await tried(unknown);
+          expect(
+            absent.map(([status]) => status),
+            account,
+          ).toEqual([404, 404]);
+          for (const target of [page.inB, page.none, secretPage]) expect(await tried(target), `${account}: ${target}`).toEqual(absent);
+          for (const id of [page.inB, page.none, secretPage, ...(inProject ? [] : [page.inA])]) {
+            const answers = [await reader.get(at(id)), await reader.post(at(id), { pageId: holder }), await reader.delete(at(id, holder))].map(says);
+            const invented = [await reader.get(at(unknown)), await reader.post(at(unknown), { pageId: holder }), await reader.delete(at(unknown, holder))].map(
+              says,
+            );
+            expect(
+              answers.map(([status]) => status),
+              account,
+            ).toEqual([404, 404, 404]);
+            expect(answers, account).toEqual(invented);
+          }
+        }
+        // Who may edit the items of A links them with what they can read, and takes that away again.
+        for (const account of ["E", "H"] as const) {
+          const writer = searched(tracker, account);
+          ok(await writer.post(at(page.plain), { pageId: page.alone }));
+          expect(shown(ok(await writer.get(at(page.alone)))), account).toEqual([[page.inA], [page.plain]]);
+          ok(await writer.delete(at(page.plain, page.alone)));
+          // The link to what they can't read stays, whatever they do.
+          expect((await writer.delete(at(page.inA, page.inB))).statusCode, account).toBe(404);
+        }
+        for (const account of ["G", "V"] as const) expect((await client[account].post(at(page.plain), { pageId: page.alone })).statusCode, account).toBe(404);
+        // T reads every item of the tracker, and nothing of the space beside it.
+        expect(shown(ok(await client.T.get(at(page.inA))))).toEqual([
+          [page.plain, page.inB],
+          [page.none, page.alone],
+        ]);
+        expect(shown(ok(await client.O.get(at(page.inA))))).toEqual([
+          [page.plain, page.inB, secretPage],
+          [page.none, page.alone],
+        ]);
+      } finally {
+        for (const [id, target] of made) ok(await client.O.delete(at(id, target)));
+        ok(await client.O.delete(`/api/pages/${secretPage}`));
+      }
+    });
+  });
+
+  it("tells of a changed link between pages only those who may read both", async () => {
+    const { page, client, ids } = tracker;
+    const told = new Map<Account, string[]>();
+    for (const account of [...partial, "T"] as const)
+      app.liveEvents.connect(ids[account], {
+        write: (chunk: string) => {
+          const event = JSON.parse(chunk.replace(/^data: /, "")) as { type: string; pageId: string };
+          if (event.type === "page-links") told.set(account, [...(told.get(account) ?? []), event.pageId]);
+        },
+        end() {},
+      } as unknown as ServerResponse);
+    for (const [id, target, readers] of [
+      [page.inA, page.plain, ["E", "G", "H", "T", "V"]],
+      [page.alone, page.inA, ["E", "G", "H", "T", "V"]],
+      [page.inA, page.inB, ["T"]],
+      [page.none, page.inA, ["T"]],
+    ] as const) {
+      app.liveEvents.flush();
+      told.clear();
+      ok(await client.O.post(`/api/pages/${id}/page-links`, { pageId: target }));
+      app.liveEvents.flush();
+      expect([...told.keys()].sort(), `${id} ${target}`).toEqual(readers);
+      expect(new Set([...told.values()].flat())).toEqual(new Set([id, target]));
+      told.clear();
+      ok(await client.O.delete(`/api/pages/${id}/page-links/${target}`));
+      app.liveEvents.flush();
+      expect([...told.keys()].sort()).toEqual(readers);
+    }
+  });
+
   describe(line("A page by the key of an item"), () => {
     const keyOf = (id: string, current = 1) =>
       app.db.$client

@@ -317,3 +317,5 @@ Newest last. Keep this list up to date with each significant change.
   fields that fit the chosen project and type, similar items named while the title is typed, and what is half written kept.
 - 2027-01-01: prepared, with nothing to see yet: what a feature for spaces does by itself. It can answer changes, do something
   regularly, finish work that was started, also after a restart, and tell people with notices that each can switch off by kind.
+- 2027-01-01: an item or an ordinary page can be linked to any page under "Links", such as a specification, which shows it under
+  "Linked from"; each only to those who can read both. Web links are on ordinary pages too.
