@@ -110,9 +110,32 @@ function expectRowsKept(before: Tables, after: Tables) {
     if (name === "__drizzle_migrations" || name === "_nibloft_mobile_migrations") expect(now, name).toEqual(expect.arrayContaining(rows));
     else if (before.get("database_presentations")?.length && Object.hasOwn(CHANGED, name))
       expect(without(now, CHANGED[name]!), name).toEqual(expect.arrayContaining(without(rows, CHANGED[name]!)));
-    // A table that was made anew counts on, but stands last in this list.
-    else if (name === "sqlite_sequence") expect(new Set(now), name).toEqual(new Set(rows));
-    else expect(now, name).toEqual(rows);
+    // The devices are told to look at the items in their lists again (0043): one entry for each after the old ones, and nothing else.
+    else if (name === "mobile_catalog_changes") {
+      const listed = new Set<unknown>(
+        ["page_permissions", "page_group_permissions", "favorites", "page_visits"].flatMap((table) => after.get(table)!.map((row) => row.page_id)),
+      );
+      for (const user of after.get("users")!) {
+        const target = JSON.parse(String(user.capture_target ?? "null")) as { pageId?: string } | null;
+        for (const id of [user.home_page_id, user.inbox_page_id, target?.pageId]) listed.add(id);
+      }
+      const entry = (row: Row) => [row.entity_id, row.entity, row.scope_id, row.parent_id, row.structural, row.deleted].join(" ");
+      const items = after.get("pages")!.filter((page) => page.kind === "row" && listed.has(page.id));
+      expect(items.length, name).toBeGreaterThan(0);
+      expect(now.slice(0, rows.length), name).toEqual(rows);
+      // None yet where the upgrade was broken off before 0043.
+      const told = after.get("_nibloft_mobile_migrations")!.some((one) => one.tag === "0043_s27_single_items");
+      expect(now.slice(rows.length).map(entry).sort(), name).toEqual(
+        (told ? items : [])
+          .map((page) => entry({ entity: "page", entity_id: page.id, scope_id: page.workspace_id, parent_id: page.parent_id, structural: 0, deleted: 0 }))
+          .sort(),
+      );
+    }
+    // A table that was made anew counts on, but stands last in this list. The entries above count on, too.
+    else if (name === "sqlite_sequence") {
+      const counted = (list: Row[]) => new Set(list.filter((row) => row.name !== "mobile_catalog_changes"));
+      expect(counted(now), name).toEqual(counted(rows));
+    } else expect(now, name).toEqual(rows);
   }
 }
 

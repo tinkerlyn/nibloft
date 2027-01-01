@@ -6,7 +6,7 @@ Use a device access token for both routes. Discovery advertises `operations.comm
 
 `GET /api/mobile/v1/commands/revisions?id=<page-or-row-id>` returns `{ incarnation, id, revision, fields }` to an editor. Each entry in `fields` contains an opaque `revision` and the matching `value`, captured together. Save both when loading the edit's base. The target-level `revision` identifies the observed state of the whole page or row. Supply the individual field revisions in `base`. A revision belongs to its device lineage, restore generation, target and field. It remains valid after rotating the token in the same lineage.
 
-Page fields include `title`, `icon`, `pageType` and `location`. The latter contains `{ workspaceId, parentId, position }`. Rows also include fields named `p:<columnId>`. Empty cells have value `null`. Legacy page IDs are accepted for existing targets. Use randomly generated 128-bit UUIDs for pages and rows created offline.
+Page fields include `title`, `icon`, `pageType` and `location`. The latter contains `{ workspaceId, parentId, position }`. For a row whose database the account has no role on, `position` is 0 and the revisions follow the row's own changes only. Rows also include fields named `p:<columnId>`. Empty cells have value `null`. Legacy page IDs are accepted for existing targets. Use randomly generated 128-bit UUIDs for pages and rows created offline.
 
 The `lifecycle` field has a value of `null` on a live page and its deletion timestamp in milliseconds on a directly trashed page. Request `GET /api/mobile/v1/commands/revisions?id=<page-or-row-id>&field=lifecycle` with full access to obtain this field alone, including in Trash. A full-access user can also request `field=location` for a move.
 

@@ -35,6 +35,15 @@ A database row gets a frame when the user can open it in the browser and has a g
 
 The catalog omits page bodies, file contents, internal synced-block pages, capture column presets, page covers, and activity badges. Public-link-only pages stay outside the signed-in catalog. Browser tab state and pins are stored in that browser. Plugin actions, badges and widgets run in the browser's plugin runtime. Static navigation, plugin execution and reminders are outside the offline catalog.
 
+### Somebody with one item
+
+The entry of a row whose database isn't in the same list has `position: 0`, and an `editVersion` of its own that rises only when
+the row itself changes: its title, icon, cover, database, or its way to the trash and back. Its place among the other rows is
+for whoever has the database: they get it, with the page's own counter. Roots of Shared with the same position are in the
+order of `tree.sharedGrant`.
+`hasItemAlone` in [permissions.ts](../../permissions.ts) is the same rule for a single row: the revisions and answers of
+commands, and what the browser is sent.
+
 ### Somebody with one project
 
 With access through a project (switched off until the work on it is complete, see "Access to rows" in

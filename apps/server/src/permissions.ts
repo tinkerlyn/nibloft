@@ -265,6 +265,13 @@ export function getPageRole(db: DbLike, userId: string, pageId: string, opts: { 
   return !opts.includeTrashed && isTrashed(chain) ? null : role;
 }
 
+/**
+ * Whether somebody has this item by itself, with no role on its database. They are sent what belongs to the item. Its place
+ * among the others is for whoever has the database.
+ */
+export const hasItemAlone = (db: DbLike, userId: string, { kind, parentId }: Pick<PageMeta, "kind" | "parentId">) =>
+  kind === "row" && parentId !== null && getPageRole(db, userId, parentId, { includeTrashed: true }) === null;
+
 /** The usual page chains, with a single recursive query for the requested pages. */
 export function getPageChains(db: DbLike, pageIds: Iterable<string>): Map<string, ChainEntry[]> {
   const ids = [...new Set(pageIds)];

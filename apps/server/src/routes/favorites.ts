@@ -4,7 +4,7 @@ import { reorderFavoritesInput } from "@nibloft/shared";
 import { favorites, pages } from "../db/schema.js";
 import { parseBody, requireUser } from "../http.js";
 import { pageReader } from "../permissions.js";
-import { pageMeta, toSummary } from "../pages.js";
+import { pageMeta, summaryFor } from "../pages.js";
 import { addFavorite, removeFavorite, reorderFavorites } from "../sidebar-actions.js";
 
 /** Each user's starred pages, shown at the top of their sidebar. */
@@ -27,7 +27,7 @@ export const favoriteRoutes: FastifyPluginAsync = async (app) => {
       user.id,
       rows.map((p) => p.id),
     );
-    return { pages: rows.filter((p) => canRead(p.id) && p.kind !== "block").map(toSummary) };
+    return { pages: rows.filter((p) => canRead(p.id) && p.kind !== "block").map(summaryFor(db, user.id)) };
   });
 
   app.put<{ Params: { pageId: string } }>("/:pageId", async (req) => {

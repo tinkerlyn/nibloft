@@ -14,7 +14,7 @@ import { pages } from "../../db/schema.js";
 import { canReadAs, getRowPage, listProperties, toRow } from "../../databases.js";
 import { HttpError, notFound } from "../../http.js";
 import { cellEntries } from "../../link-writes.js";
-import { isTrashed, requirePageRole } from "../../permissions.js";
+import { hasItemAlone, isTrashed, requirePageRole } from "../../permissions.js";
 import { canonicalPayloadHash } from "../../page-creation.js";
 
 /** Whether an incoming clock beats the stored one. On ties the stored value stays. */
@@ -189,8 +189,11 @@ export function createRevisions(actor: Actor, secret: string) {
       .get();
     if (!row) throw notFound();
     const created = row.createdAt.getTime();
-    const syncClock = row.syncClock;
-    const clocks = row.clocks ?? {};
+    const { position: _placed, ...own } = row.clocks ?? {};
+    const alone = hasItemAlone(db, actor.userId, row);
+    // Only the item's own changes count here.
+    const syncClock = alone ? Math.max(0, ...Object.values(own)) : row.syncClock;
+    const clocks: Record<string, number> = alone ? own : (row.clocks ?? {});
     const orders = new Map(
       db
         .all<{ field: string; state: string; clock: number }>(
@@ -227,7 +230,7 @@ export function createRevisions(actor: Actor, secret: string) {
       add("cover", "cover", cover, ["cover", "coverPosition"], undefined, [cover, row.coverVersion]);
     }
     add("pageType", "pageType", row.pageType ?? (row.kind === "database" ? null : "document"), ["pageType"]);
-    add("location", "location", { parentId: row.parentId, workspaceId: row.workspaceId, position: row.position }, ["parentId", "position"]);
+    add("location", "location", { parentId: row.parentId, workspaceId: row.workspaceId, position: alone ? 0 : row.position }, ["parentId", "position"]);
     add("lifecycle", "lifecycle", row.deletedAt?.getTime() ?? null, ["deletedAt"]);
 
     if (includeRowCells && row.kind === "row" && row.parentId) {

@@ -42,7 +42,8 @@ const descendants = `
 const frames = `
     metadata(id) AS MATERIALIZED (
       SELECT DISTINCT entity_id FROM mobile_catalog_changes
-      WHERE seq > @since AND (entity = 'shared_order' OR (@sidebarVersion >= 1 AND entity = 'page_sidebar') OR (entity = 'page' AND NOT structural))
+      -- The place of an item is for those who have its database: \`ranks\` finds them.
+      WHERE seq > @since AND ((entity = 'shared_order' AND NOT EXISTS (SELECT 1 FROM pages WHERE id = entity_id AND kind = 'row')) OR (@sidebarVersion >= 1 AND entity = 'page_sidebar') OR (entity = 'page' AND NOT structural))
       UNION SELECT entity_id FROM mobile_library_metadata_changes WHERE entity = 'library_metadata' AND seq > @metadataSince
     ),
     ranks(parent_id, space_id) AS MATERIALIZED (

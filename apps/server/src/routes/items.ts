@@ -8,7 +8,7 @@ import { HttpError, notFound, parseBody, requireUser } from "../http.js";
 import { contentBudget } from "../mobile/parity/content-admin/requests.js";
 import { findByKey, itemsOfKeys } from "../key-lookup.js";
 import { itemMarks } from "../item-links.js";
-import { pageMeta, toSummary } from "../pages.js";
+import { pageMeta, summaryFor } from "../pages.js";
 import { databaseAccess, getPageChains, pageRolesFromChains } from "../permissions.js";
 
 const keysQuery = z.object({
@@ -38,13 +38,14 @@ export const itemRoutes: FastifyPluginAsync = async (app) => {
     const found = [...itemsOfKeys(db, user.id, keys)].map(([asked, id]) => ({ asked, id }));
     if (!found.length) return { items: [] };
     const ids = found.map(({ id }) => id);
+    const summary = summaryFor(db, user.id);
     const summaries = new Map(
       db
         .select(pageMeta)
         .from(pages)
         .where(inArray(pages.id, ids))
         .all()
-        .map((page) => [page.id, toSummary(page)]),
+        .map((page) => [page.id, summary(page)]),
     );
     const marks = itemMarks(db, user.id, ids);
     return { items: found.map(({ asked, id }) => ({ asked, page: summaries.get(id)!, item: marks[id] ?? null })) };
