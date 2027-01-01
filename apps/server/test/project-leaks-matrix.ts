@@ -712,6 +712,8 @@ export const aside: Record<string, string[]> = {
     "GET /api/account/push",
     "PUT /api/account/push/:id",
     "GET, PUT /api/account/watching",
+    "GET /api/account/feature-notices",
+    "PUT /api/account/feature-notices/:channel",
     "GET /api/auth/2fa",
     "POST /api/auth/2fa/disable",
     "POST /api/auth/2fa/enable",

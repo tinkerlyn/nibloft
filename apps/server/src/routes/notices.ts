@@ -2,6 +2,8 @@ import {
   accountPushInput,
   addWatchersInput,
   doneNoticesInput,
+  FEATURE_NOTICE_CHANNELS,
+  featureNoticesInput,
   laterNoticesInput,
   NOTICE_COUNT_MAX,
   noticesQuery,
@@ -62,6 +64,20 @@ export const noticeRoutes: FastifyPluginAsync = async (app) => {
       advancePreferenceClocks(tx, user.id, Object.keys(input).map((reason) => `watch.${reason}`));
     });
     return { prefs: watchPrefs(db, user.id) };
+  });
+
+  // Kinds of notices that features for spaces have. Somebody in no space with one, who was never told anything, has none to choose from.
+  const featureSettings = (userId: string) => app.spaceFeatures.notices.settings(db, userId, app.mailer.enabled());
+  app.get("/account/feature-notices", async (req) => featureSettings(requireUser(req).id));
+
+  app.put<{ Params: { channel: string } }>("/account/feature-notices/:channel", async (req) => {
+    const { id } = requireUser(req);
+    const channel = FEATURE_NOTICE_CHANNELS.find((one) => one === req.params.channel);
+    const input = parseBody(featureNoticesInput, req.body);
+    const known = new Set(featureSettings(id).kinds.map(({ key }) => key));
+    if (!channel || Object.keys(input).some((key) => !known.has(key))) throw notFound();
+    db.transaction((tx) => app.spaceFeatures.notices.choose(tx, id, channel, input), { behavior: "immediate" });
+    return featureSettings(id);
   });
 
   // What the iPads of this person are sent pushes about. An iPad reads and changes its own choice at /api/mobile/v1/push.

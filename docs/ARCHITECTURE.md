@@ -298,7 +298,7 @@ notices are one ([how they work](TRACKER_CONTRACTS.md#watching-and-notices)); au
 | Old changes of rows, in spaces with a history limit | `row-change-log.ts` (hourly, from `index.ts`) |
 | Events that were delivered (14 days) or given up (90 days) | `event-delivery.ts` (hourly, from `index.ts`) |
 | Plugins' scheduled tasks | `plugins.ts` |
-| Timers of features for spaces, where they are on | `space-features.ts` |
+| Timers of features for spaces, where they are on | `feature-work.ts` |
 | States of web links, from who knows them (every minute, only if there is a provider) | `link-providers.ts` |
 
 A button's steps run as the person who clicks it (for a public form, as the author of its link), and name only the
@@ -334,8 +334,8 @@ the same list, naming the routes and places that go away when an administrator s
 
 **Features for spaces** are off until an administrator makes them available and the owner of a space switches them on there
 (table `space_features`). The first is Product management (`product-management.ts`), whose trackers are read through
-`trackers.ts` alone. Their routes (under `/api/features/`), timers and event handlers are declared in
-`space-features.ts` and only run through it. It asks one question each time: may this person use this feature for this thing?
+`trackers.ts` alone. Their routes (under `/api/features/`), event handlers, jobs, timers and kinds of notices are declared in
+`space-features.ts` and only run through it (`feature-work.ts`, `feature-notices.ts`). It asks one question each time: may this person use this feature for this thing?
 The web app learns which are on with the list of spaces. See [Features for spaces](PLUGINS.md#features-for-spaces).
 
 ## The web app

@@ -1331,17 +1331,29 @@ row and without anything of a cell.
 ### Handlers of a feature for spaces
 
 A handler that belongs to a [feature for spaces](PLUGINS.md#features-for-spaces) isn't registered in `app.ts`. The feature
-lists it (`handlers` in `apps/server/src/space-features.ts`), and it is registered behind the question whether the feature is
-on. Product management has none yet.
+lists it in `space-features.ts`, and `feature-work.ts` registers it behind the question whether the feature is on. How to write one,
+and jobs, timers and notices, is in [What a feature does by itself](PLUGINS.md#what-a-feature-does-by-itself). Product management has
+none yet. Jobs and rounds of timers are events too, named `job.<name>` and `timer.<name>`, so all that is said above holds for them.
 
-- Its question (`rows`, `others`) is asked only about changes in spaces where the feature is on. Elsewhere no event is kept.
-- Before each delivery, and each new attempt, the same is asked again. If the answer is no, the event counts as done.
-- **An event that waits while somebody switches the feature off is dropped** in the same transaction, in the space or for the
+- It has no question of its own: `wants` says as data which changes it is told of. Ours looks at a database once for each
+  operation, and keeps no event where the feature is off.
+- Before each attempt and with each `once` the same is asked again. If the answer is no, the event counts as done, also when
+  the handler failed because of it: that is nothing for administrators to look at.
+- **What waits while somebody switches the feature off is dropped** in the same transaction, in the space or for the
   whole server. It doesn't come back with the feature: nobody expects a request about last week's change. A handler
-  that is at work at that moment can change nothing more, because `once` finds its line done; a handler that calls something
-  outside may have done so already.
-- *An event without a page reaches no handler of a feature*, as it has no space. Announce with the `pageId` of something in the
-  space. A package that needs events of a space as such has to give them one first.
+  that is at work at that moment can change nothing more; one that calls something outside may have done so already.
+- *What was given up stays listed.* An administrator's retry is refused while the feature is off there (409 `feature_off`), as it
+  would do nothing and look as if it had. Once the feature is on again it is delivered: somebody asked for just that.
+- *`events.workspace_id`* is for what is about a space and no page of it. With neither, an event reaches no handler of a feature. It
+  goes with its space, as others go with their page.
+- *`event_deliveries.space`* is the space at the time of the change, and decides only whose turn it is. Whether the feature is on is
+  asked of the space where the page is now.
+- *After a move* to another space, `decision.columns` can name columns as they were where the change was made, while `space` is where the
+  item is now. Read the columns again before writing.
+- *For plugins of others (E3.2)*: `wants.events` takes any name, also `notice.given`, which holds whose notice it is, and the jobs and timers
+  of other features. A plugin needs a fixed list of names it may ask for. And what a handler gets (`decision`, `keep`, `unfiltered()`) isn't filtered
+  by anybody's rights: the events of a plugin have to go through `forPerson` for the account it works for.
+- *Lines of timers go as soon as they are done* (`brief`): with a round a minute they would be thousands.
 - *Known limit*: if the plugin policy forbids a feature and allows it again while an event waits for its next attempt, the event is
   still delivered. A policy is only asked about at the delivery; changing it doesn't look for what waits.
 
@@ -1479,6 +1491,7 @@ with `PUT /api/account/watching`. What is watched already stays. Lines of a file
 | Added to those who watch by somebody (`POST /api/pages/:id/watch/people`) | that person | added |
 | Somebody reacted to a comment | its author, watching or not | reaction, with who gave which sign |
 | An item came into a saved view | those who watch the view, whether they watch the item or not | entered, with the views |
+| A feature for spaces tells something | whom it names, if they can read the page and want that kind | feature, with its sentence |
 
 Of an automation or a recurrence (`depth` above 0, or that source) only assignments and the status are told, without a name;
 whoever set it off isn't told. What a copy or a form writes counts like a change by hand. Rows that come with a copy of a page
@@ -1513,6 +1526,15 @@ given until it is read. It holds who gave which sign. `reactionsLeft` compares t
 notice is given and each time it is read, so one that was taken back is told nowhere, and a notice of which nothing is left isn't
 there. A sign that is in a line already isn't told again when it is taken back and given anew. By e-mail it belongs to `watched`, and only
 while they watch the page. Pushes do the same.
+
+**Of a feature for spaces** (`feature-notices.ts`, `noteFeature`). One kind, `feature`, for all of them: `content.feature` has the
+key (`<feature>.<kind>`) and the sentence in each language, written down when it was told. So the inbox runs no code of a feature, a notice
+can still be read when the feature is gone, and a device needs to know nothing about it (`text` in its frame). Switches are by key and place in
+`users.feature_notice_prefs` (`GET` and `PUT /api/account/feature-notices`); a missing one is as `FEATURE_NOTICE_DEFAULTS` says. Whether
+the feature is on, and the kind wanted, is asked when it tells, when the notice is given and before the e-mail (`FeatureWanted`), the
+rights as with all others. What was given stays after the feature is switched off. A kind is offered only to members of a space where
+the feature is on, and to people who were told something of that kind: to others it would say that the space uses it. *Not a push:* a new kind of
+push needs a new version of the contract with the relay.
 
 **Adding others** needs the role commenter. Offered and accepted are only people whom the one who adds knows and who can read the
 page then (`addableWatchers`); anybody else is refused alike (`not_addable`), whether they exist or not. Whoever watches already

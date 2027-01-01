@@ -61,8 +61,8 @@ export const watchedViewsSchema: z.ZodType<{ views: WatchedView[] }> = z.object(
   ),
 });
 
-/** What a notice of watching, of an assignment or of reactions to a comment can be about, the strongest first. */
-export const WATCH_NOTICE_KINDS = ["assigned", "added", "entered", "status", "due", "assignee", "comment", "reaction"] as const;
+/** What a notice of watching, of an assignment, of reactions to a comment or of a feature for spaces can be about, the strongest first. */
+export const WATCH_NOTICE_KINDS = ["assigned", "added", "entered", "status", "due", "assignee", "comment", "reaction", "feature"] as const;
 export type WatchNoticeKind = (typeof WATCH_NOTICE_KINDS)[number];
 /** Mentions, replies and reminders have been there longer. An app that doesn't ask for `notices` is sent only these (`mobile-personal.ts`). */
 export const NOTICE_KINDS = [...WATCH_NOTICE_KINDS, "mention", "reply", "page_mention", "reminder"] as const;
@@ -70,6 +70,24 @@ export type NoticeKind = (typeof NOTICE_KINDS)[number];
 
 /** An option as it is called now. No name: it is gone, or this reader isn't sent it. */
 export type NoticeOption = Pick<SelectOption, "color"> & { name: string | null };
+
+/** Of each kind of notice that the features for spaces have, where somebody wants it. */
+export const FEATURE_NOTICE_CHANNELS = ["inbox", "email"] as const;
+export type FeatureNoticeChannel = (typeof FEATURE_NOTICE_CHANNELS)[number];
+/** `inbox` off: nothing of this kind at all, as an e-mail is sent of a notice that was given. */
+export type FeatureNoticePrefs = Record<FeatureNoticeChannel, boolean>;
+/** For whoever never chose. */
+export const FEATURE_NOTICE_DEFAULTS: FeatureNoticePrefs = { inbox: true, email: false };
+/** `GET /api/account/feature-notices`: the kinds of features that are on in a space of this person, or that they were told of. */
+export interface FeatureNoticeSettings {
+  kinds: { key: string; label: string }[];
+  /** By key. */
+  prefs: Record<FeatureNoticeChannel, Record<string, boolean>>;
+  /** Whether the server sends e-mail. */
+  mail: boolean;
+}
+/** `PUT /api/account/feature-notices/:channel`: what is to change, by key. */
+export const featureNoticesInput = z.record(z.string().max(120), z.boolean());
 
 export interface Notice {
   id: string;
@@ -103,16 +121,19 @@ export interface Notice {
   excerpt?: string;
   /** A reminder: the date it is about. */
   date?: string;
+  /** Of a feature for spaces: what it says, in the reader's language. An app needs to know nothing of the feature. */
+  text?: string;
 }
 
 type Translate = (key: MessageKey, params?: Record<string, string | number>) => string;
 
 /** What happened, in a sentence. `formatted`: how the reader's language writes the date of a reminder. */
 export function noticeSentence(
-  { kind, actorName: name, comment, reactions, date, items }: Pick<Notice, "kind" | "actorName" | "comment" | "reactions" | "date" | "items">,
+  { kind, actorName: name, comment, reactions, date, items, text }: Pick<Notice, "kind" | "actorName" | "comment" | "reactions" | "date" | "items" | "text">,
   t: Translate,
   formatted: (date: string) => string,
 ): string {
+  if (kind === "feature") return text ?? "";
   if (kind === "reminder") return t("notices.reminder", { when: formatted(date!) });
   if (kind === "mention" || kind === "reply" || kind === "page_mention") {
     const key = kind === "reply" ? "comments.repliedToYou" : kind === "mention" ? "comments.mentionedYou" : "mentions.mentionedYou";

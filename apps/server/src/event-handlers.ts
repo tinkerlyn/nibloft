@@ -42,6 +42,8 @@ export interface OtherOffer {
   at: number;
   /** The page or row it is about. Deleted for good, it takes the event with it. */
   pageId: string | null;
+  /** The space of what is about no page, if it has one. Without either, no handler of a feature for spaces hears of it. */
+  workspaceId: string | null;
   actorId: string | null;
   depth: number;
   /** Ids, never titles: rights are checked when it is delivered. */
@@ -57,7 +59,12 @@ export interface Wish<Decision> {
   decision: Decision;
   /** Columns of the row to keep with the event, as they are now. A row that is only the other side of a link has none. */
   snapshot?: readonly string[];
+  /** Of a feature for spaces: the space it is in now. Only for the order in which spaces have their turn. */
+  space?: string;
 }
+
+/** What an event is about, for the question whether a feature may act there. */
+export type About = Pick<OtherOffer, "pageId" | "workspaceId">;
 
 export interface EventHandler<Decision = unknown> {
   /** Stored with each line: never rename it, never give it to another handler. Small letters, digits and hyphens. */
@@ -78,10 +85,17 @@ export interface EventHandler<Decision = unknown> {
   others?: (tx: DbLike) => (event: OtherOffer) => Wish<Decision> | null;
   /** The work. Called at least once for each event it wanted, and again after a failure or a stop. */
   deliver: (delivery: Delivery<Decision>) => Promise<void> | void;
-  /** How many rows it works on at once. 4 if not said. */
+  /** How many rows it works on at once. 4 if not said. Of a feature for spaces: in each space. */
   parallel?: number;
   /** How long one attempt may take. 60 if not said. */
   seconds?: number;
+  /**
+   * Of a feature for spaces, and set by feature-work.ts alone: whether it may act there now. Asked with each effect and after
+   * each failure, and by its `deliver` before anything else: no means that the event is done. Such a handler has its turn in each space by itself, so that none holds up another.
+   */
+  mayRun?: (db: DbLike, about: About) => boolean;
+  /** Its events go as soon as they are done: a timer would leave thousands. */
+  brief?: true;
 }
 
 /** A wish as it is stored. */
@@ -90,6 +104,7 @@ interface Answer {
   decision: string;
   snapshot: readonly string[];
   columns: string | null;
+  space: string | null;
 }
 type EventLog = { error: (obj: unknown, msg?: string) => void };
 
@@ -123,15 +138,17 @@ export class EventHandlers {
       const columns = source === "other_side" ? [] : answers.flatMap((answer) => answer.snapshot);
       const snapshot = columns.length ? Object.fromEntries(columns.map((id) => [id, change.after[id] ?? null])) : null;
       const content = { operationId, source, causeId, executor, databaseId, cells, snapshot };
-      const event = this.write({ at, kind, pageId: rowId, actorId, depth, changeId, content }, rowId, answers);
+      const event = this.write({ at, kind, pageId: rowId, workspaceId: null, actorId, depth, changeId, content }, rowId, answers);
       if (restored) giveUpOutsideDeliveries(this.client, Date.now(), event);
     };
   }
 
-  announce(tx: DbLike, event: OtherOffer, order: string | null) {
+  /** Whether anybody wanted it. */
+  announce(tx: DbLike, event: OtherOffer, order: string | null): boolean {
     const asked = this.questions(event.depth, (handler) => handler.others?.(tx));
     const answers = asked.length ? this.answers(asked, event) : [];
     if (answers.length) this.write({ ...event, changeId: null }, order ?? event.pageId, answers);
+    return answers.length > 0;
   }
 
   private questions<Offer>(depth: number, question: (handler: EventHandler) => ((offer: Offer) => Wish<unknown> | null) | undefined) {
@@ -153,7 +170,7 @@ export class EventHandlers {
         const snapshot = [...(wish.snapshot ?? [])];
         const decision = JSON.stringify(wish.decision ?? null) as string | undefined;
         if (decision === undefined) throw new TypeError("A decision has to be JSON");
-        return { handler, decision, snapshot, columns: snapshot.length ? JSON.stringify(snapshot) : null };
+        return { handler, decision, snapshot, columns: snapshot.length ? JSON.stringify(snapshot) : null, space: wish.space ?? null };
       });
       if (answer) answers.push(answer);
     }
@@ -174,16 +191,16 @@ export class EventHandlers {
 
   private write(event: OtherOffer & { changeId: number | null }, stream: string | null, answers: Answer[]) {
     this.inserts ??= {
-      event: this.client.prepare("INSERT INTO events (at, kind, page_id, actor_id, depth, change_id, content) VALUES (?, ?, ?, ?, ?, ?, ?)"),
+      event: this.client.prepare("INSERT INTO events (at, kind, page_id, workspace_id, actor_id, depth, change_id, content) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"),
       delivery: this.client.prepare(
-        "INSERT INTO event_deliveries (event_id, handler, stream, outside, next_at, decision, columns) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO event_deliveries (event_id, handler, stream, space, outside, next_at, decision, columns) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
       ),
     };
-    const { at, kind, pageId, actorId, depth, changeId, content } = event;
-    const id = this.inserts.event.run(at, kind, pageId, actorId, depth, changeId, JSON.stringify(content ?? null)).lastInsertRowid;
+    const { at, kind, pageId, workspaceId, actorId, depth, changeId, content } = event;
+    const id = this.inserts.event.run(at, kind, pageId, workspaceId, actorId, depth, changeId, JSON.stringify(content ?? null)).lastInsertRowid;
     const now = Date.now();
-    for (const { handler, decision, columns } of answers)
-      this.inserts.delivery.run(id, handler.name, stream ?? `event ${id}`, handler.reach === "outside" ? 1 : 0, now, decision, columns);
+    for (const { handler, decision, columns, space } of answers)
+      this.inserts.delivery.run(id, handler.name, stream ?? `event ${id}`, space, handler.reach === "outside" ? 1 : 0, now, decision, columns);
     this.wake();
     return Number(id);
   }
@@ -207,18 +224,20 @@ export function eventHandlers(client: Database.Database): EventHandlers {
 /**
  * Says that something happened that isn't a change of a row, in the transaction in which it is written down. Events with the
  * same `order` arrive one after the other: that is the page if nothing else is said, so a comment on a row and its changes
- * keep their order. What a handler announces is a reaction, also if `depth` isn't given.
+ * keep their order. What a handler announces is a reaction, also if `depth` isn't given. `workspaceId` is for what is about a space and
+ * no page of it. Gives whether anybody wanted it.
  */
 export function announceEvent(
   tx: DbLike,
-  event: Pick<OtherOffer, "kind" | "content"> & Partial<Pick<OtherOffer, "pageId" | "actorId" | "depth">> & { order?: string },
-) {
+  event: Pick<OtherOffer, "kind" | "content"> & Partial<Pick<OtherOffer, "pageId" | "workspaceId" | "actorId" | "depth">> & { order?: string },
+): boolean {
   if (event.kind.startsWith("row.")) throw new Error("Changes of rows are announced by the change record");
   asked = null;
   tx.get(sql`SELECT nibloft_event_handlers()`);
   const { order = null, kind, content, pageId = null, actorId = null } = event;
+  const workspaceId = pageId === null ? (event.workspaceId ?? null) : null;
   const { depth } = atLeastAsFar({ depth: event.depth ?? 0, causeId: null });
-  asked!.announce(tx, { kind, at: Date.now(), pageId, actorId, depth, content }, order);
+  return asked!.announce(tx, { kind, at: Date.now(), pageId, workspaceId, actorId, depth, content }, order);
 }
 
 /**

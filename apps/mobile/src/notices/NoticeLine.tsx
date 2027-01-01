@@ -18,6 +18,7 @@ const SYMBOLS: Record<NoticeKind, string> = {
   assignee: "person.2",
   comment: "bubble.left",
   reaction: "face.smiling",
+  feature: "puzzlepiece.extension",
   reply: "bubble.left",
   mention: "at",
   page_mention: "at",

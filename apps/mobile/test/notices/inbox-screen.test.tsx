@@ -128,6 +128,14 @@ it("says who gave a comment which sign", async () => {
   expect(open).toHaveBeenLastCalledWith({ pageId: "row", databaseId: "db", threadId: "thread" });
 });
 
+it("says what a feature for spaces tells in the words it came with, and opens its item", async () => {
+  await render([notice("one", "row", now - MINUTE, { ...item, kind: "feature", comment: undefined, text: "All checks passed" })]);
+  const line = spokenLines().find((spoken) => spoken.includes("All checks passed"));
+  expect(line).toBeDefined();
+  await press(line!);
+  expect(open).toHaveBeenLastCalledWith({ pageId: "row", databaseId: "db" });
+});
+
 it("marks as read what was on the screen for a moment, once, and keeps it marked during the visit", async () => {
   await render([comment, status, mention, reminder("due", "row", now - MINUTE)]);
   await pass(seenAfter - 10);

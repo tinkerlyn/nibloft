@@ -32,7 +32,9 @@ it("preserves legacy accounts without assigning their bare subjects to the curre
     const previousUsers = sqlite.prepare("SELECT * FROM users").all();
     const previousSettings = sqlite.prepare("SELECT * FROM sso_settings").all();
     migrate(db, { migrationsFolder: migrations });
-    expect(sqlite.prepare("SELECT * FROM users").all()).toEqual(previousUsers.map((user) => ({ ...(user as object), provisioning_state: null, watch_prefs: "{}" })));
+    expect(sqlite.prepare("SELECT * FROM users").all()).toEqual(
+      previousUsers.map((user) => ({ ...(user as object), provisioning_state: null, watch_prefs: "{}", feature_notice_prefs: "{}" })),
+    );
     expect(sqlite.prepare("SELECT * FROM sso_settings").all()).toEqual(previousSettings);
     expect(sqlite.prepare("SELECT * FROM sso_identities").all()).toEqual([]);
     expect(sqlite.pragma("foreign_key_check")).toEqual([]);

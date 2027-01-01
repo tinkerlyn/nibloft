@@ -13,7 +13,7 @@ import {
   text,
   uniqueIndex,
 } from "drizzle-orm/sqlite-core";
-import type { CoverCredit, ReactionSign, WatchNoticeKind, WatchPrefs, WatchReason } from "@nibloft/shared";
+import type { CoverCredit, FeatureNoticePrefs, ReactionSign, WatchNoticeKind, WatchPrefs, WatchReason } from "@nibloft/shared";
 import type { PresentationDocument } from "@nibloft/shared/presentation";
 import type { EndedBy, TrackerMeaning } from "@nibloft/shared/trackers";
 import type { ProseMirrorNode } from "../collab.js";
@@ -61,6 +61,8 @@ export const users = sqliteTable(
     emailPrefs: text("email_prefs", { mode: "json" }).$type<Record<string, boolean>>().notNull().default({}),
     // What the user doesn't want to watch by itself (WatchReason: false); missing reasons are on. See watching.ts.
     watchPrefs: text("watch_prefs", { mode: "json" }).$type<Partial<WatchPrefs>>().notNull().default({}),
+    /** Notices of features for spaces, by kind: what somebody chose for it. */
+    featureNoticePrefs: text("feature_notice_prefs", { mode: "json" }).$type<Record<string, Partial<FeatureNoticePrefs>>>().notNull().default({}),
     // Legacy SSO subject without provider provenance. Current bindings are in sso_identities.
     ssoSubject: text("sso_subject").unique(),
     // The provider's id for the account, given over SCIM.
@@ -956,6 +958,8 @@ export const events = sqliteTable(
     kind: text("kind").notNull(),
     /** The row or page it is about, if there is one. Deleted for good, it takes its events with it. */
     pageId: text("page_id").references(() => pages.id, { onDelete: "cascade" }),
+    /** The space of what is about no page, if it belongs to one. Of a page it is that of the page, which can move: null here. */
+    workspaceId: text("workspace_id").references(() => workspaces.id, { onDelete: "cascade" }),
     actorId: text("actor_id").references(() => users.id, { onDelete: "set null" }),
     /** 0: a person's action. What a handler writes has one more. */
     depth: integer("depth").notNull(),
@@ -964,7 +968,7 @@ export const events = sqliteTable(
     /** JSON: the rest of a change of a row, or what the kind says. */
     content: text("content").notNull(),
   },
-  (t) => [index("events_page").on(t.pageId)],
+  (t) => [index("events_page").on(t.pageId), index("events_workspace").on(t.workspaceId).where(sql`${t.workspaceId} IS NOT NULL`)],
 );
 
 /** One line for each event and handler that wanted it (event-delivery.ts). */
@@ -978,6 +982,8 @@ export const eventDeliveries = sqliteTable(
     handler: text("handler").notNull(),
     /** Lines of one handler with the same text here are delivered one after the other: the id of the row. */
     stream: text("stream").notNull(),
+    /** Of a feature for spaces: the space it was in when it was written. Each space has its own turn, so that none holds up another. */
+    space: text("space"),
     /** Whether the handler reaches outside Nibloft, where nothing prevents a second time. */
     outside: integer("outside", { mode: "boolean" }).notNull(),
     state: text("state", { enum: ["waiting", "done", "given_up"] })
@@ -1002,6 +1008,7 @@ export const eventDeliveries = sqliteTable(
     uniqueIndex("event_deliveries_event").on(t.eventId, t.handler),
     index("event_deliveries_due").on(t.handler, t.nextAt).where(sql`${t.state} = 'waiting'`),
     index("event_deliveries_stream").on(t.handler, t.stream, t.eventId).where(sql`${t.state} = 'waiting'`),
+    index("event_deliveries_space").on(t.handler, t.space, t.nextAt).where(sql`${t.state} = 'waiting' AND ${t.space} IS NOT NULL`),
     index("event_deliveries_finished").on(t.state, t.finishedAt).where(sql`${t.state} <> 'waiting'`),
   ],
 );
@@ -1074,6 +1081,20 @@ export const spaceFeatures = sqliteTable(
       .$defaultFn(() => new Date()),
   },
   (t) => [primaryKey({ columns: [t.workspaceId, t.feature] })],
+);
+
+/** When each timer of a feature is due next in each space (feature-work.ts). Kept while the feature is off. */
+export const featureTimers = sqliteTable(
+  "feature_timers",
+  {
+    workspaceId: text("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    /** The name of the timer. */
+    timer: text("timer").notNull(),
+    nextAt: integer("next_at").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.workspaceId, t.timer] })],
 );
 
 /** Trackers of the feature "Product management" (trackers.ts). A space can have several. */

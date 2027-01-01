@@ -215,6 +215,7 @@ const notice = z.looseObject({
   items: z.int().positive().optional(),
   excerpt: z.string().optional(),
   date: z.string().optional(),
+  text: z.string().optional(),
   came: z.string(),
   read: z.boolean(),
   laterUntil: z.string().nullable(),

@@ -1,9 +1,20 @@
 import { atLeast, localized, localizeSetting, t, type PageRole, type SpaceFeatureInfo, type WorkspaceRole } from "@nibloft/shared";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, or } from "drizzle-orm";
 import type { FastifyInstance, FastifyReply, FastifyRequest, HTTPMethods } from "fastify";
 import type { Db, DbLike } from "./db/index.js";
 import { eventDeliveries, events, pages, spaceFeatures } from "./db/schema.js";
-import type { EventHandler } from "./event-handlers.js";
+import type { About } from "./event-handlers.js";
+import { FeatureNotices, type FeatureNotice, type FeatureNoticeKind } from "./feature-notices.js";
+import {
+  announceJob,
+  createFeatureTimers,
+  handlersOf,
+  spaceOfAbout,
+  type FeatureHandler,
+  type FeatureJob,
+  type FeatureTimer,
+  type JobAbout,
+} from "./feature-work.js";
 import type { LinkProvider } from "./link-providers.js";
 import { HttpError, notFound, requireUser } from "./http.js";
 import { getWorkspaceRole, requirePageRole } from "./permissions.js";
@@ -20,8 +31,8 @@ import { decryptSecret, encryptSecret, secretKey } from "./secrets.js";
  *
  * Whatever such a feature does, one question comes first: may this person use this feature for this thing? The thing gives
  * the space; then the feature has to be available on the server, on in that space, allowed by the policy of who owns the
- * space, and the person needs their role on the thing. Any "no" is the 404 of something that doesn't exist. Its routes,
- * timers and event handlers are only reached through this file, which asks it each time.
+ * space, and the person needs their role on the thing. Any "no" is the 404 of something that doesn't exist. Its routes, and all that
+ * it does by itself (feature-work.ts, feature-notices.ts), are only reached through this file, which asks it each time.
  */
 
 /** Everything of a feature that runs on the server. Its places in the web app: apps/web/src/lib/screens.ts ("Places of features"). */
@@ -29,9 +40,13 @@ export interface SpaceFeature {
   /** As in its manifest and in policies. Stored with each space: never rename it. */
   id: string;
   routes?: readonly FeatureRoute[];
-  timers?: readonly FeatureTimer[];
-  /** They are offered changes of spaces where the feature is on, and get no event once it is off. */
-  handlers?: (app: FastifyInstance) => readonly EventHandler<any>[];
+  /** They are told of the changes they name, in spaces where the feature is on, and get no event once it is off. */
+  handlers?: (app: FastifyInstance) => readonly FeatureHandler[];
+  /** Started by the feature's own code with `startJob`. */
+  jobs?: (app: FastifyInstance) => readonly FeatureJob<any>[];
+  timers?: (app: FastifyInstance) => readonly FeatureTimer[];
+  /** What it tells people with `notify`. */
+  notices?: readonly FeatureNoticeKind[];
   /** They know more of some web links, in spaces where the feature is on (link-providers.ts). */
   linkProviders?: (app: FastifyInstance) => readonly LinkProvider[];
 }
@@ -51,13 +66,6 @@ export interface FeatureRoute {
   /** The role needed on each of them. On a space, "full" is for its owners; on a page its editors have it too. */
   role: PageRole;
   handler: (use: FeatureUse, req: FastifyRequest, reply: FastifyReply) => unknown;
-}
-
-export interface FeatureTimer {
-  /** Milliseconds from one round to the next, at least a second. A round that takes longer isn't started twice. */
-  every: number;
-  /** Once per round for each space where the feature is on, one after the other. */
-  run: (space: FeatureSpace, app: FastifyInstance) => unknown;
 }
 
 /** A space where the feature was on a moment ago. */
@@ -128,7 +136,10 @@ export class SpaceFeatures {
   /** With the route that every one of them has. */
   readonly all: readonly SpaceFeature[];
   private readonly key: Buffer;
-  private readonly timers: NodeJS.Timeout[] = [];
+  /** Starts the rounds of the features' timers. */
+  readonly timers: ReturnType<typeof createFeatureTimers>;
+  readonly notices: FeatureNotices;
+  /** Names of the handlers, jobs and timers of each feature. */
   private readonly handlers = new Map<string, string[]>();
   private readonly privateTitles = new Set<string>();
 
@@ -137,9 +148,12 @@ export class SpaceFeatures {
     features: readonly SpaceFeature[],
     private readonly plugins: () => PluginManager,
     appSecret: string,
+    log: Parameters<typeof createFeatureTimers>[2] = console,
   ) {
     this.all = features.map((feature) => ({ ...feature, routes: [...(feature.routes ?? []), ON_FOR_PAGE] }));
     this.key = secretKey(appSecret, "nibloft-space-feature-settings");
+    this.timers = createFeatureTimers(db, this, log);
+    this.notices = new FeatureNotices(this);
   }
 
   // --- The question -------------------------------------------------------------------------------
@@ -147,6 +161,12 @@ export class SpaceFeatures {
   /** Without a person, for what the server does by itself: available on the server, on in the space, allowed by the policy. */
   isOn(db: DbLike, id: string, workspaceId: string): boolean {
     return !!this.line(db, id, workspaceId)?.enabled && this.allowed(db, id, workspaceId);
+  }
+
+  /** The space of what an event, a job or a notice is about, if the feature is on there. */
+  spaceWhereOn(db: DbLike, id: string, about: About): string | null {
+    const workspaceId = spaceOfAbout(db, about);
+    return workspaceId !== null && this.isOn(db, id, workspaceId) ? workspaceId : null;
   }
 
   /** For a page or a row. Throws the 404 of a page that doesn't exist, whichever part of the answer was no. */
@@ -191,19 +211,14 @@ export class SpaceFeatures {
     return on;
   }
 
-  /** The spaces where a feature is on, for what the server does by itself in one after the other. */
+  /** The spaces where a feature is on. */
   spacesWith(db: DbLike, id: string): string[] {
-    return this.switchedOn(db, id).filter((workspaceId) => this.isOn(db, id, workspaceId));
-  }
-
-  /** By the owner's switch alone. */
-  private switchedOn(db: DbLike, id: string): string[] {
     return db
-      .select({ id: spaceFeatures.workspaceId })
+      .select({ workspaceId: spaceFeatures.workspaceId })
       .from(spaceFeatures)
       .where(and(eq(spaceFeatures.feature, id), eq(spaceFeatures.enabled, true)))
       .all()
-      .map(({ id }) => id);
+      .flatMap(({ workspaceId }) => (this.isOn(db, id, workspaceId) ? workspaceId : []));
   }
 
   private line(db: DbLike, id: string, workspaceId: string) {
@@ -218,7 +233,13 @@ export class SpaceFeatures {
     return this.plugins().spaceFeatureAvailable(id, db) && pluginsAllowed(db, workspaceScope(db, workspaceId), id);
   }
 
-  /** What a timer or a link provider of a feature is given of a space. */
+  /** What people know it by. */
+  nameOf(id: string): string {
+    const name = this.plugins().spaceFeatureManifest(id)?.name;
+    return name ? localized(name) : id;
+  }
+
+  /** What all that runs by itself is given of a space. */
   space(id: string, workspaceId: string): FeatureSpace {
     return {
       workspaceId,
@@ -280,8 +301,9 @@ export class SpaceFeatures {
   }
 
   /**
-   * Events that wait for a feature when it is switched off are not delivered any more, also if it is on again before they
-   * are due. A handler at work can't change anything from here on (`once` finds its line done).
+   * What waits for a feature when it is switched off is not done any more, also if it is on again before it is due: events, jobs and
+   * rounds of timers. What is at work can't change anything from here on (`once` finds its line done). What was given up stays in the
+   * list of administrators, who can have it tried again while the feature is on.
    */
   dropWaiting(tx: DbLike, id: string, workspaceId?: string) {
     const names = this.handlers.get(id);
@@ -292,7 +314,11 @@ export class SpaceFeatures {
         ? undefined
         : inArray(
             eventDeliveries.eventId,
-            tx.select({ id: events.id }).from(events).innerJoin(pages, eq(pages.id, events.pageId)).where(eq(pages.workspaceId, workspaceId)),
+            tx
+              .select({ id: events.id })
+              .from(events)
+              .leftJoin(pages, eq(pages.id, events.pageId))
+              .where(or(eq(pages.workspaceId, workspaceId), eq(events.workspaceId, workspaceId))),
           );
     tx.update(eventDeliveries).set({ state: "done", finishedAt: Date.now() }).where(and(waiting, ofSpace)).run();
   }
@@ -340,17 +366,40 @@ export class SpaceFeatures {
     return { userId, page, inSpace, ...this.space(id, workspaceId!) };
   }
 
-  /** The handlers of the features, each behind the question: when a change is offered, and again when it is delivered. */
-  registerHandlers(app: FastifyInstance) {
-    for (const { id, handlers } of this.all) {
-      const own = handlers?.(app) ?? [];
+  /** The handlers, jobs and timers of the features, each behind the question: when it is offered something, at each attempt and with each effect. */
+  registerWork(app: FastifyInstance) {
+    const names = new Set<string>();
+    for (const feature of this.all) {
+      const { handlers, timers } = handlersOf(this, feature, app);
+      for (const { name } of handlers) {
+        // Else the second of a name would never run, and nobody would hear of it. One of the server itself has no `mayRun`.
+        const known = app.eventDelivery.handlers.get(name);
+        if (names.has(name) || (known && !known.mayRun)) throw new Error(`${feature.id}: there is a handler, a job or a timer named ${name} already`);
+        names.add(name);
+      }
       this.handlers.set(
-        id,
-        own.map(({ name }) => name),
+        feature.id,
+        handlers.map(({ name }) => name),
       );
       // They belong to the connection: another server on it has them already (tests).
-      for (const handler of own) if (!app.eventDelivery.handlers.has(handler.name)) app.eventDelivery.register(this.behindQuestion(id, handler));
+      for (const handler of handlers) if (!app.eventDelivery.handlers.has(handler.name)) app.eventDelivery.register(handler);
+      for (const timer of timers) this.timers.add(feature.id, timer);
     }
+  }
+
+  /**
+   * Starts a job of a feature, in the transaction that decides on it, so that there are both or neither. `input` is JSON: ids, no
+   * titles and no values that somebody may not read. Jobs with the same `order` wait for each other. False: the feature is off
+   * there, or this is the end of a chain of reactions (`MAX_EVENT_DEPTH`).
+   */
+  startJob(tx: DbLike, feature: string, job: string, input: unknown, about: JobAbout, options: { order?: string; actorId?: string | null } = {}): boolean {
+    if (!this.handlers.get(feature)?.includes(job)) throw new Error(`There is no job named ${job} in ${feature}`);
+    return announceJob(tx, job, input, about, options);
+  }
+
+  /** Tells people something about a page with one of the feature's `notices`, in a transaction. Only who can read the page and wants to know. */
+  notify(tx: DbLike, feature: string, kind: string, notice: FeatureNotice) {
+    this.notices.send(tx, feature, kind, notice);
   }
 
   /** The link providers of the features. `LinkProviders` asks the question for them. */
@@ -361,64 +410,5 @@ export class SpaceFeatures {
         return { provider, feature };
       }),
     );
-  }
-
-  private behindQuestion(id: string, handler: EventHandler): EventHandler {
-    const onFor = (db: DbLike, pageId: string | null) => {
-      const page = pageId === null ? undefined : db.select({ workspaceId: pages.workspaceId }).from(pages).where(eq(pages.id, pageId)).get();
-      return !!page && this.isOn(db, id, page.workspaceId);
-    };
-    return {
-      ...handler,
-      rows:
-        handler.rows &&
-        ((tx) => {
-          // Once for each operation and database: an import has thousands of rows.
-          const asked = new Map<string, boolean>();
-          let own: ReturnType<NonNullable<EventHandler["rows"]>> | undefined;
-          return (change) => {
-            let on = asked.get(change.databaseId);
-            if (on === undefined) asked.set(change.databaseId, (on = onFor(tx, change.databaseId)));
-            return on ? (own ??= handler.rows!(tx))(change) : null;
-          };
-        }),
-      others: handler.others && ((tx) => (event) => (onFor(tx, event.pageId) ? handler.others!(tx)(event) : null)),
-      deliver: (delivery) => (onFor(this.db, delivery.event.pageId) ? handler.deliver(delivery) : undefined),
-    };
-  }
-
-  startTimers(app: FastifyInstance) {
-    for (const { id, timers = [] } of this.all)
-      for (const timer of timers) {
-        let busy = false;
-        const round = async () => {
-          if (busy) return;
-          busy = true;
-          try {
-            await this.runTimer(app, id, timer);
-          } catch (err) {
-            app.log.error({ err, feature: id }, "A timer of a feature stumbled");
-          } finally {
-            busy = false;
-          }
-        };
-        this.timers.push(setInterval(() => void round(), Math.max(1000, timer.every)).unref());
-      }
-  }
-
-  /** One round of a timer. A space whose turn fails doesn't keep the others from theirs. */
-  async runTimer(app: FastifyInstance, id: string, timer: FeatureTimer) {
-    for (const workspaceId of this.switchedOn(this.db, id)) {
-      try {
-        // Asked when its turn comes: the ones before it may have taken a while.
-        if (this.isOn(this.db, id, workspaceId)) await timer.run(this.space(id, workspaceId), app);
-      } catch (err) {
-        app.log.error({ err, feature: id, workspaceId }, "A timer of a feature failed in a space");
-      }
-    }
-  }
-
-  stop() {
-    for (const timer of this.timers.splice(0)) clearInterval(timer);
   }
 }

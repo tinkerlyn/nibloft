@@ -119,8 +119,11 @@ function linesOf(db: DbLike, userId: string, { is, order, notDue }: Selection, n
   return found.slice(0, NOTICES_READ);
 }
 
+/** What a feature said. A language that came to Nibloft after it was written down gets the English. */
+const featureText = ({ text }: NonNullable<NoticeContent["feature"]>, locale: Locale) => (text as Partial<Record<Locale, string>>)[locale] ?? text.en;
+
 /** Reads what the notices of watching say, each with the rights of this moment. Null: nothing that this person may know. */
-function watchNotices(db: DbLike, userId: string) {
+function watchNotices(db: DbLike, userId: string, locale: Locale) {
   const known = knownTo(db, userId);
   const canRead = canReadAs(db, userId);
   const whole = new Map<string, DatabaseProperty[]>();
@@ -197,6 +200,8 @@ function watchNotices(db: DbLike, userId: string) {
       return { kind: "comment", actorName: author?.name ?? null, comment: { threadId: last.threadId, excerpt: excerptOf(last), count: comments.length } };
     }
     const by = actorId ? (names([actorId])[0] ?? null) : null;
+    // It stays when its feature is switched off, like all that somebody was told.
+    if (content.feature) return { kind: "feature", actorName: by, text: featureText(content.feature, locale) };
     const automatic = !!content.automatic;
     const entered = viewsNamed(content.entered ?? []);
     if (content.imported && content.entered) return entered.length ? { kind: "entered", actorName: by, automatic, views: entered, items: content.imported.items } : null;
@@ -249,7 +254,7 @@ function sayLines(db: DbLike, userId: string, locale: Locale, lines: Line[], now
   const said = new Map<string, Said>();
   const [watch, comment, mention, reminder] = [idsOf("watch"), idsOf("comment"), idsOf("mention"), idsOf("reminder")];
   if (watch.length) {
-    const read = watchNotices(db, userId);
+    const read = watchNotices(db, userId, locale);
     const stored = new Map(
       db
         .select({ id: notifications.id, content: notifications.content, actorId: notifications.actorId })

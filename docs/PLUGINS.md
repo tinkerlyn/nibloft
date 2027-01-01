@@ -214,8 +214,8 @@ While a feature is off in a space, because of any of the three:
   of one of its pages says that there is nothing there, the same as an address that no feature has. Its sections in the page of
   an item show their title and the sentence the layout has for that. Its code isn't downloaded by somebody who has no space
   where it is on, and for a shared page not before the server has said that it is on there.
-- Its timers skip the space, and its event handlers aren't asked about changes there. What waited when somebody switched it
-  off is dropped and doesn't come back.
+- Its timers skip the space, its jobs don't run there, and its event handlers aren't asked about changes there. What waited when
+  somebody switched it off is dropped and doesn't come back. It tells nobody anything; notices that people have already stay.
 - Web links that it knows are plain links there, and it is asked nothing about them.
 - Its data and its settings in the space stay. Switched on again, everything is back.
 
@@ -250,7 +250,8 @@ allowed in such a manifest (`server`, `client`, `blocks`, `propertyTypes`, `side
 
 What it does is listed in three places in the code:
 
-- **On the server**, `SPACE_FEATURES` in `apps/server/src/space-features.ts`: its routes, timers, event handlers and link providers.
+- **On the server**, `SPACE_FEATURES` in `apps/server/src/space-features.ts`: its routes, event handlers, jobs, timers, kinds of
+  notices and link providers.
 - **In the web app**, the lists in `apps/web/src/lib/screens.ts`: its [places](#places-in-the-web-app).
 - **In the settings of a space**, `PARTS` in `apps/web/src/components/SpaceFeatures.tsx`: what its owners set up there beyond the
   `settings` of the manifest. It is loaded when somebody opens the settings of a space where the feature is on.
@@ -278,8 +279,11 @@ forget to:
       },
     },
   ],
-  timers: [{ every: 60_000, run: async (space) => { … } }],
+  // What it does by itself: see below.
   handlers: (app) => [ … ],
+  jobs: (app) => [ … ],
+  timers: (app) => [ … ],
+  notices: [ … ],
   linkProviders: (app) => [ … ],
 }
 ```
@@ -295,16 +299,13 @@ forget to:
   transaction that writes: the feature can be off by then, or the person gone. For a page that is `use.page(id, role, tx)`, for a
   space `app.spaceFeatures.requireSpace(tx, use.userId, "<feature>", use.workspaceId, role)`. `use.on(tx)` alone only says whether the
   feature is on, and nothing about the person.
-- *Timers* run once per round for each space where the feature is on, one after the other. After waiting for anything, ask
-  `space.on()` before the next step, in the transaction that writes (`space.on(tx)`).
-- *Event handlers* are ordinary ones ([how to write one](TRACKER_CONTRACTS.md#writing-a-handler)); more under
-  [Handlers of a feature](TRACKER_CONTRACTS.md#handlers-of-a-feature-for-spaces).
+- *Event handlers, jobs, timers and notices*: [What a feature does by itself](#what-a-feature-does-by-itself).
 - *Link providers* say more of some [web links](DATABASES.md#web-links) than their title, such as the state of a pull request:
   [how to write one](TRACKER_CONTRACTS.md#writing-a-link-provider). They are asked about links in spaces where the feature is on, and
   can change no others. If its titles may be private (`privateTitles`), the feature has `privateLinkTitles` in
   `GET /api/workspaces/:id/features`: its settings have to say that everybody who can read an item reads them there.
   Only links that a member of the space added get such titles. When a connection is removed, `app.linkProviders.release` takes them away again.
-- *Anything else* (a job of its own, a part inside another route) asks `app.spaceFeatures`: `requirePage` or `requireSpace` for
+- *Anything else* (a part inside another route) asks `app.spaceFeatures`: `requirePage` or `requireSpace` for
   a person, `isOn` for what the server does by itself, each time it runs and not only when it is planned.
 - *Access tokens* are refused on these routes, as on every route that isn't in the list of `api-tokens.ts`. The iPad app
   doesn't know features yet.
@@ -347,6 +348,73 @@ featureWidgets.push({ feature: "product_management", name: "week", part: code(()
 - *Tests.* `apps/web/test/featurePlaces.test.tsx` and `space-features.test.tsx` do each kind with a feature that exists only there.
 
 The iPad app has none of these places yet.
+
+### What a feature does by itself
+
+Four things happen without a request: it answers changes, does something regularly, finishes work that was started, and tells
+people. All four are behind the same question as its routes. Where the feature is off, forbidden or not made available, nothing of
+it runs and nobody is told anything.
+
+```ts
+handlers: (app) => [
+  {
+    name: "product-management-closed", // stored with each event: never rename it, never reuse it
+    label: () => t("…"), // what administrators read if it was given up
+    reach: "inside",
+    wants: { rows: { columns: ["task.status"], keep: ["tracker.estimate"] }, events: ["comment.created"] },
+    deliver: ({ event, decision, once }, space) => {
+      once("sync", (tx) => app.spaceFeatures.startJob(tx, "product_management", "product-management-sync", { … }, { pageId: event.pageId! }));
+    },
+  },
+],
+jobs: (app) => [{ name: "product-management-sync", label, reach: "outside", run: async ({ decision, key, signal }, space) => { … } }],
+timers: (app) => [{ name: "product-management-nightly", label, every: 3_600_000, run: async ({ once }, space) => { … } }],
+notices: [{ kind: "sprint_ends", label: () => t("…") }],
+```
+
+Names of handlers, jobs and timers are shared by all features and the server itself, and stored with what waits: begin them with the id of
+the feature (with hyphens), and never rename one. A name that is taken stops the server from starting. Each of them is delivered as
+an event is ([Writing a handler](TRACKER_CONTRACTS.md#writing-a-handler)): later and outside the change, for a limited time
+(`seconds`, 60 if not said), at least once, up to ten times in a day. What is given up after that is in the administrators'
+list with its reason. What one writes inside Nibloft it writes with `once`, so that a second attempt doesn't repeat it. `space` has
+the settings there (`space.settings()`), and `space.on()` to ask after waiting for something; `once` asks by itself.
+
+- *Handlers* say beforehand, as data, what they want to be told of. Of items: changes of columns with a
+  [meaning](TRACKER_CONTRACTS.md#meanings-of-columns), and what happens to the item as a whole (new, moved, to the trash and back);
+  `kinds` narrows that, `keep` names columns whose value is kept as it was then. `decision.columns` has the ids of these columns. Of
+  everything else: names of announced events, with what was announced in `decision.content`. None of the feature's code runs while
+  somebody's change is written, so it can neither slow it down nor stop it.
+- *Events without a page*: `announceEvent(tx, { kind, content, workspaceId })` says which space something is about, and reaches
+  handlers in that space. An event with neither a page nor a space reaches no feature.
+- *Jobs* are started with `app.spaceFeatures.startJob(tx, feature, job, input, { pageId } | { workspaceId })` in the transaction that
+  decides on them, so there are both or neither. `input` is JSON, at the job as `decision`: ids, no titles and no values. `false` means that
+  the feature is off there, or that this is the fifth reaction to a reaction. So a job that starts itself again ends there without a
+  word: to ask somebody again and again, use a timer. Each job is by itself; those with the same `order` wait
+  for each other, which also keeps a target that is down from holding up the others.
+- *For an import start one job*, not one for each row: each costs about a millisecond in the transaction of whoever starts it, and a
+  few more when it is done.
+- *Timers* have a round in each space where the feature is on, every `every` milliseconds (a minute at least), and the first one when
+  it is first switched on. When the next is due is stored: one that was missed while the server was off is made up for with one round at the
+  next start. There is no new round while one is at work or waits for another attempt. They are looked at every ten seconds, and not
+  at all if no feature has one. `reach` is always inside: a round that has something to send starts a job for it.
+- *Spaces don't wait for each other.* Each has its own turns (`parallel`, 4 if not said). One handler works on up to 40 things at
+  once in all spaces together; beyond that the spaces take turns. Behind more than 40 attempts that hang a space can wait for as long as
+  one may take: a minute, if `seconds` doesn't say less. So keep `seconds` short for a service outside, and give it `signal`.
+- *Switched off*, all that waits in that space is dropped and doesn't come back, and what is at work can't write any more. What was
+  given up stays in the administrators' list. Trying it again is refused while the feature is off there, and delivers it
+  once it is on again.
+- *Notices*: `app.spaceFeatures.notify(tx, feature, kind, { pageId, userIds, text, actorId, at, about })`, in a step of a handler, a job or a
+  round. `text: (t, locale) => …` gives one sentence, which is written down in all languages at that moment. It stands under the title of
+  the page and is read by everybody of `userIds` who may read that page: **nothing of another page belongs in it**, no title, name or
+  value. Nothing checks the stored sentence for that. In a handler call it inside `once`, or each attempt tells again, and with
+  `at: event.at`, so that nobody is told of what happened before they came to the page. A notice waits five minutes, and a later one
+  of the same kind about the same page takes its place, unless the two have different `about`.
+- *Who gets a notice*: of `userIds` only who can read the page, when it is told, when it is given and when it is read, and only who
+  hasn't switched the kind off. People find each kind in My account › Notifications, for the inbox and for e-mail (off at first), if
+  the feature is on in a space of theirs or they were told something by it. It shows in the inbox of the web and the iPad. It is no push.
+- *Without any feature* that does something by itself, no timer runs and a change costs what it did before.
+- *Tests*: `space-feature-fixture.ts` has a feature with one of everything; `feature-work.test.ts` and `feature-notices.test.ts` show how
+  to drive it.
 
 ## Server side (`server.js`)
 

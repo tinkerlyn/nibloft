@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ListFilter } from "lucide-react";
 import { Link } from "react-router-dom";
@@ -8,6 +8,8 @@ import {
   t,
   type AccountEmailKind,
   type EmailPrefs,
+  type FeatureNoticeChannel,
+  type FeatureNoticeSettings,
   type PushDevices,
   type WatchedView,
   type WatchPrefs,
@@ -22,6 +24,7 @@ import { watchedViewsKey, watchView } from "./queries";
 export const emailPrefsKey = ["email-prefs"] as const;
 export const watchPrefsKey = ["watch-prefs"] as const;
 export const pushDevicesKey = ["push-devices"] as const;
+export const featureNoticesKey = ["feature-notices"] as const;
 
 type Prefs<K extends string> = Record<K, boolean>;
 
@@ -37,7 +40,7 @@ function useStorePrefs<K extends string>(queryKey: readonly string[]) {
 }
 
 /** Switches that are saved one by one. */
-function Switches<K extends string>({
+function Switches<K extends string, Saved = Prefs<K>>({
   url,
   store,
   prefs,
@@ -47,7 +50,7 @@ function Switches<K extends string>({
 }: {
   url: string;
   /** Keeps what the server says it stored. */
-  store: (kind: K, saved: SavedPrefs<K>) => void;
+  store: (kind: K, saved: { prefs: Saved }) => void;
   prefs: Prefs<K>;
   kinds: readonly K[];
   label: (kind: K) => string;
@@ -60,7 +63,7 @@ function Switches<K extends string>({
     setError(null);
     setChosen((old) => ({ ...old, [kind]: on }));
     try {
-      store(kind, await api<SavedPrefs<K>>(url, { method: "PUT", body: { [kind]: on } }));
+      store(kind, await api<{ prefs: Saved }>(url, { method: "PUT", body: { [kind]: on } }));
     } catch (err) {
       setError(err);
     }
@@ -161,6 +164,40 @@ export function EmailSettings() {
       label={(kind) => t(`account.email_${kind}`)}
       help={t("account.emailsHelp")}
     />
+  );
+}
+
+/** Notices that features for spaces have, each kind by itself. Nothing at all, not even its heading, for somebody who has no such feature. */
+export function FeatureNotices({ section }: { section: (content: ReactNode) => ReactNode }) {
+  const qc = useQueryClient();
+  const url = "/account/feature-notices";
+  const { data, error } = useQuery({ queryKey: featureNoticesKey, queryFn: () => api<FeatureNoticeSettings>(url) });
+  if (!data) return error ? section(<ErrorText error={error} />) : null;
+  const { kinds, prefs, mail } = data;
+  if (!kinds.length) return null;
+  const store = (channel: FeatureNoticeChannel, kind: string, saved: FeatureNoticeSettings["prefs"]) =>
+    qc.setQueryData<FeatureNoticeSettings>(
+      featureNoticesKey,
+      (old) => old && { ...old, prefs: { ...old.prefs, [channel]: { ...old.prefs[channel], [kind]: saved[channel][kind]! } } },
+    );
+  const label = (kind: string) => kinds.find(({ key }) => key === kind)!.label;
+  // An e-mail says what was told in Nibloft, so there is none of what isn't.
+  const mailed = kinds.filter(({ key }) => prefs.inbox[key]);
+  const switches = (channel: FeatureNoticeChannel, of: typeof kinds) => (
+    <Switches<string, FeatureNoticeSettings["prefs"]>
+      url={`${url}/${channel}`}
+      store={(kind, saved) => store(channel, kind, saved.prefs)}
+      prefs={prefs[channel]}
+      kinds={of.map(({ key }) => key)}
+      label={label}
+      help={t(`account.featureNotices_${channel}`)}
+    />
+  );
+  return section(
+    <div className="grid gap-5">
+      {switches("inbox", kinds)}
+      {mail && mailed.length > 0 && switches("email", mailed)}
+    </div>,
   );
 }
 

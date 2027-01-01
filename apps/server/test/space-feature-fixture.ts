@@ -1,13 +1,14 @@
 import fs from "node:fs";
 import path from "node:path";
-import { eq } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import { vi } from "vitest";
 import { makeTestTempDir, removeTestTempDirSync } from "../../../scripts/test-temp.mjs";
-import { pages } from "../src/db/schema.js";
+import type { buildApp } from "../src/app.js";
+import type { Db } from "../src/db/index.js";
 import type { Delivery } from "../src/event-delivery.js";
+import type { Told } from "../src/feature-work.js";
 import type { LinkProvider } from "../src/link-providers.js";
-import type { FeatureSpace, FeatureTimer, FeatureUse, SpaceFeature } from "../src/space-features.js";
+import type { FeatureSpace, FeatureUse, SpaceFeature } from "../src/space-features.js";
 import { makeApp } from "./helpers.js";
 
 /** A feature for spaces that exists in tests only, with one of everything. */
@@ -27,18 +28,22 @@ export const MANIFEST = {
 export interface Calls {
   routes: { route: string; use: FeatureUse }[];
   rounds: string[];
-  asked: string[];
-  delivered: Delivery[];
-  /** Instead of noting the event or the round. */
-  deliver?: (delivery: Delivery) => unknown;
-  round?: (space: FeatureSpace) => unknown;
+  delivered: Delivery<Told>[];
+  /** Spaces, with what each was started with. */
+  jobs?: [string, unknown][];
+  /** After noting the event, the round or the job. */
+  deliver?: (delivery: Delivery<Told>, space: FeatureSpace) => unknown;
+  round?: (space: FeatureSpace, delivery: Delivery<null>) => unknown;
+  job?: (delivery: Delivery<any>, space: FeatureSpace) => unknown;
+  /** How long an attempt of the job and the timer may take. */
+  seconds?: number;
   linkProviders?: readonly LinkProvider[];
 }
 
 /** "Repositories" of the feature: its own things, each in a space. */
 export const repositories = new Map<string, string>();
 
-export function probe(calls: Calls): SpaceFeature & { timers: FeatureTimer[] } {
+export function probe(calls: Calls): SpaceFeature {
   const answer = (route: string) => (use: FeatureUse) => {
     calls.routes.push({ route, use });
     return { route, space: use.workspaceId, settings: use.settings() };
@@ -70,39 +75,76 @@ export function probe(calls: Calls): SpaceFeature & { timers: FeatureTimer[] } {
         handler: answer("repository"),
       },
     ],
-    timers: [
-      {
-        every: 60_000,
-        run: async (space) => {
-          calls.rounds.push(space.workspaceId);
-          await calls.round?.(space);
-        },
-      },
-    ],
     linkProviders: () => calls.linkProviders ?? [],
     handlers: () => [
       {
         name: "probe-rows",
         label: () => "Probe",
         reach: "inside",
-        rows: (tx) => (change) => {
-          calls.asked.push(tx.select({ id: pages.workspaceId }).from(pages).where(eq(pages.id, change.rowId)).get()!.id);
-          return { decision: null };
-        },
-        deliver: async (delivery) => {
+        wants: { rows: { columns: ["tracker.type"], keep: ["tracker.estimate"] } },
+        deliver: async (delivery, space) => {
           calls.delivered.push(delivery);
-          await calls.deliver?.(delivery);
+          await calls.deliver?.(delivery, space);
         },
       },
       {
         name: "probe-others",
         label: () => "Probe",
         reach: "inside",
-        others: () => () => ({ decision: null }),
+        wants: { events: ["probe.happened"] },
         deliver: (delivery) => void calls.delivered.push(delivery),
       },
     ],
+    jobs: () => [
+      {
+        name: "probe-job",
+        label: () => "Probe job",
+        reach: "inside",
+        seconds: calls.seconds,
+        run: async (delivery, space) => {
+          calls.jobs?.push([space.workspaceId, delivery.decision]);
+          await calls.job?.(delivery, space);
+        },
+      },
+      {
+        name: "probe-send",
+        label: () => "Probe request",
+        reach: "outside",
+        run: (delivery, space) => void calls.jobs?.push([space.workspaceId, delivery.decision]),
+      },
+    ],
+    timers: () => [
+      {
+        name: "probe-round",
+        label: () => "Probe timer",
+        every: 60_000,
+        seconds: calls.seconds,
+        run: async (delivery, space) => {
+          calls.rounds.push(space.workspaceId);
+          await calls.round?.(space, delivery);
+        },
+      },
+    ],
+    notices: [
+      { kind: "done", label: () => "Something is done" },
+      { kind: "late", label: () => "Something is late" },
+    ],
   };
+}
+
+interface ProbeOptions extends Pick<Parameters<typeof buildApp>[0], "mailSender"> {
+  /** A database that is there already: on a file, for a server that is started again. */
+  db?: Db;
+  /** Another feature than the probe as it is. */
+  change?: (feature: SpaceFeature) => SpaceFeature;
+}
+
+/** The feature's folder, as the server looks for it at its start. */
+export function writeManifest(root: string, manifest: Record<string, unknown> = MANIFEST) {
+  const folder = path.join(root, String(manifest.id));
+  fs.mkdirSync(folder, { recursive: true });
+  fs.writeFileSync(path.join(folder, "manifest.json"), JSON.stringify(manifest));
+  fs.writeFileSync(path.join(folder, "server.js"), "export function activate() {}");
 }
 
 /** A server whose only plugins are `manifests` ("probe" if not said), with the probe in its list of features. */
@@ -111,21 +153,18 @@ export async function makeProbeApp(
   manifests: Record<string, unknown>[] = [MANIFEST],
   installed: Record<string, unknown>[] = [],
   linkProviders: readonly LinkProvider[] = [],
+  more: ProbeOptions = {},
 ) {
+  const { db, mailSender, change = (feature) => feature } = more;
   const dir = makeTestTempDir("nibloft-space-features-");
-  const write = (root: string, manifest: Record<string, unknown>) => {
-    const folder = path.join(root, String(manifest.id));
-    fs.mkdirSync(folder, { recursive: true });
-    fs.writeFileSync(path.join(folder, "manifest.json"), JSON.stringify(manifest));
-    fs.writeFileSync(path.join(folder, "server.js"), "export function activate() {}");
-  };
-  for (const manifest of manifests) write(dir, manifest);
+  for (const manifest of manifests) writeManifest(dir, manifest);
   vi.stubEnv("BUILTIN_PLUGINS_DIR", dir);
   try {
     return await makeApp(
-      (dataDir) => installed.forEach((manifest) => write(path.join(dataDir, "plugins"), manifest)),
+      (dataDir) => installed.forEach((manifest) => writeManifest(path.join(dataDir, "plugins"), manifest)),
       {},
-      { spaceFeatures: [probe(calls)], linkProviders },
+      { spaceFeatures: [change(probe(calls))], linkProviders, mailSender },
+      db,
     );
   } finally {
     vi.unstubAllEnvs();

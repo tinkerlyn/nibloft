@@ -1,12 +1,12 @@
 import { setImmediate as nextTurn } from "node:timers/promises";
-import { COMMENT_REACTIONS, formatDate, iconText, intlLocale, t, tIn, type DateOrder, type Locale, type MessageKey, type Notice, type NoticeGroup } from "@nibloft/shared";
+import { COMMENT_REACTIONS, formatDate, iconText, intlLocale, t, tIn, type DateOrder, type Locale, type MessageKey, type Notice, type NoticeGroup, watchedNotice } from "@nibloft/shared";
 import { sql } from "drizzle-orm";
 import type { Db } from "./db/index.js";
 import type { EventHandler } from "./event-handlers.js";
 import { readGiven } from "./inbox.js";
 import { linkLabel } from "./item-links.js";
 import type { Mailer, Notification } from "./mail.js";
-import { NOTICE_GIVEN, type GivenNotice } from "./notices.js";
+import { NOTICE_GIVEN, type FeatureWanted, type GivenNotice } from "./notices.js";
 import { watchedAmong } from "./view-watching.js";
 import { isWatching } from "./watching.js";
 
@@ -20,24 +20,25 @@ import { isWatching } from "./watching.js";
 
 const PORTION = 100;
 
-export const noticeMailHandler = (db: Db, mailer: Mailer): EventHandler<GivenNotice> => ({
+export const noticeMailHandler = (db: Db, mailer: Mailer, featureWanted: FeatureWanted): EventHandler<GivenNotice> => ({
   name: "notice-mail",
   label: () => t("account.emails"),
   reach: "outside",
   parallel: 2,
   // Longer than the mail server is given for an answer (mail.ts).
   seconds: 120,
-  others: () => {
+  others: (tx) => {
     const on = mailer.enabled();
-    return ({ kind, content }) => {
+    return ({ kind, pageId, content }) => {
       if (kind !== NOTICE_GIVEN || !on) return null;
       const given = content as GivenNotice;
+      if (given.feature) return pageId && featureWanted(tx, given.userId, pageId, given.feature, "email") ? { decision: given } : null;
       const prefs = mailer.prefs(given.userId);
       return given.about.some((one) => prefs[one]) ? { decision: given } : null;
     };
   },
   async deliver({ decision }) {
-    const { userId } = decision;
+    const { userId, feature } = decision;
     const items = "batch" in decision ? await itemsOf(db, userId, decision.batch) : null;
     if (items && !items.count) return;
     await mailer.sendNotification(userId, ({ locale, dateOrder }) => {
@@ -47,6 +48,8 @@ export const noticeMailHandler = (db: Db, mailer: Mailer): EventHandler<GivenNot
         return prefs.assigned ? { title, body: "", url: "/reminders" } : null;
       }
       const told = noticeFor(db, userId, locale, items ? items.one! : (decision as { noticeId: string }).noticeId, prefs);
+      // Asked once more: switched off since, by this person or where the page is now.
+      if (feature && told && !featureWanted(db, userId, told.group.pageId, feature, "email")) return null;
       return told ? noticeMail(told.group, told.notice, locale, dateOrder) : null;
     });
   },
@@ -62,7 +65,11 @@ export function noticeFor(db: Db, userId: string, locale: Locale, noticeId: stri
   const [group] = readGiven(db, userId, locale, [noticeId], options);
   if (!group) return null;
   const [whole] = group.notices as [Notice];
-  const notice = wanted ? without(whole, wanted, isWatching(db, userId, group.pageId), (views) => new Set(watchedAmong(db, userId, views))) : whole;
+  // Whether that of a feature is wanted is for the caller to ask.
+  const notice =
+    wanted && whole.kind !== "feature"
+      ? without(whole, wanted, isWatching(db, userId, group.pageId), (views) => new Set(watchedAmong(db, userId, views)))
+      : whole;
   return notice && { group, notice };
 }
 
@@ -105,16 +112,19 @@ const importedSentence = (locale: Locale, name: string | null, count: number, wh
 /** The same words as in the inbox (`InboxPage.tsx`), after the item they are about. */
 function noticeMail(group: NoticeGroup, notice: Notice, locale: Locale, order: DateOrder | null): Notification {
   const { actorName: name, status, due, assignees, comment, items, views, reactions } = notice;
+  // That of a feature for spaces brings its own words (`text`).
   const kind = notice.kind as "assigned" | "added" | "entered" | "status" | "due" | "assignee" | "comment" | "reaction";
   const count = comment?.count ?? 1;
   const text = (key: MessageKey, params?: Record<string, string | number>) => tIn(locale, key, params);
-  const what = items
-    ? importedSentence(locale, name, items, kind === "entered" ? "importedView" : "imported")
-    : reactions && reactions.people > 1
-      ? text("notices.peopleReacted", { count: reactions.people })
-      : name
-        ? text(`notices.by.${kind}`, { name, count })
-        : text(`notices.no.${kind}`, { count });
+  const what =
+    notice.text ??
+    (items
+      ? importedSentence(locale, name, items, kind === "entered" ? "importedView" : "imported")
+      : reactions && reactions.people > 1
+        ? text("notices.peopleReacted", { count: reactions.people })
+        : name
+          ? text(`notices.by.${kind}`, { name, count })
+          : text(`notices.no.${kind}`, { count }));
 
   /** What changed is said before the values unless the title says it. */
   const change = (about: "status" | "due", before: string, after: string) => `${kind === about ? "" : `${text(`notices.no.${about}`)}: `}${before} → ${after}`;
@@ -136,7 +146,7 @@ function noticeMail(group: NoticeGroup, notice: Notice, locale: Locale, order: D
   ];
   return {
     title: `${iconText(group.icon)}${linkLabel(group.title || text("common.untitled"), group.key ?? undefined)} – ${what}`,
-    body: [lines.join("\n"), ["assigned", "entered", "reaction"].includes(kind) ? "" : text("notices.youWatch")].filter(Boolean).join("\n\n"),
+    body: [lines.join("\n"), watchedNotice(kind) ? text("notices.youWatch") : ""].filter(Boolean).join("\n\n"),
     url: `/page/${group.pageId}${comment ? `?comment=${comment.threadId}` : ""}`,
   };
 }
