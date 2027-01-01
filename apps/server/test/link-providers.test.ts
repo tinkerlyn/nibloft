@@ -132,7 +132,7 @@ beforeEach(async () => {
   web.answer = async () => "<title>The page</title>";
   free = forge("free");
   owned = forge("owned");
-  calls = { routes: [], rounds: [], asked: [], delivered: [], linkProviders: [owned] };
+  calls = { routes: [], rounds: [], delivered: [], linkProviders: [owned] };
   app = await makeProbeApp(calls, [MANIFEST], [], [free]);
   warned.length = 0;
   app.log.warn = ((one: unknown) => void warned.push(one)) as typeof app.log.warn;

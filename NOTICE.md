@@ -315,3 +315,5 @@ Newest last. Keep this list up to date with each significant change.
   feature can also have groups in Tasks and a widget on Home. The address of a page of a feature that is off says so.
 - 2027-01-01: "New item": one window, reachable from everywhere, for a new row of any database, with the template and the
   fields that fit the chosen project and type, similar items named while the title is typed, and what is half written kept.
+- 2027-01-01: prepared, with nothing to see yet: what a feature for spaces does by itself. It can answer changes, do something
+  regularly, finish work that was started, also after a restart, and tell people with notices that each can switch off by kind.

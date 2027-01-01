@@ -5,6 +5,7 @@ import {
   t,
   type DatabaseData,
   type DatabaseViewInfo,
+  type FeatureNoticeSettings,
   type Notice,
   type NoticeKind,
   type NoticeList,
@@ -19,7 +20,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { InboxPage, stillListed } from "../src/notices/InboxPage";
 import { laterChoices } from "@nibloft/shared";
 import { noticesKey, watchedViewsKey, watchKey } from "../src/notices/queries";
-import { EmailSettings, emailPrefsKey, pushDevicesKey, PushSettings, WatchedViews, watchPrefsKey, WatchSettings } from "../src/notices/NoticeSettings";
+import { EmailSettings, emailPrefsKey, FeatureNotices, featureNoticesKey, pushDevicesKey, PushSettings, WatchedViews, watchPrefsKey, WatchSettings } from "../src/notices/NoticeSettings";
 import { ViewWatchPanel } from "../src/notices/ViewWatchPanel";
 import { ViewWatchButton, WatchButton } from "../src/notices/WatchButton";
 import { WatchPanel } from "../src/notices/WatchPanel";
@@ -130,6 +131,12 @@ it("has a sentence for every kind in every language, also without a name", () =>
   }
 });
 
+it("says what a feature for spaces tells in the words it came with", () => {
+  const shown = inbox([notice("feature", { text: "All checks of <main> passed", unread: true })]);
+  expect(shown).toContain("All checks of &lt;main&gt; passed");
+  expect(shown).toContain('data-notice="feature"');
+});
+
 it("hides what was put off only until the server's list says so, or it would never come back", () => {
   const answer = (...kinds: NoticeKind[]): NoticesAnswer => ({
     groups: [{ pageId: "p1", title: "A", icon: null, kind: "row", key: null, notices: kinds.map((kind) => notice(kind)) }],
@@ -183,6 +190,27 @@ it("has a switch for each reason to watch and for each kind of e-mail, or says t
   qc.setQueryData(emailPrefsKey, { enabled: false, prefs });
   expect(html(<EmailSettings />)).toContain(t("account.emailsOff"));
   expect(html(<EmailSettings />)).not.toContain("<input");
+});
+
+it("has a switch for each kind of notice that features for spaces have, by place, and no section without any", () => {
+  const show = (settings?: Partial<FeatureNoticeSettings>) => {
+    const kinds = ["done", "late"].map((kind) => ({ key: `probe.${kind}`, label: `Probe: ${kind}` }));
+    const prefs = { inbox: { "probe.done": true, "probe.late": false }, email: { "probe.done": false, "probe.late": true } };
+    if (settings) qc.setQueryData(featureNoticesKey, { kinds, prefs, mail: true, ...settings });
+    return html(<FeatureNotices section={(content) => <section>{content}</section>} />);
+  };
+  const switches = (markup: string) => [...markup.matchAll(/<input[^>]*>/g)].map(([input]) => [/data-switch="([^"]+)"/.exec(input)![1], input.includes("checked")]);
+  expect(show()).toBe("");
+  const shown = show({});
+  // What isn't told in Nibloft isn't mailed either, so there is no switch for it.
+  expect(switches(shown)).toEqual([
+    ["probe.done", true],
+    ["probe.late", false],
+    ["probe.done", false],
+  ]);
+  for (const text of ["Probe: done", t("account.featureNotices_inbox"), t("account.featureNotices_email")]) expect(shown).toContain(text);
+  expect(switches(show({ mail: false }))).toHaveLength(2);
+  expect(show({ kinds: [] })).toBe("");
 });
 
 it("has the same switches for each iPad with push notifications, says how to get one, and what doesn't come yet", () => {

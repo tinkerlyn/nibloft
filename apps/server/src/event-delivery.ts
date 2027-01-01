@@ -6,7 +6,7 @@ import { newOperation } from "./change-context.js";
 import type { Db, DbLike } from "./db/index.js";
 import { eventDeliveries, events } from "./db/schema.js";
 import { stepAfter, whileReacting } from "./event-depth.js";
-import { eventHandlers, type EventHandler } from "./event-handlers.js";
+import { eventHandlers, type About, type EventHandler } from "./event-handlers.js";
 import { eventForPerson, type PersonalEvent } from "./event-readers.js";
 
 /**
@@ -25,7 +25,11 @@ const DAY = 24 * HOUR;
 /** After each failure the wait before the next attempt: ten attempts in a day. After the last one the line is given up. */
 const WAITS = [10 * SECOND, MINUTE, 5 * MINUTE, 30 * MINUTE, HOUR, 2 * HOUR, 4 * HOUR, 8 * HOUR, 8 * HOUR];
 export const MAX_ATTEMPTS = WAITS.length + 1;
+/** No line is due later than this after a failure, unless the clock was ahead. */
+export const LONGEST_WAIT = Math.max(...WAITS);
 const PARALLEL = 4;
+/** Of one handler of a feature, in all spaces together. Beyond that the spaces take turns. */
+const PARALLEL_SPACES = 40;
 const SECONDS = 60;
 /** New lines wake the worker. This is for the others: a wait that is over, a line left behind by a stop. */
 const LOOK_EVERY = 5 * SECOND;
@@ -39,6 +43,7 @@ export interface OtherEvent {
   at: number;
   kind: string;
   pageId: string | null;
+  workspaceId: string | null;
   actorId: string | null;
   depth: number;
   content: unknown;
@@ -47,7 +52,7 @@ export interface OtherEvent {
 /** What a handler is given. */
 export interface Delivery<Decision = unknown> {
   /** Which event it is, without what it holds. */
-  event: Pick<OtherEvent, "id" | "at" | "kind" | "pageId" | "actorId" | "depth">;
+  event: Pick<OtherEvent, "id" | "at" | "kind" | "pageId" | "workspaceId" | "actorId" | "depth">;
   /**
    * What the handler decided when the event was written. A version of it from before an update of the server can come, too.
    * Nobody's rights are applied to it: not for a text that a person gets.
@@ -101,18 +106,28 @@ type Log = Record<"warn" | "error", (obj: unknown, msg?: string) => void>;
 function readEvent(db: DbLike, line: Line): RowEvent | OtherEvent | null {
   const event = db.select().from(events).where(eq(events.id, line.eventId)).get();
   if (!event) return null;
-  const { content: stored, changeId, pageId, ...head } = event;
+  const { content: stored, changeId, pageId, workspaceId, ...head } = event;
   const content = JSON.parse(stored) as unknown;
-  if (changeId === null) return { ...head, pageId, content };
+  if (changeId === null) return { ...head, pageId, workspaceId, content };
   const { snapshot, ...rest } = content as Pick<RowEvent, "snapshot">;
   const columns = line.columns && (JSON.parse(line.columns) as string[]);
   const own = snapshot && columns ? Object.fromEntries(columns.map((id) => [id, snapshot[id] ?? null])) : null;
   return { ...head, ...rest, rowId: pageId, changeId, snapshot: own } as RowEvent;
 }
 
+const aboutOf = (event: RowEvent | OtherEvent): About => ("rowId" in event ? { pageId: event.rowId, workspaceId: null } : event);
+
+/** The work of one handler. `in`: how much of it in each space (null: it isn't of a feature). `waiting`: spaces without room for now. */
+interface Turns {
+  working: Set<Promise<void>>;
+  in: Map<string | null, number>;
+  waiting: Set<string>;
+}
+
 export function createEventDelivery(db: Db, log: Log) {
   const handlers = eventHandlers(db.$client);
-  const busy = new Map<string, Set<Promise<void>>>();
+  const busy = new Map<string, Turns>();
+  const allWork = () => [...busy.values()].flatMap(({ working }) => [...working]);
   let stopping: Promise<void> | undefined;
   let woken = false;
   let turn: Promise<unknown> = Promise.resolve();
@@ -134,20 +149,28 @@ export function createEventDelivery(db: Db, log: Log) {
   const held = (line: Line) => and(eq(eventDeliveries.id, line.id), eq(eventDeliveries.state, "waiting"), eq(eventDeliveries.attempts, line.attempts));
 
   // The first line that is due, with none before it for the same row that is still to be done.
-  const next = db.$client
-    .prepare<[string, number], number>(
-      `SELECT d.id FROM event_deliveries d
-       WHERE d.handler = ? AND d.state = 'waiting' AND d.next_at <= ? AND NOT EXISTS (
+  const firstDue = (inSpace: string) =>
+    db.$client
+      .prepare<unknown[], number>(
+        `SELECT d.id FROM event_deliveries d
+       WHERE d.handler = ? ${inSpace} AND d.state = 'waiting' AND d.next_at <= ? AND NOT EXISTS (
          SELECT 1 FROM event_deliveries e
          WHERE e.handler = d.handler AND e.stream = d.stream AND e.event_id < d.event_id AND e.state = 'waiting')
        ORDER BY d.next_at, d.id LIMIT 1`,
+      )
+      .pluck();
+  const next = firstDue("");
+  const nextIn = firstDue("AND d.space = ?");
+  const spacesDue = db.$client
+    .prepare<[string, number], string>(
+      "SELECT DISTINCT space FROM event_deliveries WHERE handler = ? AND state = 'waiting' AND space IS NOT NULL AND next_at <= ?",
     )
     .pluck();
 
-  function take(handler: EventHandler): Line | null {
+  function take(handler: EventHandler, space: string | null): Line | null {
     for (;;) {
       const now = Date.now();
-      const id = next.get(handler.name, now);
+      const id = space === null ? next.get(handler.name, now) : nextIn.get(handler.name, space, now);
       if (id === undefined) return null;
       // Due still: another server on the same folder, during an update, may have taken it since.
       const waiting = and(eq(eventDeliveries.id, id), eq(eventDeliveries.state, "waiting"), lte(eventDeliveries.nextAt, now));
@@ -171,13 +194,16 @@ export function createEventDelivery(db: Db, log: Log) {
 
   function deliveryOf(line: Line, event: RowEvent | OtherEvent, handler: EventHandler, signal: AbortSignal): Delivery {
     const { id, at, kind, actorId, depth } = event;
-    const [pageId, causeId] = "rowId" in event ? [event.rowId, event.changeId] : [event.pageId, null];
+    const about = aboutOf(event);
+    const { pageId, workspaceId } = about;
+    const causeId = "rowId" in event ? event.changeId : null;
     /** What was done so far, with what it gave. */
     const effectsIn = (tx: DbLike) => {
       // Else a stop between the note and the change would lose the change.
       if (!db.$client.inTransaction) throw new Error("`claim` belongs in the transaction of the change");
       const now = tx.select({ effects: eventDeliveries.effects }).from(eventDeliveries).where(held(line)).get();
-      if (!now) throw new DeliveryError("too_late");
+      // Nor is there anything to do for a feature that is off there since.
+      if (!now || handler.mayRun?.(tx, about) === false) throw new DeliveryError("too_late");
       return JSON.parse(now.effects) as Record<string, unknown>;
     };
     const note = (tx: DbLike, effect: string, result: unknown) =>
@@ -192,7 +218,7 @@ export function createEventDelivery(db: Db, log: Log) {
       return true;
     };
     return {
-      event: { id, at, kind, pageId, actorId, depth },
+      event: { id, at, kind, pageId, workspaceId, actorId, depth },
       decision: JSON.parse(line.decision) as unknown,
       attempt: line.attempts,
       key: `${handler.name}-${id}-${at.toString(36)}`,
@@ -225,6 +251,11 @@ export function createEventDelivery(db: Db, log: Log) {
     const event = readEvent(db, line);
     // Its row was deleted for good a moment ago, and the event with it.
     if (!event) return;
+    const done = () =>
+      lightly(() => {
+        if (!handler.brief) return void db.update(eventDeliveries).set({ state: "done", error: null, finishedAt: Date.now() }).where(held(line)).run();
+        db.transaction((tx) => removeLines(tx, tx.select({ id: eventDeliveries.id }).from(eventDeliveries).where(held(line)).all()));
+      });
     const over = new AbortController();
     const timer = setTimeout(() => over.abort(new DeliveryError("timeout" satisfies DeliveryReason)), (handler.seconds ?? SECONDS) * SECOND);
     try {
@@ -232,8 +263,10 @@ export function createEventDelivery(db: Db, log: Log) {
       const step = stepAfter(event.depth, "rowId" in event ? event.changeId : null);
       const answer = whileReacting(step, async () => handler.deliver(deliveryOf(line, event, handler, over.signal)));
       await Promise.race([answer, late]);
-      lightly(() => db.update(eventDeliveries).set({ state: "done", error: null, finishedAt: Date.now() }).where(held(line)).run());
+      done();
     } catch (err) {
+      // Switched off while it was at work: that is no failure, and nobody is to hear of it.
+      if (handler.mayRun?.(db, aboutOf(event)) === false) return done();
       const last = line.attempts >= MAX_ATTEMPTS;
       log.warn({ err, handler: handler.name, event: event.id, attempt: line.attempts }, last ? "Gave up delivering an event" : "Couldn't deliver an event");
       const now = Date.now();
@@ -250,36 +283,63 @@ export function createEventDelivery(db: Db, log: Log) {
     }
   }
 
-  /** One line after the other, until none is due. */
-  async function work(handler: EventHandler) {
+  /** One line after the other, until none is due or, of a feature, another space waits for its turn. */
+  async function work(handler: EventHandler, space: string | null, { waiting }: Turns) {
     for (;;) {
       // Requests go first: one line for all handlers together, then whatever else the server has to do.
       await (turn = turn.then(() => new Promise((resolve) => setImmediate(resolve))));
       if (stopping) return;
-      const line = lightly(() => take(handler));
+      const line = lightly(() => take(handler, space));
       if (!line) return;
       // There is one, so perhaps another for somebody else to do meanwhile.
-      start(handler);
+      start(handler, space);
       await run(handler, line);
+      if (space !== null && waiting.size) return void waiting.add(space);
     }
   }
 
-  function start(handler: EventHandler) {
-    let own = busy.get(handler.name);
-    if (!own) busy.set(handler.name, (own = new Set()));
-    if (stopping || own.size >= (handler.parallel ?? PARALLEL)) return;
-    const mine: Promise<void> = work(handler)
+  function start(handler: EventHandler, space: string | null) {
+    let turns = busy.get(handler.name);
+    if (!turns) busy.set(handler.name, (turns = { working: new Set(), in: new Map(), waiting: new Set() }));
+    const { working, waiting, in: inSpaces } = turns;
+    const here = inSpaces.get(space) ?? 0;
+    if (stopping || here >= (handler.parallel ?? PARALLEL)) return;
+    if (space !== null && working.size >= PARALLEL_SPACES) {
+      if (!here) waiting.add(space);
+      return;
+    }
+    inSpaces.set(space, here + 1);
+    const mine: Promise<void> = work(handler, space, turns)
       // The line is taken again when its time is over.
       .catch((err) => log.error({ err, handler: handler.name }, "The delivery of events stumbled"))
-      .finally(() => own.delete(mine));
-    own.add(mine);
+      .finally(() => {
+        working.delete(mine);
+        const left = inSpaces.get(space)! - 1;
+        if (left) inSpaces.set(space, left);
+        else inSpaces.delete(space);
+        const [first] = waiting;
+        if (first === undefined) return;
+        waiting.delete(first);
+        start(handler, first);
+      });
+    working.add(mine);
   }
+
+  const startDue = (handler: EventHandler) => {
+    if (!handler.mayRun) return start(handler, null);
+    try {
+      for (const space of spacesDue.all(handler.name, Date.now())) start(handler, space);
+    } catch (err) {
+      // Nobody else would catch it, and it would end the server. The next look asks again.
+      log.error({ err, handler: handler.name }, "The delivery of events stumbled");
+    }
+  };
 
   // Bound to the start of the server. Else a delivery would run with what belongs to the request that caused it: its
   // language, the limits of its token.
   const look = AsyncResource.bind(() => {
     woken = false;
-    for (const handler of handlers.all.values()) start(handler);
+    for (const handler of handlers.all.values()) startDue(handler);
   });
   handlers.log = log;
   handlers.wake = () => {
@@ -308,14 +368,14 @@ export function createEventDelivery(db: Db, log: Log) {
         clearInterval(timer);
         let limit: NodeJS.Timeout | undefined;
         const enough = new Promise((resolve) => (limit = setTimeout(resolve, STOP_WITHIN)));
-        await Promise.race([Promise.all([...busy.values()].flatMap((own) => [...own])), enough]);
+        await Promise.race([Promise.all(allWork()), enough]);
         clearTimeout(limit);
       })());
     },
     /** Looks for work, and resolves once nothing more is due (for tests). */
     async idle() {
       look();
-      for (let all; (all = [...busy.values()].flatMap((own) => [...own])).length;) await Promise.all(all);
+      for (let all; (all = allWork()).length;) await Promise.all(all);
     },
   };
 }
@@ -353,6 +413,17 @@ export function listGivenUp(db: DbLike, handlers: ReadonlyMap<string, EventHandl
 }
 
 const givenUp = (id: number) => and(eq(eventDeliveries.id, id), eq(eventDeliveries.state, "given_up"));
+
+/** Whether a given-up line is of a feature that is off where it would act: trying again would do nothing, and look as if it had. */
+export function isOffThere(db: DbLike, handlers: ReadonlyMap<string, EventHandler>, id: number): boolean {
+  const line = db
+    .select({ handler: eventDeliveries.handler, pageId: events.pageId, workspaceId: events.workspaceId })
+    .from(eventDeliveries)
+    .innerJoin(events, eq(events.id, eventDeliveries.eventId))
+    .where(givenUp(id))
+    .get();
+  return !!line && handlers.get(line.handler)?.mayRun?.(db, line) === false;
+}
 
 /** Ten more attempts, beginning now. What was already done in Nibloft is not done again. */
 export const retryDelivery = (db: DbLike, id: number): boolean =>

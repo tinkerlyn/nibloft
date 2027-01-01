@@ -100,7 +100,7 @@ import { announceRowsLeftBehind } from "./row-changes.js";
 import { createNotifier, type Notifier, type PushSender } from "./reminders.js";
 import { reminderRoutes } from "./routes/reminders.js";
 import { noticeRoutes } from "./routes/notices.js";
-import { createNotices, noticeHandler, type Notices } from "./notices.js";
+import { createNotices, noticeHandler, type FeatureWanted, type Notices } from "./notices.js";
 import { noticeMailHandler } from "./notice-mail.js";
 import { noticePushHandler } from "./notice-push.js";
 import { apiTokenRoutes } from "./routes/api-tokens.js";
@@ -303,7 +303,7 @@ export async function buildApp(opts: {
   });
   guardFeatureRoutes(app);
   app.decorate("db", opts.db);
-  const spaceFeatures = new SpaceFeatures(opts.db, opts.spaceFeatures ?? SPACE_FEATURES, () => app.plugins, opts.config.appSecret);
+  const spaceFeatures = new SpaceFeatures(opts.db, opts.spaceFeatures ?? SPACE_FEATURES, () => app.plugins, opts.config.appSecret, app.log);
   app.decorate("spaceFeatures", spaceFeatures);
   app.decorate("pageReadAllowed", minuteLimiter(LINK_PREVIEWS_PER_MINUTE));
   // Texts say the name administrators gave the app ("Administration › Branding").
@@ -407,20 +407,21 @@ export async function buildApp(opts: {
   // Hands changes to what reacts to them (event-handlers.ts).
   const eventDelivery = createEventDelivery(opts.db, app.log);
   app.decorate("eventDelivery", eventDelivery);
+  const featureWanted: FeatureWanted = (...about) => spaceFeatures.notices.isWanted(...about);
   // The handlers belong to the connection: another server on it has this one already (tests).
   if (!eventDelivery.handlers.has(noticeHandler.name)) eventDelivery.register(noticeHandler);
-  if (!eventDelivery.handlers.has("notice-mail")) eventDelivery.register(noticeMailHandler(opts.db, mailer));
+  if (!eventDelivery.handlers.has("notice-mail")) eventDelivery.register(noticeMailHandler(opts.db, mailer, featureWanted));
   if (!eventDelivery.handlers.has("notice-push")) eventDelivery.register(noticePushHandler(opts.db));
-  spaceFeatures.registerHandlers(app);
-  app.addHook("onReady", async () => spaceFeatures.startTimers(app));
-  app.addHook("onClose", async () => spaceFeatures.stop());
+  spaceFeatures.registerWork(app);
+  app.addHook("onReady", async () => spaceFeatures.timers.start());
+  app.addHook("onClose", () => spaceFeatures.timers.stop());
   // Asks those who know more of some web links, such as the state of a pull request.
   const ownProviders = (opts.linkProviders ?? LINK_PROVIDERS).map((provider) => ({ provider, feature: null }));
   const linkProviders = new LinkProviders(opts.db, spaceFeatures, [...ownProviders, ...spaceFeatures.linkProviders(app)], app.log);
   app.decorate("linkProviders", linkProviders);
   app.addHook("onReady", async () => linkProviders.start());
   app.addHook("onClose", async () => linkProviders.stop());
-  const notices = createNotices(opts.db, app.log);
+  const notices = createNotices(opts.db, app.log, featureWanted);
   app.decorate("notices", notices);
   app.addHook("onReady", async () => notices.start());
   app.addHook("onClose", () => notices.stop());

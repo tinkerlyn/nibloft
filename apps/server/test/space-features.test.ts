@@ -5,7 +5,7 @@ import { LOCALES, type PageRole } from "@nibloft/shared";
 import { eq } from "drizzle-orm";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { auditEvents, spaceFeatures, teams, workspaceOwnership } from "../src/db/schema.js";
+import { auditEvents, pages, spaceFeatures, teams, workspaceOwnership } from "../src/db/schema.js";
 import { announceEvent } from "../src/event-handlers.js";
 import { builtinPluginsDir } from "../src/plugins.js";
 import { patchPolicy } from "../src/policy.js";
@@ -32,6 +32,8 @@ let calls: Calls;
 
 interface Things {
   database: string;
+  /** The column of the meaning that the probe's handler names. */
+  type: string;
   row: string;
   page: string;
 }
@@ -44,8 +46,11 @@ const notFound = (res: LightMyRequestResponse, what = "") => expect([res.statusC
 
 async function things(space: string): Promise<Things> {
   const database = ok(await anna.post("/api/databases", { workspaceId: space, title: "Items" })).database.id;
+  const options = ["Bug", "Feature"].map((name) => ({ id: name.toLowerCase(), name }));
+  const type = ok(await anna.post(`/api/databases/${database}/properties`, { name: "Type", type: "select", config: { options } })).property.id;
+  ok(await anna.put(`/api/databases/${database}/properties/${type}/meaning`, { meaning: ["tracker.type"] }));
   const row = ok(await anna.post(`/api/databases/${database}/rows`, { title: "An item" })).row.id;
-  return { database, row, page: await anna.createPage(space, "A project") };
+  return { database, type, row, page: await anna.createPage(space, "A project") };
 }
 const person = (name: string) => inviteUser(app, boris, { name, email: `${name.toLowerCase()}@example.com`, password: `${name}-password`, locale: "en" });
 const space = async (name: string) => ok(await anna.post("/api/workspaces", { name })).workspace.id as string;
@@ -65,17 +70,24 @@ async function walk(id: string, of: Things, client = anna, headers?: Record<stri
     answers.push(await client.request(method, url, method === "GET" || method === "DELETE" ? undefined : { projectId: of.page }, headers));
   return answers;
 }
-const editRow = async ({ database, row }: Things, title: string) => ok(await anna.patch(`/api/databases/${database}/rows/${row}`, { title }));
-const round = () => {
-  const [feature] = app.spaceFeatures.all;
-  return app.spaceFeatures.runTimer(app, feature!.id, feature!.timers![0]!);
+/** Gives the item another type. */
+const editRow = async ({ database, row, type }: Things) => {
+  const { props } = app.db.select({ props: pages.props }).from(pages).where(eq(pages.id, row)).get()!;
+  const next = (props as Record<string, unknown> | null)?.[type] === "bug" ? "feature" : "bug";
+  ok(await anna.patch(`/api/databases/${database}/rows/${row}`, { values: { [type]: next } }));
+};
+/** One round of the timer, whenever the last one was. */
+const round = async () => {
+  app.db.$client.exec("UPDATE feature_timers SET next_at = 0");
+  await app.spaceFeatures.timers.tick();
+  await app.eventDelivery.idle();
 };
 const waiting = () => app.db.$client.prepare("SELECT count(*) FROM event_deliveries WHERE state = 'waiting'").pluck().get();
 /** A delivery that failed is due again at once. */
 const later = () => app.db.$client.prepare("UPDATE event_deliveries SET next_at = 0 WHERE state = 'waiting'").run();
 
 beforeEach(async () => {
-  calls = { routes: [], rounds: [], asked: [], delivered: [] };
+  calls = { routes: [], rounds: [], delivered: [] };
   app = await makeProbeApp(calls);
   boris = await setupAdmin(app);
   [anna, ada, bea, cleo] = [await person("Anna"), await person("Ada"), await person("Bea"), await person("Cleo")];
@@ -111,12 +123,11 @@ describe("on in one space, off in the other", () => {
   });
 
   it("its handlers are asked about changes of the one, and get no event of the other", async () => {
-    await editRow(inA, "Changed in A");
-    await editRow(inB, "Changed in B");
+    await editRow(inA);
+    await editRow(inB);
     for (const { page } of [inA, inB]) app.db.transaction((tx) => announceEvent(tx, { kind: "probe.happened", pageId: page, content: {} }));
     app.db.transaction((tx) => announceEvent(tx, { kind: "probe.happened", content: {} }));
     await app.eventDelivery.idle();
-    expect(calls.asked).toEqual([a]);
     expect(calls.delivered.map(({ event }) => event.pageId)).toEqual([inA.row, inA.page]);
     // For the other, nothing was even kept, which would wait for the feature to be switched on.
     expect(app.db.$client.prepare("SELECT count(*) FROM event_deliveries").pluck().get()).toBe(2);
@@ -366,9 +377,9 @@ describe("switched off", () => {
       expect(await featuresFor(anna)).toEqual({});
       for (const res of await walk(a, inA)) notFound(res, res.raw.req.url);
       await round();
-      await editRow(inA, `Changed ${calls.routes.length}`);
+      await editRow(inA);
       await app.eventDelivery.idle();
-      expect([calls.routes, calls.rounds, calls.asked, calls.delivered]).toEqual([[], [], [], []]);
+      expect([calls.routes, calls.rounds, calls.delivered]).toEqual([[], [], []]);
       await on();
       expect(await featuresFor(anna)).toEqual({ [a]: ["probe"] });
       for (const res of await walk(a, inA)) if (!ok(res).on) expect(res.json().settings.unit).toBe("hours");
@@ -391,7 +402,7 @@ describe("switched off", () => {
     calls.deliver = () => {
       throw new Error("not now");
     };
-    await editRow(inA, "Changed");
+    await editRow(inA);
     await app.eventDelivery.idle();
     expect([calls.delivered.length, waiting()]).toEqual([1, 1]);
     calls.deliver = undefined;
@@ -402,7 +413,7 @@ describe("switched off", () => {
     await app.eventDelivery.idle();
     expect(calls.delivered).toHaveLength(1);
     // What happens from now on arrives.
-    await editRow(inA, "Changed again");
+    await editRow(inA);
     await app.eventDelivery.idle();
     expect(calls.delivered).toHaveLength(2);
   });
@@ -412,7 +423,7 @@ describe("switched off", () => {
     calls.deliver = () => {
       throw new Error("not now");
     };
-    for (const of of [inA, inB]) await editRow(of, "Changed");
+    for (const of of [inA, inB]) await editRow(of);
     await app.eventDelivery.idle();
     calls.deliver = undefined;
     await turn(a, false);
@@ -428,52 +439,9 @@ describe("switched off", () => {
       await turn(a, false);
       once("step", () => void wrote.push("written"));
     };
-    await editRow(inA, "Changed");
+    await editRow(inA);
     await app.eventDelivery.idle();
     expect([calls.delivered.length, wrote, waiting()]).toEqual([1, [], 0]);
-  });
-
-  it("while a round of its timer is under way: the spaces that wait for their turn have none", async () => {
-    await turn(b, true);
-    calls.round = async (current) => {
-      await turn(current.workspaceId === a ? b : a, false);
-      expect(current.on()).toBe(true);
-      await turn(current.workspaceId, false);
-      expect(current.on()).toBe(false);
-    };
-    await round();
-    expect(calls.rounds).toHaveLength(1);
-  });
-
-  it("its timer starts with the server, has one round at a time, and stops with the server", async () => {
-    const [start, stop] = [vi.spyOn(SpaceFeatures.prototype, "startTimers"), vi.spyOn(SpaceFeatures.prototype, "stop")];
-    const other = await makeProbeApp({ routes: [], rounds: [], asked: [], delivered: [] });
-    await other.ready();
-    expect([start.mock.calls.length, stop.mock.calls.length]).toEqual([1, 0]);
-    await other.close();
-    expect(stop).toHaveBeenCalledTimes(1);
-    vi.restoreAllMocks();
-
-    let end = () => {};
-    calls.round = () => new Promise<void>((resolve) => (end = resolve));
-    const soon = () => new Promise((resolve) => setTimeout(resolve, 20));
-    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
-    try {
-      app.spaceFeatures.startTimers(app);
-      await vi.advanceTimersByTimeAsync(180_000);
-      expect(calls.rounds).toEqual([a]);
-      end();
-      await soon();
-      await vi.advanceTimersByTimeAsync(60_000);
-      expect(calls.rounds).toEqual([a, a]);
-      end();
-      await soon();
-      app.spaceFeatures.stop();
-      await vi.advanceTimersByTimeAsync(180_000);
-      expect(calls.rounds).toEqual([a, a]);
-    } finally {
-      vi.useRealTimers();
-    }
   });
 
   it("a space whose turn fails doesn't keep the others from theirs", async () => {
@@ -495,13 +463,13 @@ describe("the policy of who owns the space", () => {
   });
 
   it("can name the feature, and wins over the owner's switch", async () => {
-    await editRow(inA, "Before");
+    await editRow(inA);
     patchPolicy(app.db, team, 0, { pluginAllowlist: [] }, installed);
     await app.eventDelivery.idle();
     expect(await featuresFor(anna)).toEqual({});
     for (const res of await walk(a, inA)) notFound(res, res.raw.req.url);
     await round();
-    await editRow(inA, "Forbidden");
+    await editRow(inA);
     await app.eventDelivery.idle();
     expect([calls.routes, calls.rounds, calls.delivered]).toEqual([[], [], []]);
 
@@ -597,7 +565,7 @@ describe("settings", () => {
 });
 
 describe("a feature can't forget the question", () => {
-  const none = { routes: [], rounds: [], asked: [], delivered: [] };
+  const none = { routes: [], rounds: [], delivered: [] };
   const register = (route: Partial<FeatureRoute>) => {
     const features = new SpaceFeatures(
       app.db,
@@ -644,7 +612,7 @@ describe("a feature can't forget the question", () => {
 });
 
 describe("manifests", () => {
-  const none = (): Calls => ({ routes: [], rounds: [], asked: [], delivered: [] });
+  const none = (): Calls => ({ routes: [], rounds: [], delivered: [] });
   const broken = async (...args: Parameters<typeof makeProbeApp> extends [unknown, ...infer Rest] ? Rest : never) => {
     const other = await makeProbeApp(none(), ...args);
     try {

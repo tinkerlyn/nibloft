@@ -665,7 +665,7 @@ People mentioned, and the others taking part in a thread when it gets a reply, r
 app's Notifications, and on their devices when they turned notifications on). People who watch the page are told of new
 comments there, too. The author of a comment is told of its reactions, once for all of them until it is read. Notifications themselves (`/api/notices`, `/api/comments/notifications`), who watches a page
 (`/api/pages/:id/watch`) or a view (`/api/views/:id/watch`) and each user's choices (`/api/account/watching`, `/api/account/watched-views`,
-`/api/account/email`, `/api/account/push`) are for the app only: a token doesn't reach them, as they cover every space.
+`/api/account/email`, `/api/account/push`, `/api/account/feature-notices`) are for the app only: a token doesn't reach them, as they cover every space.
 
 ## Search
 

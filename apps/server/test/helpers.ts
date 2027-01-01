@@ -15,12 +15,13 @@ export async function makeApp(
     Parameters<typeof buildApp>[0],
     "pushSender" | "mobilePushTransport" | "mailSender" | "coverEndpoints" | "logger" | "spaceFeatures" | "linkProviders"
   > = {},
+  db = openDb(":memory:"),
 ): Promise<FastifyInstance> {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "nibloft-test-"));
   prepare?.(dataDir);
   outsideReads.forbidden = true;
   const config = loadConfig({ APP_SECRET: "test-secret-0123456789", APP_URL: "http://localhost:3000", DATA_DIR: dataDir, DEMO_PAGE: "false", UPDATE_CHECK: "false", ...env });
-  return buildApp({ db: openDb(":memory:"), config, ...extra });
+  return buildApp({ db, config, ...extra });
 }
 
 /** Turns access to a part of a database on (it is still switched off), or off again, for the rest of a test file. */

@@ -1,7 +1,7 @@
 import { AsyncResource } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { setImmediate as nextTurn } from "node:timers/promises";
-import { atLeast, REACTION_SIGNS, t, WATCH_NOTICE_KINDS, type DateValue, type ReactionSign, type WatchNoticeKind } from "@nibloft/shared";
+import { atLeast, REACTION_SIGNS, t, WATCH_NOTICE_KINDS, type DateValue, type Locale, type ReactionSign, type WatchNoticeKind } from "@nibloft/shared";
 import { CHANGE_SOURCES, type CellChange } from "@nibloft/shared/row-events";
 import { taskColumns } from "@nibloft/shared/task-columns";
 import { and, eq, gte, isNotNull, isNull, lt, sql } from "drizzle-orm";
@@ -18,8 +18,8 @@ import { isWatching, watchByItself, watcherIds } from "./watching.js";
 
 /**
  * Notices: somebody was given an item, something they watch was changed or commented on, an item came into a view they
- * watch, or a comment of theirs got reactions. How they work, and who is told of
- * what, is in docs/TRACKER_CONTRACTS.md, "Watching and notices".
+ * watch, a comment of theirs got reactions, or a feature for spaces tells them something (feature-notices.ts). How they work, and
+ * who is told of what, is in docs/TRACKER_CONTRACTS.md, "Watching and notices".
  *
  * An event (event-handlers.ts) becomes a line for each person who may know of it. The line waits, so that several changes by
  * one person to one item become one notice. Then the rights are asked once more, and it is given (`giveDue`). The waiting is
@@ -63,11 +63,17 @@ export interface NoticeContent {
   batch?: string;
   /** An automation or a schedule did it. */
   automatic?: true;
+  /** Of a feature for spaces: which kind, and what it says. Nothing else is in such a notice. */
+  feature?: { key: string; text: Record<Locale, string> };
 }
 
 /** A notice was given, or the last one of a batch. For what brings it to people outside Nibloft: the rights were asked just now. */
 export const NOTICE_GIVEN = "notice.given";
-export type GivenNotice = { userId: string; about: ("assigned" | "watched")[] } & ({ noticeId: string } | { batch: string });
+export type GivenNotice = {
+  userId: string;
+  about: ("assigned" | "watched")[];
+  /** The kind of a feature, which people switch by itself. */ feature?: string;
+} & ({ noticeId: string } | { batch: string });
 
 export const strongest = (content: NoticeContent): WatchNoticeKind | undefined =>
   WATCH_NOTICE_KINDS.find((kind) =>
@@ -351,6 +357,28 @@ export function noteReaction(tx: DbLike, { userId, pageId, actorId, at }: AboutP
       .run();
 }
 
+/** A feature tells somebody something. Of several that wait under one `groupKey`, the last is given, when the first would have been. */
+export function noteFeature(tx: DbLike, { userId, pageId, actorId, at }: AboutPage, content: NoticeContent, groupKey: string) {
+  if (!mayKnow(tx, userId, pageId, at)) return;
+  const waiting = tx
+    .select({ id: notifications.id, createdAt: notifications.createdAt })
+    .from(notifications)
+    .where(and(eq(notifications.userId, userId), eq(notifications.groupKey, groupKey), isNull(notifications.deliveredAt)))
+    .get();
+  // As in `addToLine`: a line from an earlier stay won't be given.
+  if (waiting && mayKnow(tx, userId, pageId, waiting.createdAt.getTime())) {
+    tx.update(notifications).set({ content, actorId }).where(eq(notifications.id, waiting.id)).run();
+    return;
+  }
+  if (waiting) tx.delete(notifications).where(eq(notifications.id, waiting.id)).run();
+  tx.insert(notifications)
+    .values({
+      ...{ id: randomUUID(), userId, kind: "feature", pageId, actorId, content, groupKey },
+      ...{ createdAt: new Date(at), readyAt: new Date(at + NOTICE_WAIT) },
+    })
+    .run();
+}
+
 /** Adds to the line that waits for more of the same, or begins one. */
 function addToLine(tx: DbLike, { userId, pageId, actorId, at }: AboutPage, content: NoticeContent) {
   const kind = strongest(content)!;
@@ -529,11 +557,15 @@ const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stri
 
 type Left = { pageId: string; content: NoticeContent };
 
+/** Whether a feature may still tell this person of this page, and they want it: `FeatureNotices.isWanted`. */
+export type FeatureWanted = (db: DbLike, userId: string, pageId: string, key: string, channel?: "inbox" | "email") => boolean;
+
 /** What is left to tell once the wait is over: nothing that was undone meanwhile, nor of what they stopped watching. */
-function leftToTell(tx: DbLike, line: typeof notifications.$inferSelect): Left | null {
+function leftToTell(tx: DbLike, line: typeof notifications.$inferSelect, wanted: FeatureWanted): Left | null {
   const { userId, pageId, content } = line;
   const account = tx.select({ disabled: users.disabled }).from(users).where(eq(users.id, userId)).get();
   if (!account || account.disabled || !mayKnow(tx, userId, pageId, line.createdAt.getTime())) return null;
+  if (content.feature) return wanted(tx, userId, pageId, content.feature.key) ? { pageId, content } : null;
   if (content.reactions) {
     const still = reactionsLeft(tx, userId, pageId, content.reactions);
     return still && { pageId, content: { reactions: { comment: still.comment.id, by: still.by } } };
@@ -586,8 +618,8 @@ function leftToTell(tx: DbLike, line: typeof notifications.$inferSelect): Left |
   return { pageId, content: left };
 }
 
-function give(tx: DbLike, line: typeof notifications.$inferSelect, now: number) {
-  const left = leftToTell(tx, line);
+function give(tx: DbLike, line: typeof notifications.$inferSelect, now: number, wanted: FeatureWanted) {
+  const left = leftToTell(tx, line, wanted);
   const kind = left && strongest(left.content);
   const own = eq(notifications.id, line.id);
   if (!kind) tx.delete(notifications).where(own).run();
@@ -603,7 +635,7 @@ function give(tx: DbLike, line: typeof notifications.$inferSelect, now: number) 
       kind: NOTICE_GIVEN,
       pageId: "batch" in given ? null : (left?.pageId ?? pageId),
       order: `notice ${line.id}`,
-      content: { ...given, userId, about },
+      content: { ...given, userId, about, ...(content.feature && { feature: content.feature.key }) },
     });
   if (kind && !left.content.batch) announce({ noticeId: line.id }, aboutWhat(left.content));
   // The last one speaks for all of them, whether it is given itself or not.
@@ -614,13 +646,13 @@ function give(tx: DbLike, line: typeof notifications.$inferSelect, now: number) 
     announce({ batch: content.batch }, ["assigned"]);
 }
 
-/** Which of the kinds that people choose from (`ACCOUNT_EMAIL_KINDS`) a notice belongs to: both, if it tells of both. */
-export function aboutWhat({ assigned, ...others }: NoticeContent): GivenNotice["about"] {
+/** Which of the kinds that people choose from (`ACCOUNT_EMAIL_KINDS`) a notice belongs to: both, if it tells of both. That of a feature to none. */
+export function aboutWhat({ assigned, feature: _, ...others }: NoticeContent): GivenNotice["about"] {
   return [...(assigned ? ["assigned" as const] : []), ...(strongest(others) ? ["watched" as const] : [])];
 }
 
 /** Gives a portion of the notices that have waited long enough. Returns whether there may be more. */
-function giveDue(db: Db, now: number, log: Log): boolean {
+function giveDue(db: Db, now: number, log: Log, wanted: FeatureWanted): boolean {
   return db.transaction(
     (tx) => {
       const due = tx
@@ -643,7 +675,7 @@ function giveDue(db: Db, now: number, log: Log): boolean {
         .all();
       for (const line of due) {
         try {
-          tx.transaction((step) => give(step, line, now));
+          tx.transaction((step) => give(step, line, now, wanted));
         } catch (err) {
           log.error({ err }, "Couldn't give a notice");
           // The others mustn't wait for it.
@@ -664,12 +696,12 @@ function giveDue(db: Db, now: number, log: Log): boolean {
 type Log = { error: (obj: unknown, msg?: string) => void };
 
 /** Looks every few seconds for notices whose wait is over. */
-export function createNotices(db: Db, log: Log) {
+export function createNotices(db: Db, log: Log, wanted: FeatureWanted) {
   let timer: NodeJS.Timeout | undefined;
   let stopped = false;
   let working: Promise<void> | undefined;
   const work = async (now: number) => {
-    while (!stopped && giveDue(db, now, log)) await nextTurn();
+    while (!stopped && giveDue(db, now, log, wanted)) await nextTurn();
   };
   /** `now`: for tests. */
   const tick = (now = Date.now()) => (working ??= work(now).finally(() => (working = undefined)));
