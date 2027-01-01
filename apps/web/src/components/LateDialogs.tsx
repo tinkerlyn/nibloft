@@ -42,6 +42,8 @@ function late<P extends { onClose: () => void }>(pick: (module: Dialogs) => Comp
   };
 }
 
+export const AddLink = late((m) => m.AddLink);
+export const AddPageLink = late((m) => m.AddPageLink);
 export const AddWebLink = late((m) => m.AddWebLink);
 export const ArrangePage = late((m) => m.ArrangePage);
 export const AutomationsDialog = late((m) => m.AutomationsDialog);

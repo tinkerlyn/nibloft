@@ -39,6 +39,7 @@ type LiveEvent =
   | { type: "watching"; pageId: string }
   | { type: "files"; pageId: string }
   | { type: "web-links"; pageId: string }
+  | { type: "page-links"; pageId: string }
   | { type: "annotations"; attachmentId: string }
   | { type: "plugin"; pluginId: string; data: unknown };
 
@@ -153,6 +154,8 @@ export function refreshGrantAccess(qc: QueryClient) {
     qc.invalidateQueries({ queryKey: ["database-row"] }),
     qc.resetQueries({ queryKey: ["activity"] }),
     qc.resetQueries({ queryKey: ["page-files"] }),
+    qc.invalidateQueries({ queryKey: ["page-links"] }),
+    qc.invalidateQueries({ queryKey: ["web-links"] }),
     qc.invalidateQueries({ queryKey: ["file-info"] }),
     qc.invalidateQueries({ queryKey: ["presentation"] }),
     // The people and groups one sees are those one shares something with.
@@ -244,6 +247,8 @@ export function useLiveEvents(signedIn: boolean, accountId?: string) {
       void reread(qc, ["activity"]);
       void reread(qc, noticesKey);
       void reread(qc, ["page-files"]);
+      void reread(qc, ["page-links"]);
+      void reread(qc, ["web-links"]);
     };
     const onError = () => {
       heard = 0;
@@ -260,7 +265,11 @@ export function useLiveEvents(signedIn: boolean, accountId?: string) {
       if (event.type === "surface" || event.type === "page" || event.type === "pages" || event.type === "access") emitSurfaceEvent(event);
       if (event.type === "surface") return;
       if (event.type === "plugin") dispatchPluginLive(event.pluginId, event.data);
-      else if (event.type === "pages") void refreshTree(qc, event.workspaceId);
+      else if (event.type === "pages") {
+        void refreshTree(qc, event.workspaceId);
+        // A linked page may have another title now, be in the trash or back.
+        void reread(qc, ["page-links"]);
+      }
       // Locked or unlocked elsewhere: the page (or database) shows read-only, or editable again, at once.
       else if (event.type === "page")
         void Promise.all([
@@ -272,6 +281,8 @@ export function useLiveEvents(signedIn: boolean, accountId?: string) {
       else if (event.type === "database") {
         if (!isOwnEdit(event.edits)) rereadDatabase(qc, event.pageId);
         rereadActivity(qc, event.pageId);
+        // The same of a linked item.
+        void reread(qc, ["page-links"]);
         // Of one's own changes too: only the database shows them already.
         for (const { queryKey } of qc.getQueryCache().findAll({ predicate: linksToRowsOf(event.pageId) })) void reread(qc, queryKey);
       } else if (event.type === "presentation") {
@@ -290,8 +301,11 @@ export function useLiveEvents(signedIn: boolean, accountId?: string) {
         void reread(qc, watchKey(event.pageId));
         void reread(qc, keys.page(event.pageId));
       } else if (event.type === "files") void reread(qc, pageFilesKey(event.pageId));
-      // They come with the row.
-      else if (event.type === "web-links") void reread(qc, ["database-row", event.pageId]);
+      // They come with the row; a page that is no row asks for them.
+      else if (event.type === "web-links") {
+        void reread(qc, ["database-row", event.pageId]);
+        void reread(qc, ["web-links", event.pageId]);
+      } else if (event.type === "page-links") void reread(qc, ["page-links", event.pageId]);
       // Annotations of a file changed: a reader showing it asks for what changed since its cursor (reader/annotations.ts).
       else if (event.type === "annotations")
         void Promise.all([

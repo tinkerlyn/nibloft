@@ -465,10 +465,23 @@ status column's options. In a view's settings, `groupCategories: true` beside `g
 which isn't closed (done or cancelled), `unchecked` all the others. Only blockers that the caller can read count, and none in the trash. In a
 database without dependencies a query with it is refused (`400 unknown_property`), and a view that has it skips it.
 
+## Links to pages
+
+The pages that somebody added to the section [Links](DATABASES.md#pages) of a row or an ordinary page. To read them you need to be
+able to read that page; to change them, to edit it, and to read the page that is linked. Every refusal is the `404` of a page that
+doesn't exist, and a link to a page that you can't read is in no answer. A locked page answers changes with `423`. A token only
+reaches links whose two pages are in its spaces.
+
+| Request | What it does |
+| --- | --- |
+| `GET /api/pages/:id/page-links` | `{ "links": [{ "id", "title", "icon", "kind", "pageType", "item"? }], "linkedFrom": [...], "canEdit" }`, oldest first. `links` are the pages added to this one, `linkedFrom` the pages that have this one among theirs. `item` is there for a row: `{ "databaseId", "key", "status"? }`. |
+| `POST /api/pages/:id/page-links` | Adds `{ "pageId" }` and answers with `{ "link" }`. `409 link_exists` when the two are linked already, in either direction, `409 too_many_links` when the page has 100, `400 page_link_self` for the page itself, and `400 page_link_kind` when this page can have none (a database, a template, Home) or that one can't be linked (Home, a synced block). |
+| `DELETE /api/pages/:id/page-links/:targetId` | Removes it. Ask the page that it was added to. |
+
 ## Web links
 
-The addresses on the web in the section [Links](DATABASES.md#web-links) of a row. The requests work for any page that isn't in the
-trash; the web app shows them on rows. To read them you need to be able to read the page, to change them to edit it; otherwise the
+The addresses on the web in the section [Links](DATABASES.md#web-links) of a row or an ordinary page. The requests work for any page
+that isn't in the trash; the web app offers them on those two. To read them you need to be able to read the page, to change them to edit it; otherwise the
 answer is the `404` of a page that doesn't exist. A locked page answers changes with `423`.
 
 | Request | What it does |

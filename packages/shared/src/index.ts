@@ -4,6 +4,7 @@ export * from "./groups.js";
 export * from "./pages.js";
 export * from "./page-files.js";
 export * from "./web-links.js";
+export * from "./page-links.js";
 export * from "./search.js";
 export * from "./storage.js";
 export * from "./gallery.js";

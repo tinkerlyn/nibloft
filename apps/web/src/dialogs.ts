@@ -12,7 +12,8 @@ export { TemplateGallery } from "./components/TemplateGallery";
 export { WhatsNewDialog } from "./components/WhatsNew";
 export { ArrangePage } from "./database/ArrangePage";
 export { AutomationsDialog } from "./database/Automations";
-export { LinkItem } from "./database/LinkItem";
+export { AddLink, LinkItem } from "./database/LinkItem";
+export { AddPageLink } from "./database/PageLinkForms";
 export { AddWebLink, WebLinkName } from "./database/WebLinkForms";
 export { MoveCard } from "./database/MoveCard";
 // Small parts of a database's settings: loaded ahead with the dialogs, so that they open without a connection too.
