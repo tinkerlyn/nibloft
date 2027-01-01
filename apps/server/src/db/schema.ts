@@ -15,6 +15,7 @@ import {
 } from "drizzle-orm/sqlite-core";
 import type { CoverCredit, ReactionSign, WatchNoticeKind, WatchPrefs, WatchReason } from "@nibloft/shared";
 import type { PresentationDocument } from "@nibloft/shared/presentation";
+import type { EndedBy, TrackerMeaning } from "@nibloft/shared/trackers";
 import type { ProseMirrorNode } from "../collab.js";
 import type { HistoryRetentionPreview } from "../history-retention.js";
 import type { NoticeContent } from "../notices.js";
@@ -1073,6 +1074,38 @@ export const spaceFeatures = sqliteTable(
       .$defaultFn(() => new Date()),
   },
   (t) => [primaryKey({ columns: [t.workspaceId, t.feature] })],
+);
+
+/** Trackers of the feature "Product management" (trackers.ts). A space can have several. */
+export const trackers = sqliteTable(
+  "trackers",
+  {
+    id: text("id").primaryKey(),
+    workspaceId: text("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (t) => [index("trackers_workspace_idx").on(t.workspaceId)],
+);
+
+/** The databases of each tracker. A database is in one tracker at most, and is taken out when it is deleted for good. */
+export const trackerDatabases = sqliteTable(
+  "tracker_databases",
+  {
+    databaseId: text("database_id")
+      .primaryKey()
+      .references(() => pages.id, { onDelete: "cascade" }),
+    trackerId: text("tracker_id")
+      .notNull()
+      .references(() => trackers.id, { onDelete: "cascade" }),
+    part: text("part", { enum: ["items", "projects", "sprints", "initiatives", "releases"] }).notNull(),
+    /** By meaning: the column that had it until it was deleted or got another type. Only to say so. */
+    ended: text("ended", { mode: "json" }).$type<Partial<Record<TrackerMeaning, { name: string; by: EndedBy }>>>().notNull().default({}),
+  },
+  (t) => [uniqueIndex("tracker_databases_part_idx").on(t.trackerId, t.part)],
 );
 
 /** What a plugin keeps for one user (e.g. their account on another service), encrypted. */

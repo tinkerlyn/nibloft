@@ -35,6 +35,7 @@ test("views.ts and databases.ts can import the formats of the tracker work", () 
     "row-events.ts",
     "row-keys.ts",
     "task-columns.ts",
+    "trackers.ts",
   ])
     for (const user of ["views.ts", "databases.ts", "index.ts"]) assert(!loads(file).has(user), `${file} loads ${user}`);
 });

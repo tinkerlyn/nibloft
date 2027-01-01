@@ -23,6 +23,7 @@ import { getChain, isTrashed } from "./permissions.js";
 import { requireDatabase, writeRowEdit } from "./row-creation.js";
 import { canWriteRelation } from "./row-rights.js";
 import { tidying } from "./row-changes.js";
+import { meaningsChosen } from "./tracker-endings.js";
 
 /** What a column means (docs/TRACKER_CONTRACTS.md, "Meanings of columns"): the one way to change it, and to read it on the server. */
 
@@ -81,6 +82,11 @@ export function setPropertyMeaning(db: DbLike, userId: string, databaseId: strin
   const write = (tx: DbLike) => {
     if (next.config.single && !prop.config.single) holdOne(tx, next);
     for (const column of [next, ...cleared]) store(tx, column);
+    meaningsChosen(
+      tx,
+      databaseId,
+      [...had, ...meaning].filter((name) => had.includes(name) !== meaning.includes(name)),
+    );
     if (input.numberBy !== undefined || input.next) {
       setNumbering(tx, userId, databaseId, next, input, (relation) => holdOne(tx, { ...relation, config: { ...relation.config, single: true } }));
     } else if (next.config.single && !prop.config.single && properties.some((p) => p.config.numberBy?.relationPropertyId === prop.id)) {

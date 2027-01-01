@@ -84,9 +84,22 @@ export const taskColumnIds = z.strictObject({ status: column, assignee: column, 
 export const setTaskColumnsInput = taskColumnIds.refine(({ status, assignee, due }) => status !== null || (assignee === null && due === null));
 export type SetTaskColumns = z.infer<typeof setTaskColumnsInput>;
 
-/** What Nibloft uses a column for, and what ends: said before its type changes or it is deleted, everywhere in the same words. */
-export function usesOfColumn(column: Pick<DatabaseProperty, "config">, t: (key: MessageKey, params?: Record<string, string>) => string): string[] {
+/**
+ * What Nibloft uses a column for, and what ends: said before its type changes or it is deleted, everywhere in the same words.
+ * `inTracker`: what ends in its tracker, where that is known (`endsInTracker`); none for a column that is in no tracker.
+ */
+export function usesOfColumn(
+  column: Pick<DatabaseProperty, "config">,
+  t: (key: MessageKey, params?: Record<string, string>) => string,
+  inTracker?: readonly string[],
+): string[] {
   const parts = TASK_PARTS.filter((part) => column.config.meaning?.includes(`task.${part}`));
-  const features = featuresUsing(column).flatMap((feature) => (feature === "task" ? [] : [t(`property.usedBy.${feature}`)]));
-  return [...parts.map((part) => t(`taskList.ends.${part}`)), ...(features.length ? [t("property.usedBy", { features: features.join(", ") })] : [])];
+  const features = featuresUsing(column).flatMap((feature) =>
+    feature === "task" || (feature === "tracker" && inTracker) ? [] : [t(`property.usedBy.${feature}`)],
+  );
+  return [
+    ...parts.map((part) => t(`taskList.ends.${part}`)),
+    ...(features.length ? [t("property.usedBy", { features: features.join(", ") })] : []),
+    ...(inTracker ?? []),
+  ];
 }

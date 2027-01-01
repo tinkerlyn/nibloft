@@ -3,7 +3,7 @@
 **Work in progress: filled in as the packages land.** Nibloft is getting what a tracker for projects needs: keys such as
 `WEB-12`, page layouts, links between items, an activity list, projects shared on their own. That is built in many
 packages, several of which change the same format. This page fixes those formats before anything is built on them.
-**Nothing here is in use yet**, unless a section says so. Merged so far: C1.1, C1.2, C1.3, C1.6, C2.1, C2.2, C9.1, C10.1, C18.7, C21, C22, C24.1, C28.1, C28.2.
+**Nothing here is in use yet**, unless a section says so. Merged so far: C1.1, C1.2, C1.3, C1.6, C2.1, C2.2, C9.1, C10.1, C18.7, C21, C22, C24.1, C28.1, C28.2, E1, E2.
 
 Codes such as C20 are the names of packages in the plan for this work, which isn't part of the repository. A
 **Decision** is a point the plan left open, or where the code or a limit speaks against the plan; the reason stands
@@ -12,6 +12,7 @@ with it. A package that has to deviate changes this page in the same pull reques
 - [Rules for all of them](#rules-for-all-of-them)
 - [Meanings of columns](#meanings-of-columns)
 - [Task databases](#task-databases)
+- [Trackers](#trackers)
 - [Options for some rows only](#options-for-some-rows-only)
 - [The presentation document](#the-presentation-document)
 - [Row keys](#row-keys)
@@ -27,6 +28,7 @@ with it. A package that has to deviate changes this page in the same pull reques
 | Format | Types and schemas | Stored in |
 | --- | --- | --- |
 | Meanings of columns | `@nibloft/shared/property-meanings` | the column's settings, `database_properties.config` |
+| Trackers | `@nibloft/shared/trackers` | tables `trackers` and `tracker_databases` (E2) |
 | Options for some rows only | `packages/shared/src/when-schema.ts`, `offered-options.ts` | the option, in the column's settings |
 | Presentation document | `@nibloft/shared/presentation` | table `database_presentations` |
 | Row keys | `@nibloft/shared/row-keys` | tables `id_counters` and `item_keys` (C1.1) |
@@ -116,9 +118,9 @@ the rule table of link kinds:
   as they will be once both sides are written.
 - They are read in one way: `rolesOf(database)` (C20) checks type, database, space and the ids inside at each use. A
   meaning that no longer fits counts as missing, and its feature pauses with a message.
-- A meaning exists at most once per database, except where E2 says otherwise: giving it to a second column is refused
+- A meaning exists at most once per database: giving it to a second column is refused
   with 409 `meaning_taken`, and two columns that have it anyway both count as missing (`twice`). Changing a column's
-  type ends its meanings and `single`.
+  type ends its meanings and `single`. If it was one of a [tracker](#trackers), the tracker remembers what the column was called.
 - `holdsOne(column)` says whether a cell takes one entry, by `single` or by the kind of link. Ask it, not `single`.
 - **One entry only means one, from both sides.** Where the other side holds one entry, `syncTwin` replaces it and takes
   the row out of the former project's list, in the same transaction, also when that project is in the trash.
@@ -181,7 +183,8 @@ settings and says why they can't be changed.
 
 **State.** In use since C20: `single`, `meaning`, the route, the command, `rolesOf` (on the server `databaseRoles`), and
 the device contract's version 3 for them; since C2.1: `role`, by the structure route; since C1.2: `numberBy` with its
-preview, and `next` in the same body. The route for meanings refuses `role` and `number.key`.
+preview, and `next` in the same body; since E2: `tracker.…`, in the databases of a [tracker](#trackers). The route for meanings
+refuses `role` and `number.key`. It takes `tracker.…` on a database outside a tracker too: a meaning alone has no effect.
 
 **Filled in by** C20 (`single`, `meaning`, the route, `rolesOf`), C1.2 (`numberBy`), C2.1 (link kinds), C21 (`when`),
 C24.1 (task databases), C11 (categories), E2 (`tracker.…`).
@@ -232,6 +235,82 @@ and not the columns*: a column that somebody renamed meanwhile is still the one 
 **State.** In use since C24.1: declaring on the web, and on the iPad since C24.4. Read by the notices (C10.1).
 
 **Filled in by** C24.1, C24.4 (the menu on the iPad).
+
+## Trackers
+
+**For.** A feature finds "the sprint of this item" or "the estimates of this project" whatever the columns and databases are
+called, also where a space has several trackers, and says what is missing when something is.
+
+**Shape.** Two tables. `trackers` is a line in a space: an id, the space, the time. `tracker_databases` has a line for each of
+its databases:
+
+```
+database_id   primary key   so a database is in one tracker at most
+tracker_id
+part          items | projects | sprints | initiatives | releases    each once per tracker
+ended         { "tracker.sprint": { name, by: deleted | retyped } }  only to say what happened
+```
+
+Which column is what stands in the columns, as a [meaning](#meanings-of-columns), and nowhere else. `TRACKER_MEANINGS` of
+`@nibloft/shared/trackers` says which of the seventeen count in which database, and which relation has to point to which other
+database of the tracker. `ended` decides nothing.
+
+**Rules**
+
+- **`apps/server/src/trackers.ts` is the one way to find a column of a tracker.** No feature reads a `tracker.…` meaning itself,
+  compares a column's name, or stores a column's id.
+  - `trackerOf(db, pageId)`: the tracker of a database or a row, and which part it is. Start here: an item has *its* tracker.
+  - `resolveTracker(db, trackerId)`, and `trackersIn(db, workspaceId)` for all of a space. Nothing may assume there is one.
+  - `columnsFor(tracker, { items: ["tracker.sprint"], sprints: ["tracker.sprint_dates"] })` gives all these columns
+    (`columns.items["tracker.sprint"]`), or `paused` with the reasons.
+- **Ask each time.** Each call checks again that the database is there, that the column still has the type, takes one entry where
+  it must, and points to the tracker's own database. Keep no answer beyond the transaction that uses it.
+- **A list resolves its tracker once per database**, in the transaction that reads the rows, and then asks `columnsFor` on that
+  resolved tracker, which reads nothing. `trackerOf` for each row reads all columns of all the tracker's databases each time:
+  about 1 ms with 45 columns, so a second for 1,000 items.
+- **It never fails and never changes anything.** What is missing is a `TrackerPause`: `{ part, meaning?, reason, name? }`. A
+  feature rests then, and shows `pauseText(pause, t)`. Undefined means that there is no tracker.
+- **It doesn't ask for rights or for the switch.** A route has been asked both by `space-features.ts`; what else it reads, it
+  asks with `use.page`. What a partial reader is shown of the columns goes through their own view of the database, as everywhere.
+- **A pause can be about another database of the tracker than the one somebody asked about**, and then holds its title or says that
+  it was moved. Whoever answers a person checks their role on that one first. For one they can't read, the answer is
+  `no_database`, as if there was none (`trackerDatabaseInfo`).
+- **Everything that isn't a `tracker.…` meaning has its own question**, asked of a resolved part: `taskColumns(part)` for the
+  status, the person responsible and the due date, `keyColumn(part.properties)` for the ID, and `role` for links. A tracker
+  repeats none.
+- **A database counts where it is.** In another space it is `moved`: unused, its title not told, and free for a tracker there. In the
+  trash it is `trashed`. Both are undone when it comes back. Deleted for good, its line goes with it, and with the space
+  the tracker goes.
+- **Choosing a column** in the settings (`setTrackerColumn`) takes the meaning from the column that had it and sets what it needs,
+  `single`, through `setPropertyMeaning`, with the same refusals (`several_entries`). Nothing else writes meanings.
+- **Who.** Members of the space read trackers, owners change them. Adding a database needs the right to edit it. Whoever lacks a role on
+  one of a tracker's databases isn't told of the tracker.
+
+**Routes**, under `/api/features/product_management`, each declared as [a feature's routes](PLUGINS.md#making-a-feature-for-spaces)
+are: `GET` and `POST /spaces/:spaceId/trackers`, `PATCH` and `DELETE /trackers/:trackerId`, `PUT /trackers/:trackerId/columns`, and
+`GET /databases/:databaseId` for the settings of a column. All but the last answer with the trackers of the space. A database that is in
+another tracker of the space is refused with 409 `database_in_tracker`.
+
+**Decisions**
+
+- *Tables, not the feature's settings.* The plan has a tracker as a line in the settings of the feature. Settings are one
+  value that an owner changes in a general route and that no deletion reaches: two requests at once could put a database in two
+  trackers, and a deleted database would leave its id. As a key, `database_id` rules out both, and finds the tracker of an item
+  without reading all of them.
+- *A tracker has no name.* It is called as its work items are.
+- *A meaning without a tracker stays.* Removing a tracker, or switching the feature off, doesn't touch the columns.
+- *A missing column isn't always a fault.* The settings say so only where something else rests without it, or where there was one
+  (`isWorthSaying`).
+
+**Copies and files.** A copied database carries its meanings and is in no tracker, so nothing counts twice. Trackers are in a
+backup of the instance, not in that of a space.
+
+**iPad.** Nothing in the app. Meanings travel with the columns, and the server keeps those a device doesn't know: a meaning isn't
+part of an ordinary change of a column.
+
+**State.** In use since E2, by the settings of the space and of a column.
+
+**Filled in by** E2; read by P1.1 and everything after it.
 
 ## Options for some rows only
 
@@ -1249,7 +1328,7 @@ row and without anything of a cell.
 
 A handler that belongs to a [feature for spaces](PLUGINS.md#features-for-spaces) isn't registered in `app.ts`. The feature
 lists it (`handlers` in `apps/server/src/space-features.ts`), and it is registered behind the question whether the feature is
-on. It is in use, though no feature has one yet.
+on. Product management has none yet.
 
 - Its question (`rows`, `others`) is asked only about changes in spaces where the feature is on. Elsewhere no event is kept.
 - Before each delivery, and each new attempt, the same is asked again. If the answer is no, the event counts as done.

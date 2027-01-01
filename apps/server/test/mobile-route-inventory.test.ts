@@ -143,6 +143,17 @@ it("accounts for every registered route with a device owner or a legacy reason",
       online: "—",
       reason: "Features of a space are switched on in the browser",
     }));
+    const featureInventory = app.spaceFeatures.all.flatMap(({ id, routes: own = [] }) =>
+      own.flatMap(({ method, path: rest }) => (method === "GET" ? ["GET", "HEAD"] : [method]).map((m) => `${m} /api/features/${id}${rest}`)),
+    );
+    for (const key of new Set(featureInventory))
+      spaceFeatureInventory.push({
+        key,
+        owner: "Outside device scope",
+        role: "Legacy route policy",
+        online: "—",
+        reason: "The iPad app has no part of this feature yet",
+      });
     const supplemental = new Map([...supplementalInventory, ...personalInventory, ...pushInventory, ...libraryInventory, ...spaceFeatureInventory].map((row) => [row.key, row]));
     const surfaces = new Set(newSurfaceRoutes.map(({ key }) => key));
     const spaceAdmin = new Map(spaceAdminInventory.map((row) => [row.key, row]));

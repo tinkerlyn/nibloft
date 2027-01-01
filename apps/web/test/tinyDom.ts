@@ -27,6 +27,10 @@ export class TinyNode {
   get tagName() {
     return this.nodeName;
   }
+  /** Of a select: none, so that react-dom has nothing to mark as chosen. */
+  get options(): TinyNode[] {
+    return [];
+  }
   get firstChild(): TinyNode | null {
     return this.childNodes[0] ?? null;
   }

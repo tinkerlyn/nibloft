@@ -892,6 +892,12 @@ export const aside: Record<string, string[]> = {
     "DELETE /api/workspaces/:id/members/:userId",
     "POST /api/workspaces/order",
   ),
+  "Trackers of a space, for its members, and what a database is for in one, for who has a role on the whole of it (tracker-roles.test.ts)": routes(
+    "GET, POST /api/features/product_management/spaces/:spaceId/trackers",
+    "PATCH, DELETE /api/features/product_management/trackers/:trackerId",
+    "PUT /api/features/product_management/trackers/:trackerId/columns",
+    "GET /api/features/product_management/databases/:databaseId",
+  ),
   "The app itself": routes(
     "GET /api/branding",
     "GET /api/branding/logo",

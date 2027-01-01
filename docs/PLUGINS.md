@@ -197,7 +197,7 @@ and have no settings.
 ## Features for spaces
 
 A **feature for spaces** is a part of Nibloft itself that is off until somebody wants it, and that each space has or doesn't
-have. **There is none yet**: this is the ground they are built on. An administrator makes one available in **Administration ›
+have. There is one so far, [Product management](#product-management). An administrator makes one available in **Administration ›
 Plugins**, under "For spaces". From then on the owners of each space find a switch for it in that space's settings, with the
 settings it has there. While no feature is available, those settings don't mention features at all.
 
@@ -219,6 +219,13 @@ While a feature is off in a space, because of any of the three:
 Only the members of a space are told which features are on in it (`features` in `GET /api/workspaces`). Somebody with a single
 shared page or project can use what the feature offers on that page, and hears nothing about the space.
 
+### Product management
+
+Nibloft knows which databases of a space hold the work items, the projects and the sprints, and what their columns mean. Such
+a set of databases is a **tracker**. This is the first part: trackers are set up by hand in the settings of the space, and
+nothing else uses them yet. What people can do with them is in [Trackers](DATABASES.md#trackers); how code finds a column of
+one is in [the contract](TRACKER_CONTRACTS.md#trackers).
+
 ### Making a feature for spaces
 
 Like a module, it has a folder in `apps/server/plugins/` with only a `manifest.json`, here with `"scope": "space"`:
@@ -238,11 +245,16 @@ Like a module, it has a folder in `apps/server/plugins/` with only a `manifest.j
 allowed in such a manifest (`server`, `client`, `blocks`, `propertyTypes`, `sidebarItem`, `connectOrigins`, `embeds`,
 `embedSites`, `module`). A manifest with such a part is refused, and so is a `scope` in a plugin that somebody installs.
 
-What it does is listed in two places in the code:
+What it does is listed in three places in the code:
 
 - **On the server**, `SPACE_FEATURES` in `apps/server/src/space-features.ts`: its routes, timers and event handlers.
 - **In the web app**, `featurePlaces` in `apps/web/src/lib/screens.ts`: its places. Each is at `/workspace/<id>/<path>`, and its
   link in the sidebar, its command in the palette, its preloading and its use in a pane or a tab come with it.
+- **In the settings of a space**, `PARTS` in `apps/web/src/components/SpaceFeatures.tsx`: what its owners set up there beyond the
+  `settings` of the manifest. It is loaded when somebody opens the settings of a space where the feature is on.
+
+Its tables are its own, with a foreign key to the space or the page, so that what is deleted for good leaves nothing behind. What
+only the feature's routes may change doesn't belong in its `settings`: an owner changes those in one general route.
 
 **One question** comes before everything it does: may this person use this feature for this thing? The thing gives the space;
 then the three switches above are asked, and the person's role on the thing. A feature doesn't ask it itself, so it can't
@@ -290,7 +302,8 @@ forget to:
   doesn't know features yet.
 - *Tests.* `apps/server/test/space-features.test.ts` walks through all routes of all features in a space where they are off.
   The feature's own suite does the same with things it finds itself (`routesOf` in `space-feature-fixture.ts`). Its routes also
-  get a line in `project-leaks-matrix.ts` and in `mobile-route-inventory.test.ts`.
+  get a line in `project-leaks-matrix.ts`; `mobile-route-inventory.test.ts` finds them itself. The tests that try every route with
+  every kind of sign-in make all features available first (`offerSpaceFeatures`), and their snapshot gains the new routes.
 
 ## Server side (`server.js`)
 

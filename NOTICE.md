@@ -307,3 +307,5 @@ Newest last. Keep this list up to date with each significant change.
   owner of each space, and works only there. There is no such feature so far.
 - 2027-01-01: the section "Links" of an item takes addresses on the web, with the title of the page they lead to. They can be renamed
   and removed, and aren't copied with the item.
+- 2027-01-01: the first of these features, Product management. An owner says which databases of the space are a tracker (work
+  items, projects, sprints, initiatives, releases) and what their columns mean. Names don't matter, and what is missing is said.
