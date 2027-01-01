@@ -88,7 +88,7 @@ export const setupRoutes: FastifyPluginAsync = async (app) => {
     requireAdmin(req);
     const settings = getInstanceSettings(db);
     const files = fileStore(app.config.dataDir);
-    const plugins = app.plugins.adminList().filter((p) => !p.module);
+    const plugins = app.plugins.adminList().filter((p) => !p.module && !p.space);
     const assistant = plugins.find((p) => p.id === "assistant");
     const sso = app.sso.info();
     return {

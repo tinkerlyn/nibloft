@@ -5,18 +5,22 @@ import { useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Users, X } from "lucide-react";
-import { GROUP_WORKSPACE_ROLES, WORKSPACE_ROLES, type GroupWorkspaceRole, type WorkspaceGroupMember, type WorkspaceMember, type WorkspaceRole } from "@nibloft/shared";
+import { GROUP_WORKSPACE_ROLES, WORKSPACE_ROLES, type GroupWorkspaceRole, type SpaceFeatureInfo, type WorkspaceGroupMember, type WorkspaceMember, type WorkspaceRole } from "@nibloft/shared";
 import { PersonChooser, pickedGroup } from "../components/PersonChooser";
 import { useWorkspacePolicy } from "../lib/client-policy";
 import { api } from "../lib/api";
 import { keys, useGroups, useUserDirectory, useWorkspaces } from "../lib/queries";
+import { spaceFeatures } from "../lib/screens";
 import { useSession } from "../lib/session";
 import { workspaceRoleLabel } from "../lib/labels";
 import { Button, ErrorText, Field, Select } from "../components/ui";
 import { IconPicker } from "../components/IconPicker";
+import { lazyPart } from "../components/LazyPart";
 import { YourStorage } from "../components/YourStorage";
 import { HistoryRetentionSettings } from "./HistoryRetentionSettings";
 import { t } from "@nibloft/shared";
+
+const Features = lazyPart(spaceFeatures, (m) => m.SpaceFeatures);
 
 export function WorkspacePage() {
   const { id = "" } = useParams();
@@ -38,6 +42,11 @@ function ScopedWorkspacePage({ id, scope }: { id: string; scope: string }) {
     refetchOnMount: "always",
     retry: false,
     gcTime: 0,
+  });
+  const features = useQuery({
+    queryKey: ["space-features", id, me?.id],
+    queryFn: async () => (await api<{ features: SpaceFeatureInfo[] }>(`/workspaces/${id}/features`)).features,
+    enabled: ws?.role === "owner",
   });
   const memberData = membership.isSuccess ? membership.data : undefined;
   const members = memberData?.members;
@@ -254,6 +263,8 @@ function ScopedWorkspacePage({ id, scope }: { id: string; scope: string }) {
           ))}
         </ul>
       </section>
+
+      {isOwner && !!features.data?.length && <Features workspaceId={id} features={features.data} />}
 
       <YourStorage workspaceId={ws.id} layout="section" />
 

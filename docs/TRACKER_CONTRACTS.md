@@ -16,7 +16,7 @@ with it. A package that has to deviate changes this page in the same pull reques
 - [The presentation document](#the-presentation-document)
 - [Row keys](#row-keys)
 - [The change record and events](#the-change-record-and-events)
-- [Writing a handler](#writing-a-handler)
+- [Writing a handler](#writing-a-handler), also [of a feature for spaces](#handlers-of-a-feature-for-spaces)
 - [The filter tree](#the-filter-tree)
 - [Device frames and commands](#device-frames-and-commands)
 - [Access to rows](#access-to-rows)
@@ -1225,6 +1225,23 @@ row and without anything of a cell.
 
 **Tests.** `await app.eventDelivery.idle()` looks for work and resolves when none is due. To be past a wait:
 `UPDATE event_deliveries SET next_at = 0 WHERE state = 'waiting'`. `test/event-delivery.test.ts` has examples of each rule here.
+
+### Handlers of a feature for spaces
+
+A handler that belongs to a [feature for spaces](PLUGINS.md#features-for-spaces) isn't registered in `app.ts`. The feature
+lists it (`handlers` in `apps/server/src/space-features.ts`), and it is registered behind the question whether the feature is
+on. It is in use, though no feature has one yet.
+
+- Its question (`rows`, `others`) is asked only about changes in spaces where the feature is on. Elsewhere no event is kept.
+- Before each delivery, and each new attempt, the same is asked again. If the answer is no, the event counts as done.
+- **An event that waits while somebody switches the feature off is dropped** in the same transaction, in the space or for the
+  whole server. It doesn't come back with the feature: nobody expects a request about last week's change. A handler
+  that is at work at that moment can change nothing more, because `once` finds its line done; a handler that calls something
+  outside may have done so already.
+- *An event without a page reaches no handler of a feature*, as it has no space. Announce with the `pageId` of something in the
+  space. A package that needs events of a space as such has to give them one first.
+- *Known limit*: if the plugin policy forbids a feature and allows it again while an event waits for its next attempt, the event is
+  still delivered. A policy is only asked about at the delivery; changing it doesn't look for what waits.
 
 **Decisions**
 

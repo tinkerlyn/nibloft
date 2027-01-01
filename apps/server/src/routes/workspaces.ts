@@ -33,7 +33,7 @@ import { expectSpaceRole, spaceAdminWrite } from "../mobile/parity/space-admin/w
 import { historyRetentionRoutes } from "./history-retention.js";
 import { activeTeamRole, grantRestrictedTeam, groupScopeForWorkspace } from "../team-workspaces.js";
 
-const spaceTarget = (w: { id: string; name: string }) => ({ type: "workspace" as const, id: w.id, label: w.name });
+export const spaceTarget = (w: { id: string; name: string }) => ({ type: "workspace" as const, id: w.id, label: w.name });
 
 function auditWorkspaceWrite(db: DbLike, req: FastifyRequest, entry: Parameters<typeof audit>[2]) {
   audit(db, req, entry, { atomic: !!req.mobilePrincipal });
@@ -46,7 +46,7 @@ type SpaceCreationResult = { workspace: WorkspaceSummary } | { workspace: { id: 
 const getWorkspace = (db: DbLike, id: string) => db.select().from(workspaces).where(eq(workspaces.id, id)).get();
 
 /** An owner of the space, to manage it. The account space (own-space.ts) is nobody's to manage: it is never listed. */
-function requireOwner(db: DbLike, userId: string, workspaceId: string) {
+export function requireOwner(db: DbLike, userId: string, workspaceId: string) {
   requireWorkspaceRole(db, userId, workspaceId, ["owner"]);
   const ws = getWorkspace(db, workspaceId)!;
   if (ws.kind === "account") throw notFound();
@@ -141,7 +141,12 @@ export const workspaceRoutes: FastifyPluginAsync = async (app) => {
         const role = getWorkspaceRole(db, user.id, id);
         return role ? [{ id, name, kind, role, icon }] : [];
       });
-    return { workspaces: result };
+    // Told here only, to the members of a space: somebody with a page of it gets nothing about the space.
+    const features = app.spaceFeatures.onIn(
+      db,
+      result.map(({ id }) => id),
+    );
+    return { workspaces: result.map((space) => (features.has(space.id) ? { ...space, features: features.get(space.id) } : space)) };
   });
 
   // The user's order of their spaces in the sidebar; only their own view changes.

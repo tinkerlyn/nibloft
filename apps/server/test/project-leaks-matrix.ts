@@ -867,6 +867,8 @@ export const aside: Record<string, string[]> = {
     "POST /api/teams/:teamId/workspaces",
     "GET, POST /api/workspaces",
     "PATCH, DELETE /api/workspaces/:id",
+    "GET /api/workspaces/:id/features",
+    "PATCH /api/workspaces/:id/features/:feature",
     "PUT /api/workspaces/:id/groups",
     "DELETE /api/workspaces/:id/groups/:groupId",
     "GET /api/workspaces/:id/member-lookup",

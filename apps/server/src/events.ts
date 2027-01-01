@@ -12,7 +12,7 @@ import { opensPart, presentationFor } from "./presentations.js";
 import { requestCredential, resolveCredential } from "./request-credentials.js";
 import { storedPresentation } from "./stored-presentation.js";
 import { guestsAllowed, isGuest } from "./guests.js";
-import { guestPolicyJournalScope, installGuestPolicyJournal } from "./guest-policy-sql.js";
+import { guestPolicyJournalScope, installGuestPolicyJournal, ownerScope } from "./guest-policy-sql.js";
 import { withTokenScope, withoutTokenScope, type TokenScope } from "./api-tokens.js";
 
 /** Open event streams one person may hold, across tabs, devices and tokens. */
@@ -22,7 +22,7 @@ const MAX_STREAMS = 32;
  * What the open tabs are told, so that they refetch it:
  * - "pages": the page tree of a space changed (a page added, renamed, moved, trashed…). Its members hear of every change,
  *   people with only some pages shared with them of those in the part they can read, where the page is or was;
- * - "access": the spaces or the pages shared with you changed;
+ * - "access": the spaces or the pages shared with you changed, or which features are on in a space of yours;
  * - "page": a page was locked or unlocked, so that open tabs show it read-only (or editable) at once;
  * - "database": the rows, cells, columns or views of a database changed (what is typed in a row's page doesn't count). People with a
  *   part of it hear of that part alone, also of the next one and of "comments" (part-events.ts);
@@ -74,7 +74,8 @@ export function createLiveEvents(db: Db, log?: { error: (obj: unknown, msg?: str
   const clients = new Map<string, Set<Connection>>();
   const changedSpaces = new Set<string>();
   const changedUsers = new Set<string>();
-  const renamedSpaces = new Set<string>();
+  // All their members are told "access": another name, another feature.
+  const spacesToTell = new Set<string>();
   const changedPages = new Set<string>();
   const createdPages = new Set<string>();
   // Pages whose readers are told that the tree changed: those changed, and those they were moved or deleted from.
@@ -197,7 +198,7 @@ export function createLiveEvents(db: Db, log?: { error: (obj: unknown, msg?: str
     if (timer) clearTimeout(timer);
     timer = null;
     const tree = [new Set(changedSpaces), new Set(createdPages), new Set(changedPlaces), new Set(carriedAlong)] as const;
-    const renamed = [...renamedSpaces];
+    const renamed = [...spacesToTell];
     const lockedPages = [...changedPages];
     const files = [...changedFiles];
     const rows = [...createdRows];
@@ -208,7 +209,7 @@ export function createLiveEvents(db: Db, log?: { error: (obj: unknown, msg?: str
     changedPlaces.clear();
     carriedAlong.clear();
     changedSpaces.clear();
-    renamedSpaces.clear();
+    spacesToTell.clear();
     changedPages.clear();
     changedFiles.clear();
     const databaseChanges = [...changedDatabases];
@@ -375,7 +376,7 @@ export function createLiveEvents(db: Db, log?: { error: (obj: unknown, msg?: str
       "new-page": createdPages,
       place: changedPlaces,
       carried: carriedAlong,
-      renamed: renamedSpaces,
+      members: spacesToTell,
       page: changedPages,
       row: createdRows,
       "file-page": createdPages,
@@ -514,7 +515,23 @@ export function createLiveEvents(db: Db, log?: { error: (obj: unknown, msg?: str
     CREATE TEMP TRIGGER IF NOT EXISTS live_annotation_update AFTER UPDATE ON main.file_annotations
       BEGIN SELECT nibloft_changed('file', NEW.attachment_id); END;
     CREATE TEMP TRIGGER IF NOT EXISTS live_space_rename AFTER UPDATE OF name ON main.workspaces
-      BEGIN SELECT nibloft_changed('renamed', NEW.id); END;
+      BEGIN SELECT nibloft_changed('members', NEW.id); END;
+    -- Which features are on in a space (space-features.ts): its members read the list of spaces again.
+    CREATE TEMP TRIGGER IF NOT EXISTS live_feature_insert AFTER INSERT ON main.space_features WHEN NEW.enabled
+      BEGIN SELECT nibloft_changed('members', NEW.workspace_id); END;
+    CREATE TEMP TRIGGER IF NOT EXISTS live_feature_update AFTER UPDATE OF enabled ON main.space_features WHEN OLD.enabled <> NEW.enabled
+      BEGIN SELECT nibloft_changed('members', NEW.workspace_id); END;
+    ${["INSERT", "UPDATE"]
+      .map(
+        (op) => `CREATE TEMP TRIGGER IF NOT EXISTS live_feature_plugins_${op.toLowerCase()} AFTER ${op} ON main.plugins
+      BEGIN SELECT nibloft_changed('members', workspace_id) FROM main.space_features WHERE enabled AND feature = NEW.id; END;
+    -- Of a policy only what it says of plugins, and only in the spaces it is for.
+    CREATE TEMP TRIGGER IF NOT EXISTS live_feature_policies_${op.toLowerCase()} AFTER ${op} ON main.policies
+      WHEN json_extract(NEW.features, '$.plugins') IS NOT ${op === "UPDATE" ? "json_extract(OLD.features, '$.plugins') OR NEW.plugin_allowlist IS NOT OLD.plugin_allowlist" : "NULL OR NEW.plugin_allowlist IS NOT NULL"}
+      BEGIN SELECT nibloft_changed('members', f.workspace_id) FROM main.space_features f
+        WHERE f.enabled AND (NEW.scope_key = 'instance' OR NEW.scope_key = ${ownerScope("f.workspace_id")}); END;`,
+      )
+      .join("\n    ")}
     CREATE TEMP TRIGGER IF NOT EXISTS live_member_insert AFTER INSERT ON main.workspace_members
       BEGIN SELECT nibloft_changed('user', NEW.user_id); END;
     CREATE TEMP TRIGGER IF NOT EXISTS live_member_update AFTER UPDATE ON main.workspace_members

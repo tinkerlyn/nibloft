@@ -2,7 +2,7 @@ import type { Db } from "./db/index.js";
 
 // SQL projections use the same owner resolution as workspaceScope in policy.ts. A share can
 // cross a workspace edge, so evaluate the workspace of the target, including for inherited grants.
-const ownerScope = (workspace: string) => `(
+export const ownerScope = (workspace: string) => `(
   SELECT coalesce('team:' || o.team_id, 'account:' || o.account_id, (
     SELECT 'account:' || m.user_id FROM workspace_members m
     WHERE m.workspace_id = scope_space.id AND m.role = 'owner'

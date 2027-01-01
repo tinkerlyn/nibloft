@@ -11,7 +11,7 @@ import { preloadSurface } from "../src/page-types/registry";
 vi.mock("../src/lib/i18n", () => ({ setLocale: () => {} }));
 vi.mock("../src/lib/branding", () => ({ BrandLogo: () => null, useBranding: () => ({ name: "Nibloft", customName: false, logoUrl: null }) }));
 vi.mock("../src/page-types/registry", () => ({ preloadSurface: vi.fn(async () => {}) }));
-vi.mock("../src/lib/screens", () => ({ preloadPlace: vi.fn(async () => {}) }));
+vi.mock("../src/lib/screens", () => ({ preloadPlace: vi.fn(async () => {}), featurePlaceAt: () => undefined }));
 vi.mock("../src/editor/document-pool", () => ({ warm: vi.fn(async () => {}) }));
 let account: { id: string } | null = null;
 vi.mock("../src/lib/session", async (load) => ({ ...(await load<object>()), getSessionUser: () => account }));

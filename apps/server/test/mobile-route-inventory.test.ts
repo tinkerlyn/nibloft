@@ -136,7 +136,14 @@ it("accounts for every registered route with a device owner or a legacy reason",
       online: "Yes",
       reason: "Account-scoped Library reads",
     }));
-    const supplemental = new Map([...supplementalInventory, ...personalInventory, ...pushInventory, ...libraryInventory].map((row) => [row.key, row]));
+    const spaceFeatureInventory = ["GET", "HEAD", "PATCH"].map((method) => ({
+      key: `${method} /api/workspaces/:id/features${method === "PATCH" ? "/:feature" : ""}`,
+      owner: "Outside device scope",
+      role: "Legacy route policy",
+      online: "—",
+      reason: "Features of a space are switched on in the browser",
+    }));
+    const supplemental = new Map([...supplementalInventory, ...personalInventory, ...pushInventory, ...libraryInventory, ...spaceFeatureInventory].map((row) => [row.key, row]));
     const surfaces = new Set(newSurfaceRoutes.map(({ key }) => key));
     const spaceAdmin = new Map(spaceAdminInventory.map((row) => [row.key, row]));
     for (const key of spaceAdmin.keys()) expect(routes.has(key), key).toBe(true);
@@ -144,7 +151,7 @@ it("accounts for every registered route with a device owner or a legacy reason",
     const exact = new Map(inventory.filter((row) => row.method !== "ALL").map((row) => [row.key, row]));
     const anyMethod = new Map(inventory.filter((row) => row.method === "ALL").map((row) => [row.url, row]));
     expect(exact.size + anyMethod.size).toBe(inventory.length);
-    expect(supplemental.size).toBe(supplementalInventory.length + personalInventory.length + pushInventory.length + libraryInventory.length);
+    expect(supplemental.size).toBe(supplementalInventory.length + personalInventory.length + pushInventory.length + libraryInventory.length + spaceFeatureInventory.length);
     expect([...exact.keys(), ...supplemental.keys(), ...assetRoutes].filter((key) => !routes.has(key))).toEqual([]);
     expect([...exact.keys()].filter((key) => supplemental.has(key))).toEqual([]);
     expect([...anyMethod.keys()].filter((url) => ![...routes].some((key) => key.slice(key.indexOf(" ") + 1) === url))).toEqual([]);

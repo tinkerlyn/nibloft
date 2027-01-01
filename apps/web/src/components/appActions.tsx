@@ -31,6 +31,7 @@ import { useRegisterActions } from "../lib/actions";
 import { setLocale } from "../lib/i18n";
 import { moduleOn } from "../lib/modules";
 import { keys, useRefreshPages, useWorkspaces } from "../lib/queries";
+import { featurePlaces } from "../lib/screens";
 import { useSession } from "../lib/session";
 import { setTheme, type ThemeChoice } from "../lib/theme";
 import { getTabs, setTabsEnabled } from "../lib/tabs";
@@ -79,7 +80,19 @@ export function useAppActions({ capture, newSpace, gallery }: { capture: () => v
       "setup-assistant": () => navigate("/admin/setup"),
       "tabs:toggle": () => setTabsEnabled(!getTabs().enabled),
     };
-    return appPalette(t, {
+    const ofFeatures = workspaces.flatMap(({ id, name, features }) =>
+      featurePlaces
+        .filter((place) => features?.includes(place.feature))
+        .map(({ path, title, icon: Icon }) => ({
+          id: `go:${path}:${id}`,
+          section: "go" as const,
+          title: () => t("palette.goTo", { place: `${title()} · ${name}` }),
+          keywords: () => t("palette.kwGo"),
+          icon: <Icon size={16} />,
+          run: () => navigate(`/workspace/${id}/${path}`),
+        })),
+    );
+    const ofApp = appPalette(t, {
       here,
       types: typed.types,
       workspaces,
@@ -113,6 +126,7 @@ export function useAppActions({ capture, newSpace, gallery }: { capture: () => v
         },
       };
     });
+    return [...ofApp, ...ofFeatures];
   });
   return typed.dialog;
 }

@@ -1,5 +1,5 @@
 import { Suspense } from "react";
-import { Navigate, Outlet, Route, useLocation } from "react-router-dom";
+import { Navigate, Outlet, Route, useLocation, useParams } from "react-router-dom";
 import type { PublicUser } from "@nibloft/shared";
 import {
   AccountPage,
@@ -17,8 +17,11 @@ import {
   TasksPage,
   TrashPage,
   WorkspacePage,
+  featurePlaces,
+  type FeaturePlace,
 } from "./lib/screens";
 import { useModuleOn } from "./lib/modules";
+import { useWorkspaces } from "./lib/queries";
 
 /**
  * Around all the places, so that the one shown stays until the code of the next one is there. One whose module is off is
@@ -33,6 +36,15 @@ function Place() {
   );
 }
 
+/** A place of a feature, in a space where it is on. Elsewhere, or for somebody who isn't in the space, as with a module that is off. */
+function OfFeature({ place: { feature, Screen } }: { place: FeaturePlace }) {
+  const { id = "" } = useParams();
+  const spaces = useWorkspaces();
+  if (spaces.isLoading) return <PageSkeleton />;
+  if (!spaces.data?.find((space) => space.id === id)?.features?.includes(feature)) return <Navigate to="/" replace />;
+  return <Screen key={id} workspaceId={id} />;
+}
+
 /**
  * The places of the app, inside its frame. Drawn by the main pane (under the app shell) and by the side pane of the
  * split view (components/SplitView.tsx), so that a new place can be shown in either.
@@ -45,6 +57,9 @@ export function placeRoutes(user: Pick<PublicUser, "role">) {
       <Route path="/item/:key" element={<ItemPage />} />
       <Route path="/file/:attachmentId" element={<FilePage />} />
       <Route path="/workspace/:id" element={<WorkspacePage />} />
+      {featurePlaces.map((place) => (
+        <Route key={place.path} path={`/workspace/:id/${place.path}`} element={<OfFeature place={place} />} />
+      ))}
       <Route path="/trash" element={<TrashPage />} />
       <Route path="/pages" element={<LibraryPage />} />
       <Route path="/graph" element={<GraphPage />} />

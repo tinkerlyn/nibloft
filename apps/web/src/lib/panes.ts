@@ -1,6 +1,7 @@
 import { createContext, useContext, useSyncExternalStore } from "react";
 import { navigationPane, swapPanePin, togglePanePin, type PaneId, type PanePin } from "@nibloft/shared";
 import { moduleOn } from "./modules";
+import { featurePlaceAt } from "./screens";
 import { getTabs, pinOf, sideOf, subscribeToTabs, updateTabs, useTabs, withPin, withSide, type TabsState } from "./tabs";
 
 /**
@@ -47,11 +48,14 @@ export const usePaneOverlay = () => useContext(PaneOverlayContext);
 export const PaneNarrowContext = createContext(false);
 export const usePaneNarrow = () => useContext(PaneNarrowContext);
 
-/** The places of the app a pane or a tab can show: those of routes.tsx (whose module is on), so not the setup assistant or public links. */
+/** The places of the app a pane or a tab can show: those of routes.tsx (whose module or feature is on), so not the setup assistant or public links. */
 const PLACE_PATH =
   /^\/(page\/[^/]+|item\/[^/]+|file\/[^/]+|workspace\/[^/]+|trash|pages|graph|reminders|tasks|capture|account(\/[^/]+)?|admin(\/(?!setup\/?$)[^/]+)?)?\/?$/;
 const pathnameOf = (path: string) => path.split(/[?#]/)[0]!;
-export const isPlacePath = (path: string) => PLACE_PATH.test(pathnameOf(path)) && moduleOn(path);
+export const isPlacePath = (path: string) => {
+  const ofFeature = featurePlaceAt(path);
+  return ofFeature ? ofFeature.on !== false : PLACE_PATH.test(pathnameOf(path)) && moduleOn(path);
+};
 
 /** Each pane is at least this wide; with less room, there is only one. */
 export const MIN_PANE_WIDTH = 320;
