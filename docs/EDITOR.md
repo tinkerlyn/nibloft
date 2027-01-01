@@ -294,7 +294,7 @@ Who is told of comments, and how, is under [Watching items](DATABASES.md#watchin
 
 - With nothing typed, it lists the actions you used last, then your **saved searches**.
 - Typing finds pages (see below) and, above them, the **actions** whose name matches: new page or database (in the
-  open page's space or another one), quick capture, add a subpage, go to Home, Notifications, Tasks, All pages, Graph,
+  open page's space or another one), new item, quick capture, add a subpage, go to Home, Notifications, Tasks, All pages, Graph,
   Trash, My account or Administration, change the theme or the language, and the open page's own actions (share,
   favorite, comments, history, full width, duplicate, move to, copy link, export, print).
 - Start with **>** to list actions only.

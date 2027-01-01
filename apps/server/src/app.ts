@@ -47,6 +47,7 @@ import { favoriteRoutes } from "./routes/favorites.js";
 import { calendarFeedRoutes, icalRoutes } from "./routes/calendar.js";
 import { homeRoutes } from "./routes/home.js";
 import { captureRoutes } from "./routes/capture.js";
+import { newItemRoutes } from "./routes/new-item.js";
 import { adminRoutes } from "./routes/admin.js";
 import { invitationRoutes } from "./routes/invitations.js";
 import { browserTeamGroupRoutes } from "./routes/team-groups.js";
@@ -749,6 +750,7 @@ export async function buildApp(opts: {
   await app.register(icalRoutes, { prefix: "/api/ical" });
   await app.register(homeRoutes, { prefix: "/api" });
   await app.register(captureRoutes, { prefix: "/api" });
+  await app.register(newItemRoutes, { prefix: "/api/new-item" });
   await app.register(taskRoutes, { prefix: "/api" });
   await app.register(liveEventRoutes, { prefix: "/api" });
   await app.register(iconRoutes, { prefix: "/api/icons" });

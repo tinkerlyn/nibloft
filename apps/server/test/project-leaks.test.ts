@@ -817,6 +817,71 @@ describe.each([
     });
   });
 
+  describe(line("The window for a new item"), () => {
+    const window = "/api/new-item/databases";
+    /** Those who may make items, through the project. Everybody else with a part may make none. */
+    const makers = ["E", "T", "H"] as const;
+
+    it("lists the items for who may make them, and answers the others as for a database that isn't there", async () => {
+      const { page } = tracker;
+      for (const account of partial) {
+        // The settings hold the options the database is sent with, which the next test compares.
+        const reader = tracker.client[account];
+        const listed = ok(await reader.get(window)).databases.filter(({ id }: { id: string }) => id === page.items);
+        const makes = on && (account === "E" || account === "H");
+        expect(listed.length, account).toBe(makes ? 1 : 0);
+        if (makes) expect(listed[0].createIn).toContain(page.a);
+        const unknown = (await reader.get(`${window}/${randomUUID()}`)).body;
+        for (const path of ["", "/people", "/similar?title=item"]) {
+          const answer = await reader.get(`${window}/${page.items}${path}`);
+          if (makes) expect(answer.statusCode, `${account} ${path}`).toBe(200);
+          else expect([answer.statusCode, answer.body], `${account} ${path}`).toEqual([404, unknown]);
+        }
+      }
+    });
+
+    it("tells of readable rows, and of no more than the database itself does", async () => {
+      if (!on) return;
+      const { page } = tracker;
+      for (const account of makers) {
+        const reader = tracker.client[account];
+        const { settings } = ok(await reader.get(`${window}/${page.items}`));
+        const { database } = ok(await reader.get(`/api/databases/${page.items}`));
+        expect(settings.createIn, account).toEqual(database.createIn);
+        expect(settings.createIn, account).toContain(page.a);
+        // The columns and options are those of the database as they are sent it: an option that an item which moved to
+        // their project still holds is among them.
+        expect(settings.properties, account).toEqual(database.properties);
+        // Besides those, nothing of what is hidden. T reads every item.
+        if (account === "T") continue;
+        const { properties: _, ...rest } = settings;
+        withoutTrace(tracker, JSON.stringify(rest), `${account}: the window's settings`);
+        const similar = async (title: string) =>
+          ok(await searched(tracker, account).get(`${window}/${page.items}/similar?${new URLSearchParams({ title })}`)).items.map(({ id }: { id: string }) => id) as string[];
+        expect(await similar("Item of A"), account).toContain(page.inA);
+        // A hidden title, typed in full: as for a title that nothing has.
+        expect(await similar(`${SECRET} item of B`), account).not.toContain(page.inB);
+        // Whoever may not make items in B is not told who has B.
+        ok(await searched(tracker, account).get(`${window}/${page.items}/people?project=${page.b}`));
+      }
+    });
+
+    it("adds files to an item they may write, and to no other", async () => {
+      const { page } = tracker;
+      for (const account of partial) {
+        for (const [id, writes] of [
+          [page.inB, false],
+          // Rights on a single item follow its project whether or not access to a part is switched on.
+          [page.inA, account === "E" || account === "H"],
+        ] as const) {
+          const answer = await searched(tracker, account).post(`/api/new-item/pages/${id}/files`, { ids: [randomUUID()] });
+          // A file that isn't one of the page's is refused by name only where the page may be written.
+          expect(answer.statusCode, `${account} ${id === page.inA ? "A" : "B"}`).toBe(writes ? 400 : 404);
+        }
+      }
+    });
+  });
+
   describe(line("Links of an item, and rows to link it with"), () => {
     const linksOf = async (account: Account, id: string) => {
       const reader = account === "T" ? tracker.client.T : searched(tracker, account);

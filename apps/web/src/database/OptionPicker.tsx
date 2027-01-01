@@ -121,7 +121,7 @@ export function OptionPicker({
           else if (onOptions) await (elsewhere ? offer(elsewhere) : create(mine));
           setQuery("");
         }}
-        placeholder={multi ? t("option.searchMany") : t("option.searchOne")}
+        placeholder={!onOptions ? t("option.search") : multi ? t("option.searchMany") : t("option.searchOne")}
         className="mb-1 w-full rounded border border-neutral-200 bg-transparent px-2 py-1.5 outline-none focus:border-neutral-400 dark:border-neutral-700"
       />
       <div className="max-h-64 overflow-y-auto">

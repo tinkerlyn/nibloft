@@ -361,6 +361,31 @@ A key of no item you can read stays plain text, and so do keys in small letters 
 shows such links the same way. In the text of a page there, a key doesn't become a link by itself: the item is offered under the key you
 type or paste, if its database is on that iPad, and a tap makes the link.
 
+## New item from anywhere
+
+**New item** at the top of the sidebar, **Ctrl+Shift+Enter** (⌘⇧Enter on a Mac) and *New item* in the command palette
+open one window for a row of any database in which you may add rows. The database used last is chosen. Title,
+description, properties and files are filled in there, and **Ctrl+Enter** (⌘Enter) creates the item. With *Create
+another*, the window stays open and keeps the project and the type. Quick capture stays what it is, one box to one saved
+place; where that place is a database, **All fields…** carries the words over to this window.
+
+- **Project and type** stand first where the database has such columns: those the database's [tracker](#trackers) names;
+  otherwise, for the project, the relation that numbers the keys, then the column whose projects are shared, then a
+  relation that layouts, options or conditions depend on; and for the type, a select column they depend on.
+- **Fields** are those the page of such an item shows ([layouts, sections and conditions](#customising-the-page-of-a-row)),
+  with the [options offered](#options-for-some-projects-only) for the project. Computed columns and links between rows
+  (parent, blocked by…) are left to the item itself, and so are new options of a column. What you typed and no longer fits
+  after a change of project or type isn't sent, and is there again when you change back.
+- **Template:** of those that say nothing else about the project or type you chose, the one that presets most of them;
+  the database's default if none presets any. A template for one project needs no setting: preset the project in it.
+  Choosing a template yourself, or *Blank*, overrides this.
+- **People** offered for a person column are those who can read the item once it is there.
+- **Similar items:** while the title is typed, up to three rows of the database that you can read are named.
+- **Files:** where the new item's own layout has the section [Files](#files) for it, they are listed there; otherwise they
+  stand at the end of its text.
+- **Nothing is lost by closing.** What is half written is kept in this browser, for each account, until it is saved or
+  discarded. Chosen files are kept while the app stays open; after that the window asks for them again.
+
 ## Customising the page of a row
 
 The page of a row lists its properties in the order of the columns. **⋯ › Customise page** on any row changes that for

@@ -45,7 +45,7 @@ import { recheckRequest } from "../request-credentials.js";
 import { commitFileCellUploads, isFileCellCommit, prepareFileCellUpload } from "../file-cell-uploads.js";
 import { duplicateRow } from "../row-duplication.js";
 import { placeRow } from "../row-order.js";
-import { writeInitialContent, type ProseMirrorNode } from "../collab.js";
+import { prependInitialContent, writeInitialContent, type ProseMirrorNode } from "../collab.js";
 import { showEarlierHistory } from "../access-columns.js";
 import { recordAgentVersion } from "../history.js";
 import { withPageLinks } from "../item-links.js";
@@ -938,12 +938,14 @@ export async function createDatabaseRow(req: FastifyRequest, reply: FastifyReply
   const input = { ...parseBody(createRowInput, type === "file" ? { ...raw, pageType: undefined } : raw), ...(keys && { keys }) };
   const markdown = typeof raw?.markdown === "string" && raw.markdown.trim() ? raw.markdown : undefined;
   parseBody(markdownBody, { markdown });
+  // The text goes before that of the row's template, instead of in its place.
+  const { addText } = parseBody(z.object({ addText: z.boolean().optional() }), raw ?? {});
   const databaseId = (req.params as { id?: string }).id ?? parseBody(z.object({ databaseId: z.string().min(1).max(200) }), req.query).databaseId;
   const offline = offlineSurfaceCreate(req, type, user.id, databaseId);
   const mobile = contentAdmin ? mobileRowTemplateReceipt(req, reply, databaseId) : undefined;
   if (mobile && offline) throw new HttpError(400, "bad_template", t("error.badTemplate"));
   const key = offline || mobile ? undefined : readCreationKey(req);
-  const receipt = key ? creationReceipt(user.id, key, { route: "row", databaseId, ...input, pageType: type, markdown }) : undefined;
+  const receipt = key ? creationReceipt(user.id, key, { route: "row", databaseId, ...input, pageType: type, markdown, ...(addText && { addText }) }) : undefined;
   const replay = (page: { id: string; parentId: string | null }) => {
     req.creationReplay = true;
     return savedRow(req, page.parentId ?? databaseId, page.id);
@@ -989,7 +991,7 @@ export async function createDatabaseRow(req: FastifyRequest, reply: FastifyReply
             }
             const id = write(tx);
             if (body) {
-              stored = writeInitialContent(tx, id, body);
+              stored = (addText ? prependInitialContent : writeInitialContent)(tx, id, body);
               recordAgentVersion(tx, id, stored, user.id);
             }
             recordCreation(tx, receipt, id);

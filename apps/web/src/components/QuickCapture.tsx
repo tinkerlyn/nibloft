@@ -4,6 +4,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { Check } from "lucide-react";
 import { t, type CaptureInput, type PageSummary } from "@nibloft/shared";
 import { api, ApiError } from "../lib/api";
+import { openNewItem } from "../lib/newItem";
 import { useRefreshPages } from "../lib/queries";
 import { localNow } from "../buttons/ButtonAction";
 import { Button, CancelButton, ErrorText, Modal } from "./ui";
@@ -44,12 +45,23 @@ function useCapture() {
 export function QuickCaptureDialog({ onClose }: { onClose: () => void }) {
   return (
     <Modal title={t("capture.capture")} onClose={onClose}>
-      <CaptureForm onClose={onClose} />
+      <CaptureForm onClose={onClose} fields />
     </Modal>
   );
 }
 
-function CaptureForm({ onClose, initial, onCaptured }: { onClose(): void; initial?: CaptureInput; onCaptured?(page: PageSummary): void }) {
+function CaptureForm({
+  onClose,
+  initial,
+  onCaptured,
+  fields,
+}: {
+  onClose(): void;
+  initial?: CaptureInput;
+  onCaptured?(page: PageSummary): void;
+  /** Where the "New item" window can be opened: offers it for a destination that is a database. */
+  fields?: boolean;
+}) {
   const capture = useCapture();
   const info = useCaptureTarget();
   const save = useSaveCaptureTarget();
@@ -152,6 +164,20 @@ function CaptureForm({ onClose, initial, onCaptured }: { onClose(): void; initia
         {destination && <CaptureDestination page={destination} />}
         {t("capture.hint")}
       </p>
+      {fields && destination?.kind === "database" && (
+        <button
+          type="button"
+          className="mt-1 text-xs text-neutral-500 underline hover:text-neutral-800 dark:hover:text-neutral-200"
+          onClick={() => {
+            // What was typed goes along: the first line is the title, as it would be here.
+            const [title = "", ...rest] = text.trim().split("\n");
+            openNewItem({ databaseId: destination.id, title: title.slice(0, 500), text: rest.join("\n").trim() });
+            onClose();
+          }}
+        >
+          {t("newItem.allFields")}
+        </button>
+      )}
       {error && <p className="mt-2 text-sm text-red-600 dark:text-red-400">{error}</p>}
       <div className="mt-4 flex items-center justify-between gap-2">
         <span className="min-w-0 text-sm text-neutral-500" aria-live="polite">

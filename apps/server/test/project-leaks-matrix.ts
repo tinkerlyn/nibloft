@@ -197,6 +197,17 @@ export const matrix: Line[] = [
     routes: ["GET /api/databases/:id/rows/search", "GET /api/mobile/v1/database/rows"],
   },
   {
+    place: "The window for a new item",
+    expected: { ...hidden, points: "cell without it", ended: 404, writes: "E may make one in A; G, V and S: 404" },
+    routes: [
+      "GET /api/new-item/databases",
+      "GET /api/new-item/databases/:id",
+      "GET /api/new-item/databases/:id/people",
+      "GET /api/new-item/databases/:id/similar",
+      "POST /api/new-item/pages/:id/files",
+    ],
+  },
+  {
     place: "Links of an item, and rows to link it with",
     expected: {
       ...hidden,

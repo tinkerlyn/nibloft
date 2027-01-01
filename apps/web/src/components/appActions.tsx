@@ -8,6 +8,7 @@ import {
   Globe,
   Home,
   SquarePen,
+  SquarePlus,
   LayoutTemplate,
   Library,
   ListChecks,
@@ -36,6 +37,7 @@ import { useSession } from "../lib/session";
 import { setTheme, type ThemeChoice } from "../lib/theme";
 import { getTabs, setTabsEnabled } from "../lib/tabs";
 import { captureShortcutLabel } from "./QuickCapture";
+import { newItemShortcutLabel, openNewItem } from "../lib/newItem";
 import { startTour } from "../lib/onboarding";
 
 /**
@@ -126,7 +128,17 @@ export function useAppActions({ capture, newSpace, gallery }: { capture: () => v
         },
       };
     });
-    return [...ofApp, ...ofFeatures];
+    // Here and not in `appPalette`, which the iPad lists too: it has no such window yet.
+    const item = {
+      id: "item.new",
+      section: "create" as const,
+      title: () => t("newItem.title"),
+      keywords: () => t("newItem.keywords"),
+      icon: <SquarePlus size={16} />,
+      shortcut: newItemShortcutLabel(),
+      run: () => openNewItem(),
+    };
+    return [item, ...ofApp, ...ofFeatures];
   });
   return typed.dialog;
 }

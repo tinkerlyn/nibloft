@@ -3,6 +3,7 @@
 export { ButtonEditor } from "./buttons/ButtonEditor";
 export { FileImportDialog } from "./components/FileImport";
 export { HistoryDialog } from "./components/HistoryDialog";
+export { NewItemDialog } from "./components/NewItemDialog";
 export { TourDialog } from "./components/OnboardingTour";
 export { PrintDialog } from "./components/PrintDialog";
 export { SearchDialog } from "./components/SearchDialog";
