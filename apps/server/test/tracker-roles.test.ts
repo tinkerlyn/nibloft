@@ -309,6 +309,11 @@ describe("who is told", () => {
       [`POST /setups/${web.id}/continue`]: 404,
       [`DELETE /setups/${web.id}`]: 404,
       [`GET /progress/${web.items}`]: 200,
+      // Of GitHub repositories, members hear which there are (github.test.ts).
+      [`GET /spaces/${space}/github`]: 200,
+      [`POST /spaces/${space}/github`]: 404,
+      [`PATCH /github/${web.id}`]: 404,
+      [`DELETE /github/${web.id}`]: 404,
       // Of every feature: whether it is on for a page they can read.
       [`GET /on/${web.items}`]: 200,
     });

@@ -486,7 +486,7 @@ answer is the `404` of a page that doesn't exist. A locked page answers changes 
 
 | Request | What it does |
 | --- | --- |
-| `GET /api/pages/:id/web-links` | `{ "links": [{ "id", "url", "title", "state"? }], "canEdit" }`, oldest first. `title` is the name somebody gave the link, else the title of the page it leads to, or `null`: show the address then. `state` is there when a provider knows the address and has answered (no provider exists yet): `{ "provider", "kind", "state", "label", "tone", "at" }`. `label` is both `kind` and `state` in your language ("PR #41 · merged"), `tone` is `gray`, `green`, `yellow`, `red`, `purple` or `blue`, and `at` is when the provider said so last. |
+| `GET /api/pages/:id/web-links` | `{ "links": [{ "id", "url", "title", "state"? }], "canEdit" }`, oldest first. `title` is the name somebody gave the link, else the title of the page it leads to, or `null`: show the address then. `state` is there when a provider knows the address and has answered, such as the one for [GitHub repositories](DATABASES.md#github-repositories): `{ "provider", "kind", "state", "label", "tone", "at" }`. `label` is both `kind` and `state` in your language ("PR #41 · merged"), `tone` is `gray`, `green`, `yellow`, `red`, `purple` or `blue`, and `at` is when the provider said so last. |
 | `POST /api/pages/:id/web-links` | Adds `{ "url" }`, `http` or `https` and 2,000 characters at most, and answers at once with `{ "link" }`. Its `title` is `null`: the server reads it from the page afterwards, with the limits of `GET /api/link-preview`, or asks the provider that knows the address, so ask again a few seconds later. A provider whose titles may be private is only asked about links that a member of the space added. A name and password in the address are left out. `409 link_exists` when the page has the address already, or another address of what a provider knows as the same thing, `409 too_many_links` when it has 100, and `429` after 60 in a minute, counted together with your link previews. |
 | `PATCH /api/pages/:id/web-links/:linkId` | Names it: `{ "title" }`, 300 characters at most. An empty one brings the title of the page back. Answers with `{ "link" }`. |
 | `DELETE /api/pages/:id/web-links/:linkId` | Removes it. |
@@ -751,6 +751,13 @@ Single sign-on has its own pages: [settings](SSO.md#configure-it-over-http),
 - **Limits.** Going over the number of requests per address gets `429` with `"error": "request_error"` and
   `Retry-After` in seconds. Too many wrong passwords or codes gets `429 too_many_requests` without `Retry-After`.
   Attempts leave that count after 15 minutes.
+
+### Your GitHub tokens
+
+`GET /api/auth/me/github-tokens` returns `{ "tokens": [{ "connectionId", "repository", "space" }] }`: the tokens you entered to
+[connect a space with GitHub](DATABASES.md#github-repositories), never the tokens themselves. `DELETE /api/auth/me/github-tokens/:connectionId`
+deletes one and returns those that are left. Both work whatever your role in the space is now, and while the feature is off there. Somebody
+else's token gets `404`.
 
 ### Deleting an account
 

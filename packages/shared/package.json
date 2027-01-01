@@ -20,6 +20,7 @@
     "./task-columns": "./src/task-columns.ts",
     "./trackers": "./src/trackers.ts",
     "./tracker-setup": "./src/tracker-setup.ts",
+    "./github": "./src/github.ts",
     "./row-keys": "./src/row-keys.ts",
     "./row-events": "./src/row-events.ts",
     "./activity": "./src/activity.ts",

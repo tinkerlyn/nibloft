@@ -26,6 +26,7 @@ vi.mock("../src/lib/api", async (original) => ({
       return {
         databases: ["items", "projects", "sprints", "other"].map((id) => ({ id, title: `The ${id}`, icon: null, workspaceId: id === "other" ? "b" : "a" })),
       };
+    if (path.endsWith("/github")) return { connections: [] };
     if (server.refuse) {
       const error = server.refuse;
       server.refuse = undefined;

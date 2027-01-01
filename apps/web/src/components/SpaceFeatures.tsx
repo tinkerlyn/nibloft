@@ -11,11 +11,17 @@ import { ErrorText } from "./ui";
 
 const TRACKERS_IN: typeof PRODUCT_MANAGEMENT = "product_management";
 /** What a feature shows under its switch beside its settings, by its id. Loaded only where it is on. */
-const PARTS: Partial<Record<string, ComponentType<{ workspaceId: string }>>> = {
-  [TRACKERS_IN]: lazyPart(
-    code(() => import("../trackers/Trackers")),
-    (m) => m.Trackers,
-  ),
+const PARTS: Partial<Record<string, ComponentType<{ workspaceId: string }>[]>> = {
+  [TRACKERS_IN]: [
+    lazyPart(
+      code(() => import("../trackers/Trackers")),
+      (m) => m.Trackers,
+    ),
+    lazyPart(
+      code(() => import("../trackers/GitHub")),
+      (m) => m.GitHub,
+    ),
+  ],
 };
 
 /** In the settings of a space, for its owners: the features an administrator made available, each with its switch and settings. */
@@ -34,7 +40,7 @@ export function SpaceFeatures({ workspaceId, features }: { workspaceId: string; 
       <ErrorText error={update.error} />
       <ul className="divide-y divide-neutral-200 rounded-lg border border-neutral-200 dark:divide-neutral-800 dark:border-neutral-800">
         {features.map((feature) => {
-          const Part = PARTS[feature.id];
+          const parts = feature.enabled && feature.allowed ? PARTS[feature.id] : undefined;
           return (
             <li key={feature.id} className="p-3" data-space-feature={feature.id}>
               <div className="flex items-start justify-between gap-3">
@@ -58,7 +64,9 @@ export function SpaceFeatures({ workspaceId, features }: { workspaceId: string; 
                   onSave={(values) => update.mutateAsync({ id: feature.id, values })}
                 />
               )}
-              {Part && feature.enabled && feature.allowed && <Part workspaceId={workspaceId} />}
+              {parts?.map((Part, i) => (
+                <Part key={i} workspaceId={workspaceId} />
+              ))}
             </li>
           );
         })}

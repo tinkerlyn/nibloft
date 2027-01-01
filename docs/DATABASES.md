@@ -87,7 +87,7 @@ and the site it is on, in the section **Links**. It opens in a new tab. What is 
   reached from the internet, the address is shown. Nibloft reads the page once, when the link is added, never when somebody opens the row.
 - The pencil gives the link a title of your own. An empty one brings the page's title back.
 - Some addresses can say more than a title: beside it stands what it is and how it is, such as "PR #41 · merged" with a coloured
-  mark. That takes a part of Nibloft that knows the address, and **there is none yet**: GitHub will be the first. Such a state is
+  mark. That takes a part of Nibloft that knows the address. There is one so far, for [GitHub](#github-repositories). Such a state is
   refreshed in the background, and others who have the row open see a new one at once. Point at a state that is more than a day old to see
   from when it is. Where that part is switched off, the link shows no state, and its address instead of a title that
   may be private. Both are back when it is switched on again.
@@ -301,6 +301,46 @@ database, view, layout and template: rename, change or delete what you like. The
 Only the owners of the space change trackers. People who were given single rows get the columns of those rows with what each
 means, for example that one is the sprint, but nothing about the tracker or its other databases. Without the feature, nothing of
 this is shown, and the columns keep their meanings for when it is switched on again. A copy of a database is in no tracker.
+
+## GitHub repositories
+
+An owner of a space can connect it with repositories on GitHub. A [web link](#web-links) to a pull request of such a repository then shows its
+number and state, "PR #41 · open" and later "merged", and its title. Links to issues work the same way. It belongs to the feature **Product
+management**, like [trackers](#trackers).
+
+**To connect one**, open the settings of the space, and under Product management choose **Connect a repository**. Nibloft asks for:
+
+- *The repository*: `acme/website`, or its address on github.com.
+- *A fine-grained access token* for it. The link in the dialog opens GitHub's page to make one. Choose **only this repository**, with the right
+  **Pull requests: Read-only**, and **Issues: Read-only** if links to issues should show their state too. Nothing else is needed.
+
+Nibloft tries the token before it keeps it, and says what is wrong: GitHub doesn't know it, it may not read pull requests, or it isn't for this
+repository. Classic tokens (`ghp_…`) are refused, as they can't be limited to reading or to one repository. GitHub has no way to
+tell whether a fine-grained token can also write, so that is up to you; Nibloft only ever reads with it.
+
+- **Who sees what.** Everybody who can read an item or a page reads the titles of the pull requests and issues linked on it, **also those of a
+  private repository**. That includes guests, and people who were given only that item or page. Public pages show no web links. **Show number and state only** hides the titles from everybody, at once and also
+  later. Every owner can hide them. Only the person whose token it is can show them, or an owner who enters a token of their own, as a token may
+  read more than others can on GitHub. Only links that a member of the space added show a state. Members of the space can learn which
+  repositories are connected; only its owners see the rest and change it.
+- **How fresh it is.** GitHub is asked every three minutes what changed in the pull requests, and about linked issues every quarter of an hour. Open pages show a
+  new state by themselves. After connecting, Nibloft first looks at all open pull requests and the 300 that changed last, and at older ones when a
+  link leads to them.
+- **The settings say** whose token it is, until when it is valid, when GitHub last answered, and what is wrong if it didn't. The owners get a
+  notice a week before a token ends and when a repository can't be read any more. Links keep their last state then, and other repositories go on. **Enter a
+  new token** repairs it.
+- **The token is yours.** It is stored encrypted and never shown again, to nobody. It is deleted if you leave the space or your account is
+  disabled or deleted; then another owner enters one. You can delete it yourself at any time in **My account › Sign-in and security**, also when you
+  are no longer an owner of the space or it has the feature switched off. If another owner enters a token of their own, yours is deleted, and
+  you get a notice. Whoever waits for a place in a full team counts as out of its spaces: their token is deleted, and doesn't come back by itself
+  when they get a place.
+- **Disconnect** deletes the token and everything that was read. The links become plain ones. On GitHub the token stays valid until you delete it there.
+- **What deleting a token means.** It is deleted from the database. Its encrypted bytes can stay in the database's files for some time, and in backups
+  from before. Nobody can read them without the server's secret (`APP_SECRET`). To be sure, delete the token on GitHub too.
+- **After a move to a server with another `APP_SECRET`** the settings say that the token can't be read. Nothing is deleted: with the right secret it works
+  again, and otherwise somebody enters a token again.
+
+A renamed repository stays connected. 30 repositories at most can be connected with a space. The iPad app shows no web links yet.
 
 ## Watching items, and what you are told
 

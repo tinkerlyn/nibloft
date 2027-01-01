@@ -13,6 +13,7 @@ import { cleanEvents } from "./event-delivery.js";
 import { cleanNotices } from "./notices.js";
 import { cleanRowChanges } from "./row-change-log.js";
 import { openDb } from "./db/index.js";
+import { gitHubOf } from "./github.js";
 import { runStorageRecount } from "./storage-quota.js";
 
 const config = loadConfig(process.env);
@@ -38,6 +39,16 @@ const cleanChanges = () =>
   cleanRowChanges(db, config.historyRetentionGraceDays).catch((err) => app.log.warn({ err }, "Couldn't delete old changes of rows"));
 const cleanOldEvents = () =>
   cleanEvents(db, app.eventDelivery.handlers).catch((err) => app.log.warn({ err }, "Couldn't delete old events"));
+
+const tidyGitHub = () => {
+  try {
+    gitHubOf(app).tidy();
+  } catch (err) {
+    app.log.warn({ err }, "Couldn't look through the GitHub tokens");
+  }
+};
+tidyGitHub();
+setInterval(tidyGitHub, 60 * 1000).unref();
 
 purgeExpiredSessions(db);
 void cleanStorage();

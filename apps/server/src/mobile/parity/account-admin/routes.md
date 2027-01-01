@@ -379,6 +379,10 @@ The owning area names the device contract, where one exists. For outside routes,
 | `POST` | `/api/notices/done` | Outside device scope | Legacy route policy | — | Legacy browser and API handler outside device scope. |
 | `POST` | `/api/notices/later` | Outside device scope | Legacy route policy | — | Legacy browser and API handler outside device scope. |
 | `POST` | `/api/notices/read` | Outside device scope | Legacy route policy | — | Legacy browser and API handler outside device scope. |
+| `GET` | `/api/auth/me/github-tokens` | Outside device scope | Legacy route policy | — | The GitHub tokens somebody entered in their spaces. The iPad app has no part of this feature yet. |
+| `HEAD` | `/api/auth/me/github-tokens` | Outside device scope | Legacy route policy | — | Uses the same admission as GET and returns no body. |
+| `HEAD` | `/api/auth/me/github-tokens/` | Outside device scope | Legacy route policy | — | Uses the same admission as GET and returns no body. |
+| `DELETE` | `/api/auth/me/github-tokens/:connectionId` | Outside device scope | Legacy route policy | — | Takes back one's own token, whatever one's role is now. |
 | `GET` | `/api/auth/me/teams` | Outside device scope | Legacy route policy | — | Browser member's own team roles and authorized workspace IDs. |
 | `GET` | `/api/mobile/v1/account/teams` | Team discovery | Member device | Yes | Device member's own team roles and authorized workspace IDs. |
 | `GET` | `/api/teams/:teamId/directory` | Outside device scope | Legacy route policy | — | Active team member's browser session. |

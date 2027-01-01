@@ -3,7 +3,7 @@
 **Work in progress: filled in as the packages land.** Nibloft is getting what a tracker for projects needs: keys such as
 `WEB-12`, page layouts, links between items, an activity list, projects shared on their own. That is built in many
 packages, several of which change the same format. This page fixes those formats before anything is built on them.
-**Nothing here is in use yet**, unless a section says so. Merged so far: C1.1, C1.2, C1.3, C1.6, C2.1, C2.2, C9.1, C10.1, C18.7, C21, C22, C24.1, C28.1, C28.2, E1, E2, P1.1.
+**Nothing here is in use yet**, unless a section says so. Merged so far: C1.1, C1.2, C1.3, C1.6, C2.1, C2.2, C9.1, C10.1, C18.7, C21, C22, C24.1, C28.1, C28.2, E1, E2, P1.1, P11.1.
 
 Codes such as C20 are the names of packages in the plan for this work, which isn't part of the repository. A
 **Decision** is a point the plan left open, or where the code or a limit speaks against the plan; the reason stands
@@ -13,6 +13,7 @@ with it. A package that has to deviate changes this page in the same pull reques
 - [Meanings of columns](#meanings-of-columns)
 - [Task databases](#task-databases)
 - [Trackers](#trackers), and [setting one up](#setting-up-a-tracker)
+- [GitHub repositories](#github-repositories)
 - [Options for some rows only](#options-for-some-rows-only)
 - [The presentation document](#the-presentation-document)
 - [Row keys](#row-keys)
@@ -373,6 +374,82 @@ file of its own as a `SetupPlan`, and a line in `PLANS` (`tracker-setup.ts`). A 
 **iPad.** What is made is made of ordinary databases, so the app shows it. The setup isn't in the app yet.
 
 **Filled in by** P1.1.
+
+## GitHub repositories
+
+**For.** Links to pull requests and issues say how they are, and what is stored about them lets later packages link items by key and change a
+status when something is merged, without asking GitHub again.
+
+**Shape.** Three tables, all in `github.ts`. `github_connections` is a repository connected with a space: GitHub's number for it, its name now and
+before, whether titles are shown, where reading has got to, and what is wrong. `github_tokens` has the secret of each, apart from it, with who entered it and
+when it ends. `github_items` is what GitHub said of each pull request, and of issues that a link leads to:
+
+```
+connection_id, number     primary key: pull requests and issues are counted together
+kind                      pull | issue
+title, description        also where only number and state are shown; then nothing sends them. A description is cut at 20,000 characters
+open, reason              reason: of a closed issue, "completed", "not_planned"…
+draft, merged_at, branch, base, fork     of pull requests; fork: its branch is in another repository
+created_at, updated_at, closed_at        GitHub's times
+```
+
+**Rules.**
+
+- *The reference* of the link provider is `<number of the repository>#<number>`, so a renamed repository stays the same thing. `recognise` knows only
+  repositories connected with that space, and never asks.
+- *Where a change arrives.* `GitHub.keep` stores one pull request or issue and is the only place that writes `github_items`. It runs in the transaction that
+  changes the links, with the state from before at hand. What follows from a change belongs there: a stop then loses neither or both. It can see the same
+  state twice (a page is read again after a stop), and everything there is to see is new to it in the first look: **what acts on a change must compare with
+  what was before, and do nothing for a repository's first look** (`read_until` is null until that is over).
+- *Regular asking* is the feature's timer, every three minutes for each connection, four of a space at a time. The list of pull requests comes newest change
+  first, with the ETag of its first page; "not modified" isn't counted by GitHub. It is read as far as `read_until`, the time of the newest change that was read
+  completely. After each page `reading` says where to go on. `read_until` moves only with the last page, so whatever a stop cuts off is read
+  again. What changes meanwhile comes to the top of the list, which is after `read_until`. Each page is taken whole, as a change can come into the
+  list a moment after a later one.
+- *The first look* reads the 300 pull requests that changed last, and all open ones. Another one is asked about when a link leads to it. After 40 changed links
+  there is a pause of 200 ms, as a burst of over 100 pages is announced to nobody.
+- *Once a day* all open ones are read, oldest first. One that is known as open and isn't among them is asked about by itself. The repository itself is asked
+  about too: its number has to be the same. One that was renamed is followed; another one that has its old name is not. An issue doesn't say which
+  repository it is in, so the repository is also asked about before an issue is stored.
+- *Issues* aren't in the rounds: each linked one is asked about every quarter of an hour, with an ETag. That takes the right to read issues, and a link says "not
+  accessible" without it.
+- *Of two answers* the one with GitHub's later `updated_at` counts.
+- *Limits.* The last 200 requests of an hour are left to the person, whose limit it is. `retry-after` and the end of the hour are waited for. Without an
+  answer the pauses grow from 3 minutes to an hour. Each connection has its own.
+- *The token* is only ever sent in a GET to `githubApiUrl`, also after a redirection. That is `https://api.github.com`; `GITHUB_API_URL` changes it
+  for tests, and then addresses in the own network are allowed. No request can change it. The token is encrypted with a key of its own, is in no answer, log line
+  or error (errors of `github-api.ts` have a fixed text).
+- *It is its person's.* It is used only while they are a member of the space and can sign in, which is asked before each request and whenever an answer is
+  stored: a round takes over a minute at times. Whoever is taken out of a space or leaves it loses it in the
+  same transaction (`forgetLeavers`). `tidy` looks every minute for those whose membership ended another way (a group, a team, an account), also where the
+  feature is off. They can delete it themselves at any time in their account, whatever their role is now: `GET` and `DELETE /api/auth/me/github-tokens`, which
+  aren't routes of the feature, so they work while it is off. Somebody who waits for a place in a full team counts as out of the space, so their token is
+  deleted and doesn't come back by itself. Another owner's token replaces it, and the first one is deleted.
+- *A server with another `APP_SECRET`* can't read it. It is **never deleted for that**: the connection has the problem `secret`, nothing is asked, and with the
+  right secret the next round goes on.
+- *Deleting it* takes it out of the table and overwrites it there (`secure_delete`). Emptying the log of writes is tried at once and then every minute, without
+  waiting for who reads the database (a backup), as the whole server would wait. So its encrypted bytes can stay in the database's files for some time, and stay in
+  backups from before. Nobody can read them without `APP_SECRET`.
+- *After each answer* the connection is looked at again in the transaction that writes: it is there, its token is the one that was used, and the feature is on.
+  Otherwise the answer counts for nothing.
+- *Hidden titles.* Every owner can hide titles. Only the person whose token it is can show them, or an owner who enters a token of their own: it may read more than
+  others can on GitHub. **Anything that offers pull requests to choose from, such as a list of the last ones (P11.2), must respect `titles` in the same way**, for
+  branches and descriptions as well: else it is another way to what was hidden.
+- *Who may what.* Owners connect, change and disconnect, and read the details. Members read which repositories there are. Guests, and people with a page or a
+  project only, get the 404 of a space they aren't in. The activity log says that a repository was connected, and not which.
+- *Notices* (`github_token`) go to the owners when a token ends within seven days, and when a connection stops for a reason that needs somebody. Each is sent
+  once, also if GitHub doesn't answer for a while in between. Whoever entered a token is told when another owner's takes its
+  place. A notice is about a page: the work items of a tracker, else a page at the top of the space. It doesn't name the repository.
+- *What GitHub sends is the text of strangers.* Titles and branches lose control and direction characters and are cut; so are descriptions, which keep their
+  line breaks. What isn't a pull request or an issue of that repository isn't stored.
+
+**Copies and files.** They are in a backup of the instance, not in that of a space, and no copy of a space or database takes them along.
+
+**iPad.** Nothing in the app, and nothing is sent to a device.
+
+**State.** In use since P11.1, by the web links of items and pages and the settings of a space.
+
+**Filled in by** P11.1. P11.2 links by key and changes the status (in `keep`); P11.3 is the iPad's part; the GitHub App with its webhooks is P6.
 
 ## Options for some rows only
 
@@ -1411,7 +1488,7 @@ row and without anything of a cell.
 A handler that belongs to a [feature for spaces](PLUGINS.md#features-for-spaces) isn't registered in `app.ts`. The feature
 lists it in `space-features.ts`, and `feature-work.ts` registers it behind the question whether the feature is on. How to write one,
 and jobs, timers and notices, is in [What a feature does by itself](PLUGINS.md#what-a-feature-does-by-itself). Product management has
-none yet. Jobs and rounds of timers are events too, named `job.<name>` and `timer.<name>`, so all that is said above holds for them.
+one of each for GitHub, and no handler yet. Jobs and rounds of timers are events too, named `job.<name>` and `timer.<name>`, so all that is said above holds for them.
 
 - It has no question of its own: `wants` says as data which changes it is told of. Ours looks at a database once for each
   operation, and keeps no event where the feature is off.
@@ -1460,8 +1537,8 @@ none yet. Jobs and rounds of timers are events too, named `job.<name>` and `time
 
 A link provider knows some addresses on the web and says more of them than their title: "PR #41 · merged". It is code of this
 repository (`LinkProvider` in `apps/server/src/link-providers.ts`, C12.2). A feature for spaces lists its own under `linkProviders`; one
-that belongs to no feature and is always on goes into `LINK_PROVIDERS`. **There is none yet**; GitHub (P11) is the first. The one in
-`test/link-providers.test.ts` shows each rule.
+that belongs to no feature and is always on goes into `LINK_PROVIDERS`. The first is GitHub (`github.ts`, [GitHub repositories](#github-repositories)).
+The one in `test/link-providers.test.ts` shows each rule, and the one below is an example in few lines, not GitHub's.
 
 ```ts
 linkProviders: (app) => [
@@ -1489,7 +1566,10 @@ linkProviders: (app) => [
 - **`recognise`** must be fast and wait for nothing: the whole server waits while it runs. It is called once while a person's link is written, and
   for every link that nobody knows when they are looked through. So it looks at the address and perhaps at tables of its own. Say null for what the connection of this space can't read: the link then gets the title of its page, as without a provider. If it
   throws, the link is added as a plain one. The first provider that knows an address keeps it.
-- **`refresh`** gets up to 25 references of one space and one host, each once, and gives a list with `reference`, `state` and, if it
+- **`apart`** is for a provider with several connections in a space, each with a token of its own: it says by which of them a reference is
+  read. Those of each are then asked about, fail and wait by themselves, so an expired token of one holds up none of the others. Left out, all links of a
+  host in a space are one. It gets the reference only and is called for every waiting link, so it must be as fast as `recognise`.
+- **`refresh`** gets up to 25 references of one space and one host (and of one connection, with `apart`), each once, and gives a list with `reference`, `state` and, if it
   wants, `title`, `kind` and `data`. What is left out of an answer stays as it was; `title: null` takes the title away ("show number and state only").
   A thing left out of the list altogether keeps its state with its date, and is asked about again in the next turn. **Leave out a link that you
   can't handle instead of throwing**: a throw holds up all links of its host in the space.
@@ -1508,7 +1588,7 @@ linkProviders: (app) => [
   allows, the turns take longer. Links from before the provider was there are looked through in its first round in a space, and again every hour.
   The date of an answer is when it was asked for.
 - **When it fails**: throw. An answer that is no list, or has nothing usable in it, and one that takes over 30 seconds, are failures too. Then this
-  host in this space waits for 1, 5, 15, 30, 60, 120 and then always 360 minutes, and nothing else waits with it. Those
+  host in this space (with `apart`: that connection) waits for 1, 5, 15, 30, 60, 120 and then always 360 minutes, and nothing else waits with it. Those
   it was asked about then come one at a time, after the others, so one link that it chokes on doesn't take others along. `new SlowDown(seconds)` is for "come
   back later", a day at most. Its links keep their state with its date. Administrators see the provider, since when and why under "Not
   delivered" in Administration › Activity log while it lasts; the reason is the kind of the error only, or the text of a `DeliveryError`.
@@ -1541,7 +1621,7 @@ linkProviders: (app) => [
 **Tests.** `await app.linkProviders.idle()` runs a round and what follows from it. Time is `Date.now()`, so `vi.useFakeTimers({ toFake: ["Date"] })`
 gets past a pause.
 
-**Filled in by** C12.2. E3.1 makes it a formal step of a feature, P11.1 and P11.2 are the first provider, C12.5 shows states on the iPad.
+**Filled in by** C12.2. E3.1 makes it a formal step of a feature, P11.1 is the first provider and added `apart`, P11.2 goes on with it, C12.5 shows states on the iPad.
 
 ## Watching and notices
 

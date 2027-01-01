@@ -31,6 +31,8 @@ export interface Config {
   notionApiUrl: string;
   /** Pause between two requests to Notion (it allows about 3 per second). */
   notionRequestInterval: number;
+  /** GitHub's API, for connected repositories. Changed in tests only: nothing that somebody types changes which host is asked. */
+  githubApiUrl: string;
   /** Gives each new user a demo page (on their first visit). Off with DEMO_PAGE=false. */
   demoPage?: boolean;
   /** Looks for new Nibloft releases (on GitHub) to tell administrators. Off unless UPDATE_CHECK=true. */
@@ -67,6 +69,8 @@ export interface Config {
   /** Where account and team backups may go (BACKUP_DESTINATIONS_FILE). Off by default. */
   backupDestinations?: BackupDestinationsFile;
 }
+
+export const GITHUB_API = "https://api.github.com";
 
 /** The source code linked from the interface when SOURCE_CODE_URL isn't set. */
 export const DEFAULT_SOURCE_CODE_URL = "https://github.com/tinkerlyn/nibloft";
@@ -147,6 +151,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     updateCheckUrl: env.UPDATE_CHECK_URL ?? "https://api.github.com/repos/tinkerlyn/nibloft/releases/latest",
     trustProxy: trustProxy(env.TRUST_PROXY),
     contentSecurityPolicy: !/^(off|false|no|0)$/i.test(env.CONTENT_SECURITY_POLICY?.trim() ?? ""),
+    githubApiUrl: (env.GITHUB_API_URL ?? GITHUB_API).replace(/\/+$/, ""),
     notionApiUrl: (env.NOTION_API_URL ?? "https://api.notion.com").replace(/\/+$/, ""),
     files: s3SettingsFromEnv(env),
     sourceCodeUrl: sourceCodeUrl(env.SOURCE_CODE_URL),

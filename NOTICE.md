@@ -324,3 +324,5 @@ Newest last. Keep this list up to date with each significant change.
   page of a project, a sprint or a release shows how much of it is done. A page with a roadmap and changelog can be added.
 - 2027-01-01: a property that stands under the title of a database page and in no section is no longer repeated under "More". A
   database in a page can be shown without its title.
+- 2027-01-01: an owner can connect a space with repositories on GitHub, with a token that may only read. Links to their pull requests and
+  issues then show number, title and state, and follow changes within minutes. Titles can be left out.

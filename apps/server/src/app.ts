@@ -105,6 +105,7 @@ import { createNotices, noticeHandler, type FeatureWanted, type Notices } from "
 import { noticeMailHandler } from "./notice-mail.js";
 import { noticePushHandler } from "./notice-push.js";
 import { apiTokenRoutes } from "./routes/api-tokens.js";
+import { gitHubTokenRoutes } from "./routes/github-tokens.js";
 import { auditRoutes } from "./routes/audit.js";
 import { browserDraftRecoveryRoutes } from "./routes/team-draft-recovery.js";
 import { admitMobileRequest, recheckMobileAccess, registerMobileScopeRegistry } from "./mobile/access.js";
@@ -759,6 +760,7 @@ export async function buildApp(opts: {
   await app.register(reminderRoutes, { prefix: "/api/reminders" });
   await app.register(noticeRoutes, { prefix: "/api" });
   await app.register(apiTokenRoutes, { prefix: "/api/tokens" });
+  await app.register(gitHubTokenRoutes, { prefix: "/api/auth/me/github-tokens" });
   await app.register(buttonRoutes, { prefix: "/api/buttons" });
   await app.register(publicFormRoutes, { prefix: "/api/forms" });
   await app.register(settingsRoutes, { prefix: "/api" });
