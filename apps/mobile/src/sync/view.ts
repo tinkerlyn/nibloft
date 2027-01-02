@@ -295,11 +295,12 @@ export async function readSidebarSnapshot(replica: Replica, frozen = false): Pro
     const { workspaceId } = destination;
     const parentId = destination.databaseId ?? destination.parentId ?? null;
     const parent = parentId ? pages.get(parentId) : undefined;
-    if (parentId && (!parent || parent.workspaceId !== workspaceId || parent.locked || parent.role === "viewer")) continue;
+    // One that can't be made in a database any more has a failure: somebody can add rows to some projects of one they may only read.
     const row = !!destination.databaseId;
+    if (parentId && (!parent || parent.workspaceId !== workspaceId || parent.locked || (!row && parent.role === "viewer"))) continue;
     pages.set(id, {
       type: "page", id, workspaceId, parentId, title, kind: row ? "row" : "page", pageType: "file", icon: null,
-      role: parent?.role ?? "editor", position: Number.MAX_SAFE_INTEGER,
+      role: parent?.role === "viewer" ? "editor" : (parent?.role ?? "editor"), position: Number.MAX_SAFE_INTEGER,
       // The pending File sidebar row already carries its status and opening action.
       tree: null,
     });

@@ -20,7 +20,7 @@ async function readLocalTree(replica: Replica): Promise<Snapshot> {
     if (!catalog || catalog.reset || (yield* isLocked(tx))) return;
     // A row needn't have a visit, a pin or even a sidebar frame yet. Use
     // exactly the queue's source grant. Never load cell values or page bodies.
-    return yield* tx.all<SourceRow>(
+    return yield* tx.all<Omit<SourceRow, "partial">>(
       `SELECT r.subject AS id, 'row' AS kind, s.database_id AS parentId, r.predecessor AS "after",
               db.frame->>'workspaceId' AS workspaceId, coalesce(r.body->>'$.row.title', '') AS title,
               r.body->>'$.row.pageType' AS pageType, 1 AS retentionOnly

@@ -29,13 +29,16 @@ import { fenceReferencedInk, purgeSourceInk } from "../../ink/sync/cache";
 import { endRowBodies } from "../../document/edit/rows";
 import { forgetDirectories } from "../../people/store";
 import { forgetUnreadablePageFiles } from "../files/page/store";
+import { forgetUnreadableComments } from "../../sync/personal/store";
 import { forgetUnreadableWatching } from "../../notices/watching/store";
-import { forgetUnreadablePageLinks } from "../../pageLinks/store";
+import { forgetPageLinks, forgetUnreadablePageLinks } from "../../pageLinks/store";
 import { copyFreshFor, copyStop, noteCopyStopped, noteCopyUpdated, readCopyRow } from "./copyState";
 import { forgetMemberships, heldRows, pruneMemberships } from "./membershipStore";
 import { forgetRelatedGroups } from "./relatedGroupsStore";
 import { forgetActivityWithoutRow, forgetRowActivity } from "./rowActivityStore";
 import { forgetSectionViews } from "./sectionViewsStore";
+import { partlyGranted } from "../../policy/copies";
+import { releaseCopiedEdits, visibleCommand } from "../../policy/pending";
 import { clearDatabaseProjections, clearSelection, framesTable, purgeDatabasePage, receiptTable, revokeDatabaseGrants, suspendSourceAssets, unavailableSelectionKey } from "./purge";
 import { sameCell } from "./overlay";
 import { indexRowKeys } from "./rowKeys";
@@ -494,7 +497,9 @@ function* putBatch(
     );
     for (const row of oldRows) {
       // A source-row removal is authoritative for the database, including linked placements.
-      if (row.kind === "row" && removed.has(row.key)) yield* purgeDatabasePage(tx, row.subject, key);
+      if (row.kind !== "row" || !removed.has(row.key)) continue;
+      yield* purgeDatabasePage(tx, row.subject, key);
+      yield* forgetUnreadableComments(tx, row.subject);
     }
   }
   for (const batch of chunk(frames, pageSize)) {
@@ -534,6 +539,7 @@ function* putBatch(
   if (batch.replace) {
     // A grant reset does not identify which rows lost access. Once a full
     // scoped replacement is known, strip server values for its missing rows.
+    // A locked edit of a project that was lost keeps what it was based on, as one of a whole database does: it goes out if the project comes back.
     yield* tx.run(
       { table: "sync_outbox" },
       `UPDATE sync_outbox SET base_values = '{}', review_values = '{}', receipt = NULL, receipt_visible = 0
@@ -542,8 +548,9 @@ function* putBatch(
          AND NOT EXISTS (SELECT 1 FROM sync_outbox AS creates WHERE
            json_extract(creates.command, '$.type') = 'row.create'
            AND json_extract(creates.command, '$.payload.id') = ${ROW}
-           AND creates.state IN ('queued', 'sent', 'applied'))`,
-      [selection.databaseId, selection.rowId ?? null, selection.rowId ?? null, key],
+           AND creates.state IN ('queued', 'sent', 'applied'))
+         AND (${visibleCommand} OR NOT EXISTS (SELECT 1 FROM database_frames WHERE selection = ? AND kind = 'schema' AND body->'$.part' IS NOT NULL))`,
+      [selection.databaseId, selection.rowId ?? null, selection.rowId ?? null, key, key],
     );
   }
   const [size] = yield* tx.all<{ local: number; total: number }>(
@@ -1643,6 +1650,13 @@ export class DatabaseReplica {
           if (nextSchema && !selection.rowId && !selection.owner && (batch.replace || old.position !== batch.cursor.position)) {
             yield* reconcileSourceDownload(tx, old, batch.cursor, nextSchema, batch.changes.size > 0);
           }
+          const whole = batch.replace && !selection.rowId && !selection.owner && nextSchema;
+          if (whole && nextSchema.part) {
+            // Since the last copy items may have left the projects, and nothing says which.
+            yield* forgetUnreadableComments(tx);
+            yield* forgetPageLinks(tx);
+          }
+          if (whole && (nextSchema.part || nextSchema.rights || (yield* partlyGranted(tx)).includes(selection.databaseId))) yield* releaseCopiedEdits(tx, replica, session, selection.databaseId);
           if (signal.aborted) throw new ConnectionError("cancelled");
           if (!selection.rowId && !recheckedDefinitions && (yield* hasUncoveredAppliedDefinition(tx, key, watermark.incarnation, session))) {
             return "recheck-definitions";

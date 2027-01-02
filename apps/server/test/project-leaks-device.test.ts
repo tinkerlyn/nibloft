@@ -250,6 +250,8 @@ describe(line("The iPad's list of pages, with subpages of items, and its library
       expect(below).not.toHaveProperty("partial");
       // In the sidebar stands what is shared itself, and nothing that comes with it.
       const inSidebar = pagesIn(entries).filter(({ tree }) => tree);
+      // By their database they open with their fields, though it isn't listed.
+      for (const id of projects) expect(inSidebar.find((entry) => entry.id === id), account).toMatchObject({ kind: "row", parentId: page.projects });
       expect(inSidebar.map(({ id }) => id).sort(), account).toEqual([...projects, ...(own[account] ?? [])].sort());
     }
     expect(idsIn((await snapshot("S", form)).entries).sort()).toEqual([page.alone, page.elsewhere].sort());
@@ -277,7 +279,7 @@ describe(line("The iPad's list of pages, with subpages of items, and its library
       expect(entries.find((entry) => entry.type === "page" && entry.id === id)).toMatchObject({
         kind: "row",
         role: "editor",
-        parentId: null,
+        parentId: page.items,
         position: 0,
         // Not in the sidebar: only the project itself is there.
         tree: null,

@@ -197,6 +197,11 @@ export function* pageUnavailable(tx: WriteTransaction, pageId: string): Task<voi
     ON CONFLICT(page_id) DO UPDATE SET sequence = NULL, session = NULL, generation = NULL, unavailable = 1`,
     [pageId],
   );
+  yield* clearSaid(tx, pageId);
+}
+
+/** What the server told of the comments of a page along with somebody's own changes to them. */
+function* clearSaid(tx: WriteTransaction, pageId: string): Task<void> {
   yield* clearPersonalReceipts(tx, pageId);
   yield* tx.run(
     outbox,
@@ -224,6 +229,21 @@ export function* replaceCommentPage(tx: WriteTransaction, id: string, sequence: 
     ]);
   }
   yield* clearPersonalReceipts(tx, id);
+}
+
+/** After copies of databases have changed or gone: the comments of items (or of one) that none of them has. What was written here stays. */
+export function* forgetUnreadableComments(tx: WriteTransaction, pageId?: string): Task<void> {
+  const unreadable = `(? IS NULL OR page_id = ?) AND NOT EXISTS (SELECT 1 FROM sync_frames WHERE key = 'page:' || page_id)
+    AND NOT EXISTS (SELECT 1 FROM database_frames WHERE kind = 'row' AND subject = page_id)`;
+  const of = [pageId ?? null, pageId ?? null];
+  const left = yield* tx.all<{ id: string }>(`SELECT page_id AS id FROM personal_comment_pages WHERE sequence IS NOT NULL AND ${unreadable}`, of);
+  if (!left.length) return;
+  for (const { id } of left) yield* clearSaid(tx, id);
+  yield* tx.run(threads, `DELETE FROM personal_comment_threads WHERE ${unreadable}`, of);
+  // What the account's list of comments and tasks has of them. It is read anew: that an item went elsewhere doesn't change it by itself.
+  const { changes } = yield* tx.run(frames, "DELETE FROM personal_frames WHERE page_id IN (SELECT value FROM json_each(?))", [JSON.stringify(left.map(({ id }) => id))]);
+  if (changes) yield* tx.run(sync, "DELETE FROM personal_sync");
+  yield* tx.run(pages, `UPDATE personal_comment_pages SET sequence = NULL, session = NULL, generation = NULL WHERE sequence IS NOT NULL AND ${unreadable}`, of);
 }
 
 export function* fencePersonal(tx: WriteTransaction): Task<void> {

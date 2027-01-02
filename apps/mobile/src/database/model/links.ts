@@ -11,18 +11,6 @@ import type { DatabaseSelection } from "./types";
 
 export type Copy = { projection: ProjectionState; selection: DatabaseSelection; properties: DatabaseProperty[]; account: string };
 
-/** A link that the server would refuse, seen before it was sent. */
-export class LinkRefused extends Error {
-  constructor(
-    readonly label: MessageKey,
-    /** The name of the column. */
-    readonly column: string,
-  ) {
-    super("The link breaks a rule of its kind.");
-    this.name = "LinkRefused";
-  }
-}
-
 /** Rows of a database as links show them, by their ids and in that order, with what was changed here. */
 export function* readLinkedRows(tx: ReadTransaction, { projection, selection, properties, account }: Copy, ids: readonly string[]): Task<Map<string, LinkedRow>> {
   const { databaseId, rowId } = selection;

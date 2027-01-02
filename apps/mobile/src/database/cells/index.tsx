@@ -101,9 +101,9 @@ export function CellEditor(props: EditorProps) {
     }
   });
   if (popoverCells.has(props.prop.type) && !recovering) {
-    const { prop, value, format, rowTitle, editorRef, commit, cancel, retainDraft, createOption, offers, display } = props;
+    const { prop, value, format, rowId, rowTitle, editorRef, commit, cancel, retainDraft, createOption, offers, display } = props;
     return (
-      <PopoverCellEditor {...{ prop, value, format, rowTitle, editorRef, commit, cancel, retainDraft, createOption, offers }}>{display}</PopoverCellEditor>
+      <PopoverCellEditor {...{ prop, value, format, rowId, rowTitle, editorRef, commit, cancel, retainDraft, createOption, offers }}>{display}</PopoverCellEditor>
     );
   }
   return <DraftCellEditor {...props} />;

@@ -110,7 +110,7 @@ function planned(replica: Awaited<ReturnType<typeof local>>["replica"], supporte
 it.each(["person", "relation", "date", "file"] as const)("asks for advanced validation on %s edits from the UI", async (type) => {
   const setCells = vi.fn(async () => "local");
   const prop = property(type, type);
-  await commitDatabaseCell({ setCells }, selection, { canEditCells: true } as ViewInfo, true, "source-row", prop, null);
+  await commitDatabaseCell({ setCells }, selection, { canEditCells: true, schema: { role: "editor" } } as ViewInfo, true, "source-row", prop, null);
   expect(setCells).toHaveBeenCalledExactlyOnceWith(selection, "source-row", { [type]: null }, { checkAdvancedChoices: true });
 });
 

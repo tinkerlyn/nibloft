@@ -30,6 +30,7 @@ export async function ipad(local, instance, browser) {
   let catalogue = { profiles: [], accounts: [] };
   const secrets = new Map();
   const posts = [];
+  const requests = [];
   let offline = false;
   let dropReply = false;
   const connection = new ConnectionClient({
@@ -50,6 +51,7 @@ export async function ipad(local, instance, browser) {
     },
     transport: async (request) => {
       if (offline) throw new ConnectionError("offline");
+      requests.push(request.url);
       const response = await local.transport(request);
       if (request.url.endsWith(mobileApiPrefix + "/commands")) {
         posts.push(JSON.parse(request.body).commands);
@@ -89,14 +91,18 @@ export async function ipad(local, instance, browser) {
     model,
     replica,
     posts,
+    requests,
+    connection,
+    identity,
+    now: () => now,
     setOffline: (value) => {
       offline = value;
     },
     drop: () => {
       dropReply = true;
     },
-    later: () => {
-      now += 60_000;
+    later: (time = 60_000) => {
+      now += time;
     },
     open: async (selection) => {
       expect(await engine.sync()).toEqual(idle);

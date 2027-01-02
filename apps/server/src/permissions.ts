@@ -387,6 +387,8 @@ export interface WholeAccess {
   createIn: "anywhere" | ReadonlySet<string>;
   /** On a live row of this database, for lists. That of a single row comes from `getPageRole`. */
   roleOf(rowId: string): PageRole;
+  /** Changes with the shares behind `more` and `createIn`, and not when a row comes or goes. */
+  grants: string;
 }
 
 /** They have no role on the database: `rows` is all they get of it, and no other row may show in any way. */
@@ -465,6 +467,9 @@ export function databaseAccess(db: DbLike, userId: string, databaseId: string): 
         return atLeast(role, "editor") ? "anywhere" : editable(beyond().projects);
       },
       roleOf: (rowId) => beyond().rows.get(rowId) ?? role,
+      get grants() {
+        return grantsOf(beyond());
+      },
     };
   }
   if (!partialDatabases.on) return null;
@@ -481,9 +486,7 @@ export function databaseAccess(db: DbLike, userId: string, databaseId: string): 
     shared: new Set(shares.flatMap(([id]) => (rows.has(id) ? [id] : []))),
     roleOf: (rowId) => rows.get(rowId) ?? null,
     get grants() {
-      return createHash("sha1")
-        .update(JSON.stringify([[...projects].sort(), shares]))
-        .digest("base64url");
+      return grantsOf({ projects, shares });
     },
   };
 }
@@ -582,6 +585,11 @@ export const projectsToMakeIn = (db: DbLike, userId: string, databaseId: string)
 };
 
 const editable = (projects: ReadonlyMap<string, PageRole>) => new Set([...projects].flatMap(([id, role]) => (atLeast(role, "editor") ? [id] : [])));
+
+const grantsOf = ({ projects, shares }: Pick<Part, "projects" | "shares">) =>
+  createHash("sha1")
+    .update(JSON.stringify([[...projects].sort(), shares]))
+    .digest("base64url");
 
 interface Part {
   projects: ReadonlyMap<string, PageRole>;

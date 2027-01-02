@@ -1,4 +1,5 @@
 import { ConnectionError } from "../../connection/errors";
+import { readPageAccess } from "../../document/edit/pageAccess";
 import type { WatchInfo } from "../../reuse/notices";
 import type { ReadTransaction, Replica, Task, WriteTransaction } from "../../storage";
 import { readCatalogState } from "../../sync/catalog";
@@ -14,6 +15,8 @@ export type ShownWatching = {
   watching?: boolean;
   /** A change made here hasn't reached the server. */
   waiting: boolean;
+  /** They may comment on it, so they can add others: an item of a database has a role of its own. */
+  comments?: boolean;
 };
 
 const made = "json_extract(command, '$.type') = ? AND json_extract(command, '$.payload.id') = ?";
@@ -44,7 +47,9 @@ export function* readShownWatching(tx: ReadTransaction, pageId: string, me: { id
   const changed = yield* waitingChange(tx, "page.watch", pageId);
   const { info } = kept;
   const watching = changed ?? kept.watching;
-  if (!info || watching === undefined) return { watching, waiting: changed !== undefined };
+  const role = (yield* readPageAccess(tx, pageId))?.role;
+  const comments = role !== undefined && role !== "viewer";
+  if (!info || watching === undefined) return { watching, waiting: changed !== undefined, comments };
   const others = info.people.filter(({ id }) => id !== me.id);
   const self = watching ? (info.people.find(({ id }) => id === me.id) ?? (me.name ? { id: me.id, name: me.name, avatarUrl: null } : undefined)) : undefined;
   const people = self ? [...others, self].sort((a, b) => a.name.localeCompare(b.name)) : others;
@@ -52,6 +57,7 @@ export function* readShownWatching(tx: ReadTransaction, pageId: string, me: { id
     info: { ...info, watching, people, reason: watching === kept.watching ? info.reason : "manual" },
     watching,
     waiting: changed !== undefined,
+    comments,
   };
 }
 

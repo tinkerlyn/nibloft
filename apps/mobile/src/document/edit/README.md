@@ -1493,7 +1493,7 @@ The journal and sender (`journal.ts`, `send.ts`, `migration.ts`) differ from the
   its document.
 - **A database row's Document body** (a row that is no catalog page; `rows.ts`). The iPad may read it while
   `readableDocument` (`downloads/store.ts`) holds: a Document body of the catalog's generation, and the row's frame in
-  its database's source projection (`readableRows`: the selection of the whole database, current, in the catalog's
+  its database's source projection (`readableRows` in `policy/copies.ts`: the selection of the whole database, current, in the catalog's
   session and generation, the database in the catalog). A row-scoped selection never grants it. What makes a row
   unreadable: a catalog that no longer lists the database (`replaceCatalog`, `applyChanges`), a source projection
   batch without the row (`publishProjection` in `database/model/replica.ts`, at every batch of the database's source
@@ -2986,7 +2986,7 @@ over a real session. `DocumentReader` makes the choice, so the shell mounts it u
 inspector's preview keeps the read view.
 
 The gate needs a frame with the page's role: the catalog's own, or for a row the catalog does not list (one reached
-only through its database) the one `rowFrame` makes from its database's, which the row's screen passes as `row`. Without
+only through its database) the one `rowFrame` makes from its database's, with the row's own role where the copy names one, which the row's screen passes as `row`. Without
 either the read view stays. The server sends no lock for such a row: a locked one opens, the server refuses the first
 row with `423 locked`, and the editor says so and keeps what was typed. Once a pane has opened the editor, it
 keeps it while discovery advertises the routes and the gate's switch holds: a role or lock that changes afterwards is

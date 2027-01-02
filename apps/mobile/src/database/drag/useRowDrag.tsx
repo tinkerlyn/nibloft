@@ -11,7 +11,7 @@ import type { ViewInfo } from "../model";
 import { cardMoveWrites } from "../model/board";
 import { canOrder, sortedBy } from "../ordering";
 import { useSortedDrop } from "../OrderNote";
-import { failureKey } from "../refusals";
+import { failureText } from "../refusals";
 import type { RowActions } from "../rowActions";
 import { gripWidth } from "../table/columns";
 import type { makeLayout, WindowRow } from "../table/window";
@@ -84,13 +84,13 @@ export function useRowDrag({ info: readInfo, source: readSource, rows: readRows,
   const [marks] = useState(() => new MarkStore());
   const [toast, saySorted] = useSortedDrop(sorts);
   const dragged = useRef<Dragged | undefined>(undefined);
-  const failed = (error: unknown) => Alert.alert(t(failureKey(error)));
+  const failed = (error: unknown) => Alert.alert(failureText(error, t));
 
   const regroupReason = ({ row }: WindowRow) =>
     !regroups ||
     (group.type === "plugin"
-      ? writeReason(info, rowActions.canEdit(row.row.id))
-      : cellWriteReason(info, rowActions.canEdit(row.row.id), group, cellValue(row, group), row.marks[group.id]));
+      ? writeReason(info, rowActions.canEdit(row.row))
+      : cellWriteReason(info, rowActions.canEdit(row.row), group, cellValue(row, group), row.marks[group.id]));
   /** Whether the row can go there: to another place, to another group, or both. A sorted view decides the place itself. */
   function takes(current: Dragged, spot: RowSpot) {
     const moves = spot.group !== current.group;

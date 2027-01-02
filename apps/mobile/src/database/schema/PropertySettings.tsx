@@ -31,6 +31,7 @@ import { OptionEditor } from "./OptionEditors";
 import { OptionOffers, useOffers } from "./OptionOffers";
 import { optionName } from "./options";
 import type { ProjectedProperty } from "./projection";
+import { canConfigureProperties } from "./choices";
 import { useColumns } from "./useColumns";
 
 type Props = {
@@ -48,7 +49,7 @@ type Props = {
 
 /** Whether this placement can edit the database's properties from the device. */
 export function canEditProperties(model: DatabaseModel, selection: DatabaseSelection, info: ViewInfo) {
-  return model.supportsPropertyCommands() && !selection.rowId && !selection.owner && info.canEditCells && !info.schema.database?.locked;
+  return model.supportsPropertyCommands() && canConfigureProperties(selection, info.schema);
 }
 
 /** The Properties sheet, which the database's "⋯" menu and the headers of a table open. */

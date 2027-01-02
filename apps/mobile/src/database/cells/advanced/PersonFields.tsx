@@ -5,6 +5,7 @@ import { linkChoice } from "./registry";
 import { personChoices, personName, usePersonDirectory } from "./people";
 
 export function PersonFields({
+  rowId,
   value,
   limit,
   people,
@@ -12,6 +13,7 @@ export function PersonFields({
   onBlur,
   submit,
 }: {
+  rowId?: string;
   value: string[] | null;
   limit: number;
   people: Record<string, string>;
@@ -21,7 +23,7 @@ export function PersonFields({
 }) {
   const { t } = useAccountPresentation();
   const { account } = useAccountPreferences();
-  const { directory, loading } = usePersonDirectory();
+  const { directory, loading } = usePersonDirectory(true, rowId);
   const [query, setQuery] = useState("");
   const selected = value ?? [];
   const full = limit > 1 && selected.length >= limit;

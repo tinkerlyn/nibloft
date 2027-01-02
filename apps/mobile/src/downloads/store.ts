@@ -1,5 +1,6 @@
 import type { DraftSnapshot } from "../database/draftRetention";
 import { inkGrant } from "../ink/sync/cache";
+import { readableRows, sourceScope, sourceTables } from "../policy/copies";
 import { visibleDocumentEdits } from "../policy/document-access";
 import type { ReadTransaction, Task, WriteTransaction } from "../storage";
 import { readCatalogState, readFrames } from "../sync/catalog";
@@ -20,23 +21,11 @@ import {
 } from "./model";
 import { dirtyPages } from "./retention";
 
-export { dirtyPages };
+export { dirtyPages, readableRows };
 
 const changedGeneration = ["generation_changed", "incarnation_changed", "mobile_generation_changed", "commands_reset"];
 export const unknownGeneration = (reason: string | null | undefined) => !!reason && changedGeneration.includes(reason);
 export const readableGeneration = `coalesce(c.reset, '') NOT IN (${changedGeneration.map((reason) => "'" + reason + "'").join(", ")})`;
-
-// Most rows have no catalog frame. Only the current source database projection can
-// stand in for one. Related labels and linked views do not grant access to a body.
-// Start with the small selection table so each lookup can use database_frame_subject.
-const sourceTables = `FROM database_selections s
-  JOIN sync_catalog current ON current.singleton = 1 AND current.reset IS NULL
-    AND current.session = s.session AND current.watermark->>'incarnation' = s.generation
-  JOIN sync_frames db ON db.key = 'page:' || s.database_id AND db.frame->>'kind' = 'database'`;
-const sourceScope = `s.state IS NOT NULL AND s.owner_page IS NULL AND s.row_scope IS NULL`;
-export const readableRows = `${sourceTables}
-  CROSS JOIN database_frames r ON r.selection = s.key AND r.kind = 'row' AND r.source = s.database_id
-  WHERE ${sourceScope}`;
 
 export const documentBodySelection = `FROM download_pages p
        JOIN sync_catalog c ON c.singleton = 1 AND p.generation = json_extract(c.watermark, '$.incarnation')

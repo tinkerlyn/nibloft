@@ -41,7 +41,7 @@ const identity = { issuer: "https://one.example", instanceId: "a".repeat(32), us
 let listener: () => void;
 let shown: ShownWatching | undefined;
 const engine = {
-  readWatching: vi.fn(async () => shown),
+  readWatching: vi.fn(async () => shown && { comments: true, ...shown }),
   askWatching: vi.fn(async (_page: string, _ask: (page: string) => Promise<WatchInfo>, _adding?: boolean): Promise<void> => {}),
   queueWatching: vi.fn(async () => {}),
   subscribeWatching: (next: () => void) => ((listener = next), () => {}),
@@ -153,6 +153,14 @@ const person = (id: string, name: string) => ({ id, name, avatarUrl: null });
 const texts = () => all("Text").map(({ text }) => text);
 /** Whom VoiceOver offers to add. */
 const offered = () => all("Pressable").map(({ props }) => props.accessibilityLabel);
+
+it("offers whoever only reads the page nobody to add", async () => {
+  await render(true, true);
+  await change({ info: info(true), watching: true, waiting: false, comments: false });
+  await act(async () => bell()!.run());
+  expect(texts()).toContain("Who is watching");
+  expect(texts()).not.toContain("Add people");
+});
 
 it("adds people whom the server offers at that moment", async () => {
   let people = [person("cleo", "Cléo"), person("dan", "Dan")];

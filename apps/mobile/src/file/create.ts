@@ -17,6 +17,13 @@ export function writableParent(page: PageFrame) {
   return (page.role === "full" || page.role === "editor") && (page.kind === "database" || hasDocumentBody(page));
 }
 
+/** The cells of a File page that is made as a row of a database. */
+export function fileRow(destination: Destination) {
+  if (!destination.databaseId) return;
+  const { props } = destination;
+  return { values: props ? (JSON.parse(props) as Record<string, unknown>) : {} };
+}
+
 export function fileFields({ title, destination, localPageId }: FileIntent) {
   const fields: Record<string, string> = { title };
   if (localPageId) fields.localPageId = localPageId;

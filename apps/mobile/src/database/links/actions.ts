@@ -1,5 +1,7 @@
 import { holdsOne, type CellValue, type DatabaseProperty, type DatabaseRow, type LinkChange } from "../../reuse/database";
 import { newLinkedValues, statusColumn, type LinkGroup, type LinkRole } from "../../reuse/links";
+import { projectOf, type Making } from "../../reuse/rowRights";
+import { atLeast } from "../../reuse/sharing";
 import type { DatabaseModel, DatabaseSelection } from "../model";
 import { linkEntries } from "../model/overlay";
 
@@ -10,6 +12,8 @@ export type LinkedItem = {
   properties: DatabaseProperty[];
   row: Pick<DatabaseRow, "id" | "values">;
   groups: readonly LinkGroup[];
+  /** Where they can make items: a new one goes where this one is. */
+  making: Making;
 };
 
 const columnOf = ({ groups }: LinkedItem, role: LinkRole) => {
@@ -49,14 +53,22 @@ export function unlinkItem(item: LinkedItem, role: LinkRole, target: string): Pr
   return during(item, () => item.model.setCells(item.selection, item.row.id, { [column.id]: left.length ? left : null }, { links: { [column.id]: { remove: [target] } } }));
 }
 
+/** A new item goes where this one is, for somebody who can make some in a few projects only. Undefined: they can't make one there. */
+export function projectBeside({ making, row }: Pick<LinkedItem, "making" | "row">): Record<string, CellValue> | undefined {
+  if (atLeast(making.role, "editor")) return {};
+  const project = projectOf(making, row);
+  return project === null ? undefined : { [making.accessPropertyId!]: [project] };
+}
+
 /**
  * Makes an item that is linked from the start. The link is a cell of the new row, written from its own side: one command,
  * which the server carries out whole or not at all, so no item is left behind when the link is refused.
  */
 export function linkNewItem(item: LinkedItem, role: LinkRole, id: string, title: string, status?: string): Promise<string> {
   const { model, selection, properties, row, groups } = item;
-  const values = newLinkedValues(properties, row, role);
-  if (!values) return Promise.reject(new Error("This kind of link is switched off."));
+  const linked = newLinkedValues(properties, row, role);
+  if (!linked) return Promise.reject(new Error("This kind of link is switched off."));
+  const values = { ...linked, ...projectBeside(item) };
   // After the last sub-item; elsewhere last, like a row added to the table.
   const after = role === "children" ? (groups.find((group) => group.role === role)?.rows.at(-1)?.id ?? row.id) : undefined;
   return during(item, async () => {

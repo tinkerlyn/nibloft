@@ -1,6 +1,7 @@
 import { invalidateDraftTarget } from "../../teams/recovery/journal";
 import { editHeld, holdEdit, pageDeadlineCheck, pendingAccessChange } from "../../policy/pending";
 import { canCreatePage } from "../../sidebar/creationAccess";
+import { fileRow, type Destination } from "../../file/create";
 import type { ReadTransaction, Replica, Task, WriteTransaction } from "../../storage";
 import { guardCommit } from "../../storage/transaction";
 import { ConnectionError } from "../../connection/errors";
@@ -15,12 +16,13 @@ function* pendingPdfCreation(tx: ReadTransaction, pageId: string): Task<boolean>
 }
 
 function* localSurfaceGrant(tx: ReadTransaction, id: string): Task<InkGrant | undefined> {
-  const [local] = yield* tx.all<InkGrant & { workspaceId: string; parentId: string; database: number }>(
+  const [local] = yield* tx.all<InkGrant & { workspaceId: string; parentId: string; database: number; values: string | null; links: string | null }>(
     `SELECT o.session, o.generation, o.command->>'$.payload.pageType' AS type,
        NULL AS source, NULL AS selection, NULL AS registration, NULL AS fence,
        coalesce(o.command->>'$.payload.workspaceId', f.frame->>'workspaceId') AS workspaceId,
        coalesce(o.command->>'$.payload.parentId', o.command->>'$.payload.databaseId') AS parentId,
-       o.command->>'type' = 'row.create' AS [database]
+       o.command->>'type' = 'row.create' AS [database],
+       o.command->'$.payload.values' AS [values], o.command->'$.payload.links' AS links
      FROM sync_outbox o JOIN sync_catalog c ON c.session = o.session AND c.watermark->>'incarnation' = o.generation
      JOIN surface_ink_heads h ON h.page_id = ?
      LEFT JOIN sync_frames f ON f.key = 'page:' || (o.command->>'$.payload.databaseId')
@@ -28,21 +30,22 @@ function* localSurfaceGrant(tx: ReadTransaction, id: string): Task<InkGrant | un
        AND o.state IN ('queued','sent','applied') AND c.reset IS NULL AND NOT EXISTS (SELECT 1 FROM sync_recovery)
        AND h.manifest->>'seq' = 0 AND h.manifest->>'pageType' = o.command->>'$.payload.pageType'`, [id],
   );
-  if (local && (yield* canCreatePage(tx, local, !!local.database))) return local;
+  const cells = (json: string | null) => (json === null ? undefined : (JSON.parse(json) as Record<string, string[]>));
+  if (local && (yield* canCreatePage(tx, local, local.database ? { values: cells(local.values), links: cells(local.links) } : undefined))) return local;
 }
 
 export function* localPdf(tx: ReadTransaction, replica: Replica, id: string): Task<(InkGrant & { hash: string; permitted: () => boolean }) | undefined> {
-  const [local] = yield* tx.all<InkGrant & { hash: string; workspaceId: string; parentId: string; database: number }>(
+  const [local] = yield* tx.all<InkGrant & { hash: string; workspaceId: string; parentId: string; database: number; destination: string }>(
     `SELECT c.session, p.generation, 'file' AS type, p.intent->>'$.file.hash' AS hash,
        NULL AS source, NULL AS selection, NULL AS registration, NULL AS fence,
        p.intent->>'$.destination.workspaceId' AS workspaceId,
        coalesce(p.intent->>'$.destination.databaseId', p.intent->>'$.destination.parentId') AS parentId,
-       p.intent->>'$.destination.databaseId' IS NOT NULL AS [database]
+       p.intent->>'$.destination.databaseId' IS NOT NULL AS [database], p.intent->'$.destination' AS destination
      FROM file_page_outbox p JOIN sync_catalog c ON c.watermark->>'incarnation' = p.generation
      WHERE p.intent->>'localPageId' = ? AND p.failure IS NULL
        AND c.reset IS NULL AND NOT EXISTS (SELECT 1 FROM sync_recovery)`, [id],
   );
-  if (!local || !(yield* canCreatePage(tx, local, !!local.database))) return;
+  if (!local || !(yield* canCreatePage(tx, local, fileRow(JSON.parse(local.destination) as Destination)))) return;
   const permitted = yield* fileDeadlineCheck(tx, replica, { ...local, databaseId: local.database ? local.parentId : undefined }, local.session);
   if (permitted()) return { ...local, permitted };
 }

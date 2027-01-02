@@ -22,7 +22,7 @@ type Props = {
   engine: Pick<SyncEngine, "readWatching" | "askWatching" | "queueWatching" | "subscribeWatching" | "sync">;
   pageId: string;
   online: boolean;
-  /** Whoever may comment on the page can add others, where the server admits it. */
+  /** Where the server admits it, whoever may comment on the page can add others. */
   canAdd: boolean;
 };
 
@@ -69,7 +69,7 @@ export function WatchBell({ identity, name, engine, pageId, online, canAdd }: Pr
         if (online) void engine.sync();
       }}
     >
-      {canAdd && <AddWatchers {...{ identity, engine, pageId, online }} watching={shown.info?.people.length} />}
+      {canAdd && shown.comments && <AddWatchers {...{ identity, engine, pageId, online }} watching={shown.info?.people.length} />}
     </WatchSheet>
   );
 }

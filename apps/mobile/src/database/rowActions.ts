@@ -7,6 +7,8 @@ import type { RelatedRowDraft, ViewInfo, ViewRow } from "./model";
 import type { CreateOption } from "./cells/popover/PopoverCellEditor";
 import type { CellDraftSlot } from "./cells/core/drafts";
 import { sortedBy, sortNames, STEP_LABELS, STEP_SYMBOLS, stepsFor } from "./ordering";
+import { making } from "./model/rights";
+import { mayAddTo } from "../reuse/rowRights";
 import type { RowMove } from "./writes";
 
 type Translate = ReturnType<typeof useAccountPresentation>["t"];
@@ -16,7 +18,11 @@ export type RowActions = {
   inspect(rowId: string): void;
   /** `lane`: a board's row of columns (sub-group) the new row is added to. */
   create?: (group?: string, lane?: string) => void;
-  createBelow(after: string, group?: string): void;
+  /** Whether a row can be made there at all: somebody can be able to in some projects only. */
+  creates?: (group?: string, lane?: string) => boolean;
+  createBelow(after: DatabaseRow, group?: string): void;
+  /** Whether one can be made below this row. */
+  createsBelow?: (row: DatabaseRow, group?: string) => boolean;
   /** Creates a sub-item of a row, as "Add a sub-item" on the web; absent when rows can't be created. */
   addSubItem?: (row: DatabaseRow) => void;
   commit(
@@ -28,7 +34,7 @@ export type RowActions = {
     live?: CellValue,
     links?: LinkChange,
   ): Promise<void>;
-  canEdit(rowId: string): boolean;
+  canEdit(row: DatabaseRow): boolean;
   duplicate?: (row: DatabaseRow) => (() => void) | undefined;
   retainDraft?: () => () => void;
   draft?: (rowId: string, propertyId: string) => CellDraftSlot | undefined;
@@ -82,8 +88,10 @@ export function rowMenu(
   { omit = [], extra = [] }: { omit?: readonly string[]; extra?: readonly RowMenuItem[] } = {},
 ) {
   const { id } = row.row;
-  const duplicate = actions.duplicate?.(row.row);
-  const createDisabled = createReason(info);
+  // Beside the row, so where one can be made.
+  const beside = mayAddTo(making(info.schema), row.row);
+  const duplicate = beside ? actions.duplicate?.(row.row) : undefined;
+  const createDisabled = createReason(info) ?? (actions.createsBelow?.(row.row, group) === false ? "mobileDatabase.noNewRowHere" : undefined);
   const steps = omit.includes("reorder") ? [] : stepItems(t, info, row, actions, group);
   const reorderDisabled = !steps.length && !omit.includes("reorder") && reorderReason(info);
   const sorts = sortedBy(info);
@@ -99,9 +107,9 @@ export function rowMenu(
       group: "edit",
       disabled: !!createDisabled,
       subtitle: createDisabled && t(createDisabled),
-      run: () => actions.createBelow(id, group),
+      run: () => actions.createBelow(row.row, group),
     },
-    ...(actions.addSubItem && subItemProps(info.schema.properties) && actions.canEdit(id)
+    ...(actions.addSubItem && subItemProps(info.schema.properties) && actions.canEdit(row.row) && beside
       ? [{ id: "subItem", title: t("subItems.add"), symbol: "arrow.turn.down.right", group: "edit", run: () => actions.addSubItem!(row.row) }]
       : []),
     // The steps, or why there are none. A row that is alone in its group has nowhere to go: nothing to say either.

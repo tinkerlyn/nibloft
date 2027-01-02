@@ -32,7 +32,7 @@ export const NEXT_BATCH = 80;
 const subscribeEmpty = () => () => {};
 
 /** The account catalog's pages: titles for the read view, and the frame fields the editor's gate reads. */
-export type CatalogPages = ReadonlyMap<string, { title: string; parentId?: string | null } & Partial<GateFrame>>;
+export type CatalogPages = ReadonlyMap<string, { title: string; parentId?: string | null; partial?: true } & Partial<GateFrame>>;
 export type GateFrame = Pick<NonNullable<EditorGateInput["page"]>, "kind" | "pageType" | "role" | "locked">;
 
 type Props = {
@@ -88,14 +88,14 @@ export function useDocumentEditable(pageId: string, pages: CatalogPages | undefi
 }
 
 /**
- * The gate's frame of a database row that the catalog does not list itself: the row is there through its database, and
- * whoever may edit the database may edit the text of its rows. Somebody with another role on the row alone has a frame of
- * the row in the catalog, which wins. The session reads the same access again from the replica (`readPageAccess`), and
+ * The gate's frame of a database row that the catalog does not list itself: the row is there through its database, with
+ * the role that its copy names (`row.role`), or that on the whole database. Somebody with another role on the row alone has
+ * a frame of the row in the catalog, which wins. The session reads the same access again from the replica (`readPageAccess`), and
  * the server decides with each update.
  */
-export function rowFrame(databaseId: string, pages: CatalogPages | undefined, pageType: GateFrame["pageType"]): GateFrame | undefined {
+export function rowFrame(databaseId: string, pages: CatalogPages | undefined, { pageType, role }: { pageType: GateFrame["pageType"]; role?: GateFrame["role"] }): GateFrame | undefined {
   const database = pages?.get(databaseId);
-  return database?.kind === "database" && database.role ? { kind: "row", pageType, role: database.role } : undefined;
+  return database?.kind === "database" && database.role ? { kind: "row", pageType, role: role ?? database.role } : undefined;
 }
 
 function ReadPage(props: Props) {

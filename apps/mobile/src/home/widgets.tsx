@@ -8,6 +8,7 @@ import { colors, hitTarget, optionChip, pageTypeGlyph, radius, shadow, space, ty
 import { dateTimeFormat, intlLocale } from "../reuse/i18n";
 import { formatMentionDate } from "../reuse/tasks";
 import { resolvePageType } from "../reuse/sidebar";
+import { fixedCell, mayChangeRow } from "../database/model/rights";
 import type { CalendarSource } from "../reuse/database";
 import { useShell } from "../shell/context";
 import { pageTitle } from "../sidebar/model";
@@ -391,7 +392,6 @@ function DatabaseRows({
   const info = window?.info;
   const database = info?.schema.database;
   const check = info?.schema.properties.find((property) => property.type === "checkbox");
-  const canTick = !!check && !!info?.canEditCells;
   const title = info ? (
     <>
       {emojiIcon(database?.icon)?.concat(" ")}
@@ -403,7 +403,7 @@ function DatabaseRows({
   );
   const rows = window?.rows ?? [];
   return (
-    <Widget symbol="tablecells" title={title} tools={info && <ToolLink label={t("common.open")} onPress={() => open({ type: "page", id: databaseId })} />}>
+    <Widget symbol="tablecells" title={title} tools={info && !info.schema.part && <ToolLink label={t("common.open")} onPress={() => open({ type: "page", id: databaseId })} />}>
       {!window ? (
         <ProjectionStatus {...status} message={failed ? "mobileDatabase.loadFailed" : status.message} />
       ) : !rows.length ? (
@@ -412,6 +412,7 @@ function DatabaseRows({
         <View style={[styles.box, { borderColor: colors.separator[scheme] }]}>
           {rows.slice(0, limit).map(({ row }, index) => {
             const done = !!check && row.values[check.id] === true;
+            const canTick = !!check && !!info && mayChangeRow(info.schema, row) && !fixedCell(info.schema, check.id);
             return (
               <View key={row.id} style={[styles.dbRow, index > 0 && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.separator[scheme] }]}>
                 {check && (
@@ -453,7 +454,7 @@ function DatabaseRows({
               </View>
             );
           })}
-          {(info?.count ?? 0) > limit && (
+          {(info?.count ?? 0) > limit && !info?.schema.part && (
             <Pressable
               accessibilityRole="link"
               onPress={() => open({ type: "page", id: databaseId })}

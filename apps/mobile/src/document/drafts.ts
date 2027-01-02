@@ -8,6 +8,7 @@ import {
 } from "yjs";
 import { purgePageDownloads } from "../downloads/purge";
 import { documentBodySelection, readableDocument, readableRows } from "../downloads/store";
+import { rowWritable, type NewRow } from "../policy/copies";
 import { canCreatePage } from "../sidebar/creationAccess";
 import {
   appendDocumentUpdate, oweLogScrub, replaceLocalDocumentUpdates, type ReadTransaction, type Replica, type Task, type WriteTransaction,
@@ -243,7 +244,7 @@ function* confirmed(tx: ReadTransaction, id: string, database: string | null): T
   if (page) return !!page.writable;
   if (!database) return;
   const [row] = yield* tx.all<{ writable: number }>(
-    `SELECT db.frame->>'role' IN ('full','editor') AND coalesce(r.body->>'$.row.locked',0) = 0 AS writable
+    `SELECT ${rowWritable} AND coalesce(r.body->>'$.row.locked',0) = 0 AS writable
      ${readableRows} AND r.subject = ? AND s.database_id = ? LIMIT 1`, [id, database],
   );
   return row && !!row.writable;
@@ -254,8 +255,9 @@ function* draftAccess(tx: ReadTransaction, id: string): Task<{ draft: Draft; con
   if (!current) return;
   const { catalog, draft } = current;
   if (draft.retired || catalog.reset || draft.generation !== catalog.watermark.incarnation) return;
-  const [create] = yield* tx.all<{ state: string; workspaceId: string; parentId: string | null }>(
-    `SELECT state, command->>'$.payload.workspaceId' AS workspaceId, command->>'$.payload.parentId' AS parentId
+  const [create] = yield* tx.all<{ state: string; workspaceId: string; parentId: string | null; row: string }>(
+    `SELECT state, command->>'$.payload.workspaceId' AS workspaceId, command->>'$.payload.parentId' AS parentId,
+       command->'$.payload' AS row
      FROM sync_outbox WHERE id = ? AND session = ? AND generation = ?`, [draft.create_id, draft.session, draft.generation],
   );
   if (create?.state === "not_sent") return;
@@ -266,7 +268,7 @@ function* draftAccess(tx: ReadTransaction, id: string): Task<{ draft: Draft; con
     const [parent] = yield* tx.all<{ workspaceId: string }>(
       "SELECT frame->>'workspaceId' AS workspaceId FROM sync_frames WHERE key = 'page:' || ?", [draft.database_id],
     );
-    if (!parent || !(yield* canCreatePage(tx, { workspaceId: parent.workspaceId, parentId: draft.database_id }, true))) return;
+    if (!parent || !(yield* canCreatePage(tx, { workspaceId: parent.workspaceId, parentId: draft.database_id }, JSON.parse(create.row) as NewRow))) return;
   } else if (!(yield* canCreatePage(tx, create))) return;
   return { draft, confirmed: false };
 }

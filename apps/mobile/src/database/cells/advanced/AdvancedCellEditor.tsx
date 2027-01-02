@@ -121,6 +121,7 @@ export function AdvancedCellEditor({
               )}
               {prop.type === "person" && (
                 <PersonFields
+                  rowId={rowId}
                   value={draft as string[] | null}
                   limit={linkLimit(prop)}
                   people={format.people}

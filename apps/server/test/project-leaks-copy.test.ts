@@ -205,11 +205,104 @@ describe(line("The iPad's copy of a database"), () => {
       const whole = await copy(account);
       usePartialDatabases(false);
       const off = await copy(account);
-      expect([...off.frames().values()].filter(({ type }) => type !== "presentation")).toEqual(
-        [...whole.frames().values()].filter(({ type }) => type !== "presentation"),
-      );
+      // But for what T may write, which counts only while the switch is on.
+      const [plain] = of(off.frames(), "schema");
+      expect(plain).not.toHaveProperty("rights");
+      expect(of(off.frames(), "row").filter(({ row }) => row.role)).toEqual([]);
+      const without = (frames: Frames) =>
+        [...frames.values()]
+          .filter(({ type }) => type !== "presentation")
+          .map((frame): object =>
+            frame.type === "schema" ? { ...frame, rights: undefined } : frame.type === "row" ? { ...frame, row: { ...frame.row, role: undefined } } : frame,
+          );
+      expect(without(off.frames())).toEqual(without(whole.frames()));
       usePartialDatabases();
     }
+  });
+
+  it("says which items somebody may change who reads them all, and follows their shares", async () => {
+    const { page, column } = tracker;
+    const one = await copy("T");
+    const rows = () => Object.fromEntries(of(one.frames(), "row").map(({ row }) => [row.id, row.role]));
+    const beside = () => of(one.frames(), "schema")[0]!.rights;
+    sameAsBrowser(one.frames(), await browser("T"), "T");
+    expect(beside()).toMatchObject({ createIn: [page.a], accessPropertyId: column.project, limits: { kept: [column.project], readers: true } });
+    expect(rows()).toMatchObject({ [page.inA]: "editor", [page.plain]: "editor", [page.inB]: undefined, [page.none]: undefined });
+    expect((await copy("O")).frames().get("schema")).not.toHaveProperty("rights");
+
+    // An item that enters and leaves the project: of the rows, it alone comes again.
+    await move(page.none, page.a);
+    expect((await one.sync()).came.filter((key) => key.startsWith('["row"'))).toEqual([key(page.none)]);
+    expect(rows()[page.none]).toBe("editor");
+    await move(page.none, null);
+    expect((await one.sync()).came.filter((key) => key.startsWith('["row"'))).toEqual([key(page.none)]);
+    expect(rows()[page.none]).toBeUndefined();
+
+    // A share of theirs, without a change to any item: those of that project, and the columns.
+    tracker.unshare("T", page.a);
+    const told = await one.sync();
+    expect(told.gone).toEqual([]);
+    expect(told.came.sort()).toEqual([key(page.inA), key(page.alone), key(page.plain), key(page.moved), "schema"].sort());
+    expect([beside(), ...Object.values(rows())].filter(Boolean)).toEqual([]);
+    sameAsBrowser(one.frames(), await browser("T"), "T without a project");
+    tracker.share("T", page.a, "editor");
+    await one.sync();
+    sameAsBrowser(one.frames(), await browser("T"), "T again");
+
+    // The same together with a change to one item: the others come all the same.
+    tracker.unshare("T", page.a);
+    await move(page.none, page.b);
+    expect((await one.sync()).came).toEqual(expect.arrayContaining([key(page.inA), key(page.plain), key(page.none), "schema"]));
+    sameAsBrowser(one.frames(), await browser("T"), "T after both");
+    tracker.share("T", page.a, "editor");
+  });
+
+  it("says in the copy of one item what its editor can't do with its cells", async () => {
+    const { page, column } = tracker;
+    const beside = async (account: Account, rowId: string, databaseId = page.items) => of((await copy(account, { rowId }, databaseId)).frames(), "schema")[0]!;
+    for (const account of ["E", "T"] as const) expect((await beside(account, page.inA)).rights).toMatchObject({ createIn: expect.arrayContaining([page.a]), accessPropertyId: column.project, limits: { kept: [column.project] } });
+    expect((await beside("S", page.alone)).rights).toMatchObject({ createIn: [], limits: { readers: true } });
+    expect((await beside("E", page.a, page.projects)).rights).toMatchObject({ createIn: [], limits: { kept: [expect.any(String)] } });
+    for (const account of ["G", "V", "O"] as const) expect(await beside(account, page.inA)).not.toHaveProperty("rights");
+  });
+
+  it("says what somebody may change after a share of theirs changed together with an item", async () => {
+    const { client, ids } = tracker;
+    const make = async (url: string, body: unknown, method = "POST") => ok(await client.O.request(method, url, body));
+    const made = async (title: string) => (await make("/api/databases", { workspaceId: tracker.workspaceId, title })).database.id as string;
+    const row = async (databaseId: string, title: string, values = {}) => (await make(`/api/databases/${databaseId}/rows`, { title, values })).row.id as string;
+    const [projects, items, places] = [await made("Small projects"), await made("Small items"), await made("Places")];
+    const project = (await make(`/api/databases/${items}/properties`, { name: "Project", type: "relation", config: { databaseId: projects } })).property.id as string;
+    const place = (await make(`/api/databases/${items}/properties`, { name: "Place", type: "relation", config: { databaseId: places } })).property.id as string;
+    await make(`/api/databases/${items}/properties/${project}/meaning`, { single: true }, "PUT");
+    const mine = await row(projects, "Mine");
+    const rows = [await row(items, "One", { [project]: [mine] }), await row(items, "Two", { [project]: [mine] }), await row(items, "Three")];
+    app.db.transaction((tx) => setAccessColumn(tx, ids.O, items, project));
+    for (const id of [projects, items, places]) tracker.share("T", id, "viewer");
+    const roles = (one: Awaited<ReturnType<typeof copy>>) => of(one.frames(), "row").map((frame) => frame.row.role);
+    const rename = (id: string, title: string) => make(`/api/pages/${id}`, { title }, "PATCH");
+
+    const one = await copy("T", {}, items);
+    expect(roles(one)).toEqual([undefined, undefined, undefined]);
+    for (const role of ["commenter", "editor"] as const) {
+      tracker.unshare("T", mine);
+      tracker.share("T", mine, role);
+      await rename(rows[2]!, "Three, renamed for a " + role);
+      await one.sync();
+      expect(roles(one)).toEqual([role, role, undefined]);
+    }
+
+    // Of the places they have one only, and another changes, which they can't see.
+    const [here, there] = [await row(places, "Here"), await row(places, `${SECRET} place`)];
+    await make(`/api/databases/${items}/rows/${rows[0]}`, { values: { [place]: [here] } }, "PATCH");
+    tracker.unshare("T", places);
+    tracker.share("T", here, "viewer");
+    const other = await copy("T", {}, items);
+    expect(roles(other)).toEqual(["editor", "editor", undefined]);
+    tracker.unshare("T", mine);
+    await rename(there, `${SECRET} place, renamed`);
+    await other.sync();
+    expect(roles(other)).toEqual([undefined, undefined, undefined]);
   });
 
   it("opens although the database has more rows than a device can hold", async () => {

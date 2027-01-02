@@ -1,6 +1,7 @@
 import type { MobileCatalogEntry } from "../reuse/contracts";
 import type { ReadTransaction, Replica, Task, WriteTransaction } from "../storage";
 import { retireDocumentSearch } from "../storage/base/search";
+import { rowStands } from "./copies";
 import { confirmsPersonalAccount, confirmsPersonalWorkspace, devicePolicyCheck } from "./file-access";
 
 type Frame = Extract<MobileCatalogEntry, { type: "page" }>;
@@ -400,7 +401,7 @@ function* editsStand(tx: ReadTransaction, access: Authority, pageId: string, { w
   const page = access.pages.get(pageId);
   if (page) return canEdit(page) && page.workspaceId === workspaceId;
   const database = databaseId ? access.pages.get(databaseId) : undefined;
-  if (canEdit(database) && database?.workspaceId === workspaceId) return true;
+  if (database && database.workspaceId === workspaceId && (canEdit(database) || (yield* rowStands(tx, pageId, database.id)))) return true;
   return writer && (yield* tx.all(
     "SELECT 1 FROM document_drafts d JOIN sync_outbox q ON q.id = d.create_id WHERE d.page_id = ? AND q.state IN ('queued', 'sent')", [pageId],
   )).length > 0;
@@ -473,7 +474,8 @@ export function* fenceCatalogDocuments(
     const pageGranted = page && canEdit(page) && (!workspaceId || workspaceId === page.workspaceId);
     // A row the catalog listed itself (a favourite, one of the recents) follows its database once it is dropped from
     // those lists. The same write then asks the database's projection whether the row is still there (`settleDroppedRows`).
-    const rowMayRemain = (!previous || previous.kind === "row") && !page && canEdit(database) && database?.workspaceId === workspaceId;
+    const rowMayRemain = (!previous || previous.kind === "row") && !page && !!database && database.workspaceId === workspaceId &&
+      (canEdit(database) || (yield* rowStands(tx, target.pageId, database.id)));
     const stillInTrash = !page && !!liveSpace && remainsInTrash(target, old, current);
     const draftMayRemain = target.awaitingCreate && !previous && !page && !target.databaseId && !!liveSpace &&
       (liveSpace.role === "owner" || liveSpace.role === "editor");

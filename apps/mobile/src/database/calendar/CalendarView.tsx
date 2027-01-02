@@ -43,7 +43,7 @@ import { rowMenu, type RowActions, type RowMenuItem } from "../rowActions";
 import type { WindowRow } from "../table/window";
 import type { KeyedSnapshot, KeyedWindows } from "../windows/keyed";
 import { calendarTitle, fullDay, shortDay, timeText, weekdayNames } from "./format";
-import { failureKey } from "../refusals";
+import { failureText } from "../refusals";
 import { calendarLayout, cellCapacity, shownInCell, type CalendarMetrics } from "./layout";
 
 export type CalendarWrite = { prop: NonNullable<ReturnType<typeof calendarProperty>>; value: CellValue; previous: CellValue };
@@ -135,7 +135,7 @@ function Calendar({
   const month = dateOf(anchor).getMonth();
 
   const announce = (text: string) => AccessibilityInfo.announceForAccessibility(text);
-  const failed = (error: unknown) => Alert.alert(t(failureKey(error)));
+  const failed = (error: unknown) => Alert.alert(failureText(error, t));
   const count = (day: string) => info.cells?.[calendarDayKey(day)] ?? 0;
   const rowsOf = (day: string) => snapshot.rows.get(calendarDayKey(day));
 
@@ -146,7 +146,7 @@ function Calendar({
   }
   function reason(item: WindowRow) {
     if (!movable || !prop) return t("mobileDatabase.readOnly");
-    const why = cellWriteReason(info, rowActions.canEdit(item.row.row.id), prop, cellValue(item.row, prop), item.row.marks[prop.id]);
+    const why = cellWriteReason(info, rowActions.canEdit(item.row.row), prop, cellValue(item.row, prop), item.row.marks[prop.id]);
     return why && t(why);
   }
   /** Moves a row by as many days as from one of its days to another, keeping its times: the web's drop. */

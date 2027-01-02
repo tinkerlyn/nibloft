@@ -11,6 +11,7 @@ import { inviteUser, usePartialDatabases } from "../../../server/test/helpers.ts
 import { ConnectionError } from "../../src/connection/errors";
 import { linkChange } from "../../src/database/cells/advanced/registry";
 import { linkItem, linkNewItem, unlinkItem } from "../../src/database/links/actions";
+import { making } from "../../src/database/model/rights";
 import { collectDatabaseFailures, describeDatabaseFailure } from "../../src/database/notSent";
 import { tIn } from "../../src/reuse/i18n";
 import { LINK_ROLES, linkGroups } from "../../src/reuse/links";
@@ -78,7 +79,7 @@ async function setup({ structure = kinds } = {}) {
     };
     const item = async (row) => {
       const { info, rows, links } = await page(row);
-      return { model, selection: selected, properties: info.schema.properties, row: rows[0].row, groups: links };
+      return { model, selection: selected, properties: info.schema.properties, row: rows[0].row, groups: links, making: making(info.schema) };
     };
     const section = async (row) => Object.fromEntries(((await page(row)).links ?? []).flatMap(({ role, rows }) => (rows.length ? [[role, rows]] : [])));
     return {

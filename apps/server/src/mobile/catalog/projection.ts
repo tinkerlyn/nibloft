@@ -1,7 +1,7 @@
 import { isSidebarItem, PAGE_ROLES, WORKSPACE_ROLES, WORKSPACE_ROLE_TO_PAGE_ROLE, roleRank, type MobileCatalogSidebarVersion } from "@nibloft/shared";
 import type { Db } from "../../db/index.js";
 import { guestInstanceAllowedSql, guestWorkspaceAllowedSql } from "../../guest-policy-sql.js";
-import { partsOf } from "../../permissions.js";
+import { partialDatabases, partsOf } from "../../permissions.js";
 import { localTeamSharesOnlySql } from "../../team-access-sql.js";
 import type { MobilePrincipal } from "../sessions/store.js";
 
@@ -9,6 +9,8 @@ export function catalogBindings(db: Db, user: MobilePrincipal["user"]) {
   return {
     /** The databases they open a part of. */
     parts: JSON.stringify([...partsOf(db, user.id).keys()]),
+    /** Whether a row names its database where that isn't listed, as the browser is told: a project shared by itself opens by it. */
+    rowParents: Number(partialDatabases.on),
     userId: user.id,
     guest: Number(user.role === "guest"),
     home: user.homePageId,
@@ -246,7 +248,7 @@ WITH ${members}, ${personal},
       coalesce(CASE WHEN edit.page_id IS NULL THEN live.updated_by ELSE edit.updated_by END, live.created_by) AS editor_actor,`
           : ""
       }
-      parent.id AS visible_parent,
+      CASE WHEN @rowParents AND p.kind = 'row' THEN p.parent_id ELSE parent.id END AS visible_parent,
       CASE WHEN parent.section = p.section AND
         ((p.section = 'space' AND parent.workspace_id = p.workspace_id) OR (p.section = 'shared' AND p.shared_depth > 0))
         THEN parent.id END AS tree_parent

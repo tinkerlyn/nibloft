@@ -131,7 +131,7 @@ export function RelationFields({
                   .catch(() => undefined);
               }}
             />
-            <EditorButton label={t("common.remove")} action={t("mobileDatabase.removeItem", { name: spoken })} onPress={() => choose(id)} />
+            <EditorButton label={t("common.remove")} action={t("mobileDatabase.removeItem", { name: spoken })} disabled={existing.kept} onPress={() => choose(id)} />
           </ChoiceRow>
         );
       })}
@@ -148,8 +148,8 @@ export function RelationFields({
               key={id}
               label={name}
               action={t("mobileDatabase.addItem", { name: spoken })}
-              disabled={full}
-              hint={full ? t("mobileDatabase.choiceLimit") : undefined}
+              disabled={full || !!row.barred}
+              hint={full ? t("mobileDatabase.choiceLimit") : row.barred && t(row.barred, { name: prop.name })}
               onPress={() => choose(id)}
             />
           );

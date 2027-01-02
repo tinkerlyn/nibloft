@@ -34,6 +34,8 @@ type Props = {
   pageId: string;
   /** What the shown database is called, as far as the sidebar knows it. */
   title?: string;
+  /** They have a part of it only: the whole isn't a place for them to open. */
+  partial?: boolean;
   folded: boolean;
   onFold: () => void;
   /** The text above it isn't there yet. */
@@ -52,7 +54,7 @@ type Props = {
  * the view itself, of the copy of its database that every other place of the app reads, so that a card is opened, moved and made in
  * it as there, with and without a connection.
  */
-export function ViewSection({ section, title, folded, onFold, waits, ...rest }: Props) {
+export function ViewSection({ section, title, partial, folded, onFold, waits, ...rest }: Props) {
   const { t, scheme } = useAccountPresentation();
   const [known, setKnown] = useState<string>();
   const [lost, setLost] = useState(false);
@@ -70,14 +72,14 @@ export function ViewSection({ section, title, folded, onFold, waits, ...rest }: 
         <View style={styles.heading}>
           <SectionHeading title={section.title || known || title || t("common.untitled")} folded={folded} inspector={false} onPress={onFold} />
         </View>
-        <PageAction scheme={scheme} label={open} symbol="arrow.up.forward.square" onPress={() => rest.rows.open(databaseId)} />
+        {!partial && <PageAction scheme={scheme} label={open} symbol="arrow.up.forward.square" onPress={() => rest.rows.open(databaseId)} />}
       </View>
       {!folded && <WhenSeen key={`${databaseId} ${section.id}`} section={section} waits={waits} onTitle={setKnown} onLost={setLost} {...rest} />}
     </View>
   );
 }
 
-type BodyProps = Omit<Props, "title" | "folded" | "onFold" | "waits"> & { onTitle: (title: string) => void; onLost: (lost: boolean) => void };
+type BodyProps = Omit<Props, "title" | "partial" | "folded" | "onFold" | "waits"> & { onTitle: (title: string) => void; onLost: (lost: boolean) => void };
 
 /** Neither the copy of the database nor the view is asked for before the place of the section is in sight. */
 function WhenSeen({ waits, ...props }: BodyProps & { waits: boolean }) {

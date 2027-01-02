@@ -87,7 +87,7 @@ const props = {
   rows,
   scale: 1,
   range: { start: 0, end: 3 },
-  info: { schema: { properties: [title, rating] }, canEditCells: true, groups: [], rollupTargets: {}, summaries: {} },
+  info: { schema: { role: "editor", properties: [title, rating] }, canEditCells: true, groups: [], rollupTargets: {}, summaries: {} },
   rowActions: { canEdit: () => true, commit },
 };
 
@@ -202,7 +202,7 @@ it("opens the editor for a column from its header, where columns can be edited",
 
 it("opens an advanced editor from the grid and shares navigation, Escape, and Tab with rating cells", async () => {
   const date = property("date", "date", "Observed");
-  const input = { ...props, info: { ...props.info, schema: { properties: [title, rating, date] } } };
+  const input = { ...props, info: { ...props.info, schema: { role: "editor", properties: [title, rating, date] } } };
   const renderFirst = () => {
     const render = find(grid(input), "RecyclingRows")!.render as (index: number, slot: unknown, item: unknown) => ReactNode;
     return <>{render(0, source.slotAt(0), rows.get(0))}</>;
@@ -243,7 +243,7 @@ it("opens an advanced editor from the grid and shares navigation, Escape, and Ta
 it("holds back what others change while a cell of the list is edited", () => {
   const date = property("date", "date", "Observed");
   const dated = { ...rows.get(1)!, row: { ...records[1]!, row: { ...records[1]!.row, values: { stars: "5", date: "2026-04-01" } } } };
-  const input = { ...props, info: { ...props.info, schema: { properties: [title, rating, date] } } };
+  const input = { ...props, info: { ...props.info, schema: { role: "editor", properties: [title, rating, date] } } };
   const line = () => {
     hooks.next = hooks.nextRef = 0;
     const render = find(ListView(input as never), "RecyclingRows")!.render as (index: number, slot: unknown, item: unknown) => ReactNode;
@@ -386,7 +386,7 @@ function propertiesPage(view: "all" | "filled" | "hidden", canChange = true, can
   useDatabaseRow.mockReturnValue({
     window: {
       rows: [{ row: record.row, marks: {} }],
-      info: { ...props.info, schema: { properties } },
+      info: { ...props.info, schema: { role: "editor", properties } },
       people: {},
       related: {},
       rowOrigin: { individual: false, databaseCached: true, databaseHasRow: true },

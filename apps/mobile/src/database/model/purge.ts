@@ -5,6 +5,7 @@ import { viewCommandSql } from "../view-config/command";
 import type { Task, WriteTransaction } from "../../storage";
 import { forgetPageFiles, forgetUnreadablePageFiles } from "../files/page/store";
 import { forgetUnreadableWatching, forgetWatching } from "../../notices/watching/store";
+import { forgetUnreadableComments } from "../../sync/personal/store";
 import { forgetPageLinks, forgetUnreadablePageLinks } from "../../pageLinks/store";
 import { forgetDirectories } from "../../people/store";
 import { forgetCopyState } from "./copyState";
@@ -84,6 +85,20 @@ export function* clearDatabaseProjections(tx: WriteTransaction, scope?: Database
   yield* forgetDirectories(tx);
   yield* forgetPageFiles(tx);
   yield* forgetWatching(tx);
+  yield* forgetPageLinks(tx);
+}
+
+/** Of databases that somebody has some projects or items of: their copies, and those of others that name items of them. */
+export function* clearParts(tx: WriteTransaction, databases: readonly string[]): Task<void> {
+  const parts = JSON.stringify(databases);
+  const keys = yield* tx.all<{ key: string }>(
+    `SELECT key FROM database_selections WHERE position IS NOT NULL AND (database_id IN (SELECT value FROM json_each(?))
+       OR key IN (SELECT selection FROM database_frames WHERE kind IN ('relatedRow', 'relatedSchema') AND source IN (SELECT value FROM json_each(?))))`,
+    [parts, parts],
+  );
+  for (const { key } of keys) yield* clearSelection(tx, key);
+  yield* forgetUnreadableComments(tx);
+  // Lists of other pages name items with their titles, and don't say of which database they are.
   yield* forgetPageLinks(tx);
 }
 

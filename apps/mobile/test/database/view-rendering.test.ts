@@ -155,7 +155,7 @@ it("keeps database row context actions and VoiceOver in sync with edit permissio
   menu.run("below");
   expect(rename).toHaveBeenCalledOnce();
   expect(duplicate).toHaveBeenCalledOnce();
-  expect(actions.createBelow).toHaveBeenCalledWith("record", "group");
+  expect(actions.createBelow).toHaveBeenCalledWith(record.row, "group");
 
   const viewer = rowMenu((key) => key, viewInfo({ canEditCells: false, canCreate: false }), record, { ...actions, canEdit: () => false });
   expect(viewer.actions.map(({ label }) => label)).toEqual(["database.openFull", "mobileDatabase.openInspector"]);

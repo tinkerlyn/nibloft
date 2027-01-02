@@ -314,6 +314,8 @@ export function finishSearchPurges(replica: Replica): Promise<void> {
 }
 
 export function* indexCatalogTitle(tx: WriteTransaction, frame: Extract<MobileCatalogEntry, { type: "page" }>): Task<void> {
+  // No place to go to: its items are found, and its projects.
+  if (frame.partial) return yield* removeEntries(tx, { pageId: frame.id, kind: "catalog" });
   // The title row is the page's row in the index (same rowid), kept by the search migration's triggers.
   const text = indexedText(frame.title);
   yield* storageTransaction(tx).runInternal(

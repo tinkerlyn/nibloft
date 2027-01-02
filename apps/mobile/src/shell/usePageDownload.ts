@@ -40,7 +40,7 @@ function useProjectedRow(identity: AccountIdentity, queue?: DownloadQueue, id?: 
       async function read() {
         const version = ++revision;
         const [frame] = await replica
-          .read<DownloadFrame>(
+          .read<Omit<DownloadFrame, "partial">>(
             `SELECT r.subject AS id, 'row' AS kind, r.body->>'$.row.pageType' AS pageType,
                   db.frame->>'workspaceId' AS workspaceId, r.body->>'$.row.title' AS title, 1 AS retentionOnly
            ${readableRows} AND s.database_id = ? AND r.subject = ? AND NOT EXISTS (SELECT 1 FROM sync_recovery) LIMIT 1`,

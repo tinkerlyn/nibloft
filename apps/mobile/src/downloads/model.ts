@@ -22,6 +22,8 @@ export type Readiness =
 export type DownloadFrame = Pick<PageFrame, "id" | "kind" | "pageType" | "title" | "workspaceId" | "editVersion"> & {
   role?: PageFrame["role"];
   parentId?: string | null;
+  /** A database of which somebody has some projects or items only. */
+  partial?: true;
   /** Projection-only rows do not expand space pins just because of a visit. */
   retentionOnly?: number;
 };

@@ -12,6 +12,21 @@ export class EditRefused extends Error {
   }
 }
 
+/** A cell that can't take this, as the server would say of it. `column`: what its column is called. */
+export class LinkRefused extends EditRefused {
+  constructor(
+    label: MessageKey,
+    readonly column: string,
+  ) {
+    super(label, "The cell can't take this.");
+    this.name = "LinkRefused";
+  }
+}
+
+/** What to say about an edit that failed, with the name of the column where that is part of it. */
+export const failureText = (error: unknown, t: (key: MessageKey, values?: Record<string, string>) => string) =>
+  t(failureKey(error), error instanceof LinkRefused ? { name: error.column } : undefined);
+
 /** What to say about an edit that failed. Without a known reason, that the iPad couldn't save it. */
 export function failureKey(error: unknown): MessageKey {
   if (error instanceof EditRefused) return error.label;

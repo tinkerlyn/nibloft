@@ -2228,7 +2228,9 @@ what is missing.
 
 - the shared project, in the sidebar, once. Its items are never there;
 - an item only where the list needs it, as for whoever has the whole database: as a favourite, a recent page, the home page or
-  the destination of captures, and for the links from and to it. It has no parent and no place in the sidebar;
+  the destination of captures, and for the links from and to it. It has no place in the sidebar;
+- as `parentId` of a row its database, also where that isn't listed, as the browser is told. The shared project opens by it, with
+  its fields and its items (C28.10). With `partialDatabases` off, `null` then;
 - the pages below the items they can read, with the role they have there and no parent;
 - the database as a page with `partial: true`, role `viewer`, no parent and no place in the sidebar. `position` and
   `editVersion` are 0 and it has no dates and no proofs, since those would tell of changes to hidden items;
@@ -2243,6 +2245,12 @@ of the copy of one item, nor of a database read as a whole that links to the ite
 removed row. A share that starts, changes or ends is `grants_changed`. A copy has the sections of a layout that show a database
 they have a part of, and `/database/section`, `/database/groups` and the export answer for a part as the browser does. Without
 formula texts, and without `propertyRevisions`: these name all columns.
+
+*Rights in a copy* (C28.10). Who reads the whole database and may change some of its items only gets the same three as `rights`:
+`part` says that rows and columns may be missing, `rights` that nothing is. Each row has its `role` there too. The copy of one
+row for its editor has `rights` with the limits of that row. Without either, the role on the database holds for all rows. The
+app judges by them with the browser's own rules (`packages/shared/src/row-rights.ts`), also without a connection. The people
+offered in a person cell of a row (`GET …/database/people` with `rowId`) are those of the browser for that row.
 
 `partial` on a page is a new field of a frame. The version stays as it is, because no server sends the field while
 `partialDatabases` is off. **Whoever switches it on raises the version in the same release**, by C28.11 at the latest: the

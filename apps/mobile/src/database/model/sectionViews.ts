@@ -106,8 +106,9 @@ export class SectionViews {
       await replica.write((tx) => forgetSectionViews(tx, key, viewId));
       return false;
     }
-    // The section shows another view by now: this page hears of that with its arrangement.
-    if (view && view.id !== viewId) return true;
+    // The section shows another view by now: this page hears of that with its arrangement. A plain table without an id is for
+    // somebody with some projects of the database, who isn't told of the view itself.
+    if (view?.id && view.id !== viewId) return true;
     await replica.write(function* (tx) {
       // The copy may have been cleared or refused while the request ran: nothing is kept for it then.
       const current = yield* copy(tx);

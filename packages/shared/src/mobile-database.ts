@@ -219,6 +219,11 @@ export type MobileDatabaseFrame =
        * down to these. `role` is "viewer" then, and a row has a `role` where it gives more. The rest as in `DatabaseData`.
        */
       part?: Pick<DatabaseData, "accessPropertyId" | "limits"> & { createIn: string[] };
+      /**
+       * The same for a reader of the whole database who may change some of its rows (each has its `role` then), and in the copy of one
+       * row for its editor, who may not change the database.
+       */
+      rights?: Pick<DatabaseData, "accessPropertyId" | "limits"> & { createIn: string[] };
     }
   | { type: "view"; view: DatabaseViewInfo }
   /** Always sent, `document` null for the standard page. `version` null: a part of it, for somebody who can't read the whole database. */

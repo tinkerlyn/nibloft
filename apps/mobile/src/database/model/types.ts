@@ -146,6 +146,8 @@ export type ViewInfo = {
   evaluatedAt: number;
   serverEvaluatedAt: number;
   canCreate: boolean;
+  /** For somebody who may make rows in some projects only: those of them that this iPad has a title for. */
+  projects?: readonly { id: string; title: string }[];
   canEditCells: boolean;
   canConfigureViews?: boolean;
   /** Whether rows can be put in order by hand; a view with a sort shows its own order all the same. */

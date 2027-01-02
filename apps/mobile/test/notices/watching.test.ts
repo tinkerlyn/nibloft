@@ -40,7 +40,8 @@ function* item(tx: WriteTransaction, id: string, database = "db"): Task<void> {
 
 it("puts oneself among the others at once, and takes oneself away", async () => {
   const { engine, replica } = await fixture();
-  expect(await shown(engine)).toEqual({ watching: undefined, waiting: false });
+  expect(await shown(engine)).toEqual({ watching: undefined, waiting: false, comments: false });
+  expect(await shown(engine, "catalog-only")).toMatchObject({ comments: true });
   await replica.write((tx) => keepWatching(tx, "download", info(false, { people: [bo, { id: "zoe", name: "Zoe", avatarUrl: null }] })));
   await engine.queueWatching("download", true);
   expect(await shown(engine)).toMatchObject({ watching: true, waiting: true, info: { reason: "manual", people: [{ name: "Ada" }, { name: "Bo" }, { name: "Zoe" }] } });
@@ -80,10 +81,10 @@ it("keeps the server's answer, and not a list that was asked for before it", asy
   await engine.queueWatching("download", true);
   await answer(replica, await plan(replica), applied(true));
   expect(await made(replica)).toEqual([]);
-  expect(await shown(engine)).toEqual({ watching: true, waiting: false });
+  expect(await shown(engine)).toEqual({ watching: true, waiting: false, comments: false });
   release(info(false));
   await asking;
-  expect(await shown(engine)).toEqual({ watching: true, waiting: false });
+  expect(await shown(engine)).toEqual({ watching: true, waiting: false, comments: false });
   await engine.askWatching("download", async () => info(true, { reason: "manual" }));
   expect(await shown(engine)).toMatchObject({ watching: true, waiting: false, info: { reason: "manual" } });
   // Somebody else decided otherwise since, on another device: the server says what counts.

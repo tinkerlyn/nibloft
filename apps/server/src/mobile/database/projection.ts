@@ -52,7 +52,7 @@ import { keysFor, knownTo, namedTargets, narrowedToRow, withoutFormulas } from "
 import { pageFileStamps } from "../../page-files.js";
 import { requirePageRole, type PartAccess } from "../../permissions.js";
 import { opensPart, presentationFor, readsWhole } from "../../presentations.js";
-import { cellLimits } from "../../row-rights.js";
+import { cellLimits, rowRightsOf, type RowRights } from "../../row-rights.js";
 import { requireRow } from "../../row-creation.js";
 import { clockProperties } from "./formula-clock.js";
 import { MAX_BYTES, MAX_DATABASES, MAX_FORMER_PROJECTS, MAX_PROPERTIES, MAX_RELATION_VALUES, MAX_ROWS, MAX_VIEWS, tooLarge } from "./limits.js";
@@ -69,11 +69,16 @@ export interface SelectionAccess {
   canEditViews?: boolean;
   /** Of somebody who has only some projects of the database: the copy is made from their rows. */
   part?: PartAccess;
+  /** Of somebody who reads the whole database, or the one row of this copy, and is no editor of the database. */
+  rights?: RowRights;
 }
 
 export function selectionAccess(db: DbLike, userId: string, selection: DatabaseSelection): SelectionAccess {
   const { databaseId, rowId, owner } = selection;
-  if (rowId) return { role: requireRow(db, userId, databaseId, rowId, "viewer").role };
+  if (rowId) {
+    const { role } = requireRow(db, userId, databaseId, rowId, "viewer");
+    return { role, rights: rowRightsOf(db, userId, databaseId, null, { role }) };
+  }
   const opened = openedDatabase(db, userId, databaseId);
   const host = owner && requirePageRole(db, userId, owner.pageId, "viewer");
   const { title, icon, locked } = opened.page;
@@ -84,6 +89,7 @@ export function selectionAccess(db: DbLike, userId: string, selection: DatabaseS
     role,
     database,
     canEditViews: host && (atLeast(role, "editor") || atLeast(host.role, "editor")) && !host.page.locked,
+    rights: rowRightsOf(db, userId, databaseId, opened),
   };
 }
 
@@ -210,6 +216,12 @@ function rightsInPart(db: DbLike, { userId, databaseId, scope, rows, access: { c
     ...(createIn.size && scope && { accessPropertyId: scope }),
     ...(rows.some(({ id }) => atLeast(roleOf(id), "editor")) && cellLimits(db, userId, databaseId, properties)),
   };
+}
+
+/** The same of somebody who reads the whole database, or has one row of it. Nothing where they may write none of it. */
+function rightsBeside(db: DbLike, userId: string, databaseId: string, { createIn, accessPropertyId, more }: RowRights, properties: DatabaseProperty[]) {
+  const limits = !more || [...more.values()].some((role) => atLeast(role, "editor")) ? cellLimits(db, userId, databaseId, properties) : {};
+  return createIn.length || limits.limits ? { rights: { createIn, ...(accessPropertyId && { accessPropertyId }), ...limits } } : {};
 }
 
 const shapeOf = (fields: Iterable<string>) => JSON.stringify([...fields].sort());
@@ -463,6 +475,7 @@ export function projectDatabase(
     ...(access.database ? { database: access.database } : {}),
     ...(owner ? { linked: { ...owner, canEditViews: !!access.canEditViews, inherited } } : {}),
     ...(part && { part: rightsInPart(db, part, published) }),
+    ...(access.rights && rightsBeside(db, userId, databaseId, access.rights, published)),
   });
   for (const view of part ? views : readableGroups(db, databaseId, properties, views, canRead)) collected.push({ type: "view", view });
   collected.push({ type: "presentation", databaseId, ...layout.presentation });
@@ -582,7 +595,7 @@ export function projectDatabase(
     }
     const { keys: all, ...rest } = row;
     const keys = keysFor(published, all);
-    const role = part?.access.roleOf(row.id);
+    const role = part ? part.access.roleOf(row.id) : access.rights?.more?.get(row.id);
     return { ...rest, values, ...(keys && { keys }), ...(role && role !== "viewer" && { role }) };
   });
   // As the device will compute them, from what is sent to it.

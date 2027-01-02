@@ -8,7 +8,7 @@ import { DatabaseModel } from "../../src/database/model";
 import type { RowFrame } from "../../src/database/model/types";
 import { TableView } from "../../src/database/table/TableView";
 import { useViewport } from "../../src/database/useDatabase";
-import { DATABASE_EVALUATOR_REVISION, mobileDatabaseFrameKey, type DatabaseProperty, type MobileDatabaseFrame } from "../../src/reuse/database";
+import { DATABASE_EVALUATOR_REVISION, mobileDatabaseFrameKey, type DatabaseProperty, type DatabaseRow, type MobileDatabaseFrame } from "../../src/reuse/database";
 import { replicaStorage } from "../../src/storage/expo";
 import { SyncEngine } from "../../src/sync";
 import { replaceCatalog } from "../../src/sync/catalog";
@@ -113,7 +113,7 @@ function DenseGrid() {
       canEdit: () => true,
       open: () => undefined,
       inspect: () => undefined,
-      createBelow: async (after: string) => {
+      createBelow: async ({ id: after }: DatabaseRow) => {
         await model?.createRow(selection, { id: randomUUID(), after });
       },
       commit: async (id: string, prop: DatabaseProperty, value: import("../../src/reuse/database").CellValue) => {

@@ -4,7 +4,7 @@ import { canMoveBetweenGroups, type DatabaseProperty } from "../reuse/database";
 import { cellValue, cellWriteReason, writeReason } from "./cells/core/value";
 import type { ViewInfo } from "./model";
 import { cardMoveWrites } from "./model/board";
-import { failureKey } from "./refusals";
+import { failureText } from "./refusals";
 import type { RowActions, RowMenuItem } from "./rowActions";
 import type { WindowRow } from "./table/window";
 
@@ -18,7 +18,7 @@ type Options = Pick<ReturnType<typeof useAccountPresentation>, "t" | "scheme"> &
 
 /** "Move to…" of a line of a grouped list: the other groups, as in its menu on the web. */
 export function groupMenu({ t, scheme, info, prop, item: { row }, group, rowActions }: Options): RowMenuItem | undefined {
-  const canEdit = rowActions.canEdit(row.row.id);
+  const canEdit = rowActions.canEdit(row.row);
   const reason = prop.type === "plugin" ? writeReason(info, canEdit) : cellWriteReason(info, canEdit, prop, cellValue(row, prop), row.marks[prop.id]);
   const targets = info.groups.filter(({ key }) => key !== group);
   if (!rowActions.move || reason || info.ordering !== "local" || !canMoveBetweenGroups(prop.type) || !targets.length) return;
@@ -40,7 +40,7 @@ export function groupMenu({ t, scheme, info, prop, item: { row }, group, rowActi
           if (!target) return;
           void rowActions.move!({ rowId: row.row.id, writes: cardMoveWrites(row.row, { prop, from: group, to: target.key }, undefined, info.schema.properties) }).then(
             () => AccessibilityInfo.announceForAccessibility(t("mobileBoard.moved", { name: target.label })),
-            (error: unknown) => Alert.alert(t(failureKey(error))),
+            (error: unknown) => Alert.alert(failureText(error, t)),
           );
         },
       ),

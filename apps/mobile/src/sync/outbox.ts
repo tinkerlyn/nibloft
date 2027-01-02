@@ -1,5 +1,6 @@
 import { commandsWithFilesToSend, sendFilesAgain } from "../discussion/uploads";
 import { commandDeadlineChecks, holdEdit, pendingAccessSalvage, visibleCommand } from "../policy/pending";
+import { copiedFrom, readCopyRights, type CopyRights } from "../policy/copies";
 import { galleryDestination, galleryEnvelope } from "../gallery/creation";
 import { canRetryCoverPreparation, coverRetryDelay, readCoverDraft, readPreparedCover, type CoverPreparation } from "../page-actions/covers";
 import { canEditPageTitle } from "../reuse/sidebar";
@@ -360,8 +361,10 @@ export function* enqueueIn(
   ) {
     throw new Error("The personal command needs a supported local scope.");
   }
+  const reached = isDiscussionCommand(command) && effect.personal ? yield* copiedFrom(tx, effect.personal.pageId) : undefined;
   const serializedEffect = JSON.stringify({
     ...effect,
+    ...(reached && { personal: { ...effect.personal, source: reached } }),
     // A reviewed replacement starts at its newly confirmed live revision.
     twinFields: supersedes ? undefined : effect.twinFields,
     projectedTwinFields: supersedes ? undefined : effect.projectedTwinFields,
@@ -594,6 +597,7 @@ async function canReplay(
   creates: Map<string, Entry>,
   selected: Map<string, Dispatch>,
   probeRow: (id: string) => Promise<boolean>,
+  copies: CopyRights,
 ): Promise<boolean> {
   const { command } = entry;
   const page = (id: string) => frames.get("page:" + id) as PageFrame | undefined;
@@ -694,13 +698,14 @@ async function canReplay(
       return page(owner.pageId) ? editor(databaseId) || editor(owner.pageId) : row(owner.pageId);
     }
     case "row.create":
-      return editor(command.payload.databaseId);
+      // Without a copy to tell where they may make rows, the server does.
+      return editor(command.payload.databaseId) || (!!page(command.payload.databaseId) && copies.makes(command.payload) === true);
     case "row.setCells":
       return row(command.payload.id);
     case "button.press":
     case "form.submit": {
       const { source } = command.payload;
-      return source.kind === "block" ? editor(source.pageId) : editor(source.databaseId) && (await row(source.rowId));
+      return source.kind === "block" ? editor(source.pageId) : !!page(source.databaseId) && (await row(source.rowId));
     }
     case "automation.run":
     case "automation.pause":
@@ -1025,9 +1030,10 @@ export async function planBatch(
   sendFiles?: (commandId: string) => void,
 ): Promise<Dispatch[]> {
   const now = (services.now ?? Date.now)();
-  const { entries, frames, generationProofs, earlierProofs, unsentFiles } = await replica.readSnapshot(function* (tx) {
+  const { entries, frames, copies, generationProofs, earlierProofs, unsentFiles } = await replica.readSnapshot(function* (tx) {
     yield* assertEditable(tx);
     return {
+      copies: yield* readCopyRights(tx, []),
       // Prerequisites the server confirmed before a restore started this generation.
       earlierProofs: new Set((yield* tx.all<{ id: string }>("SELECT id FROM sync_command_proofs WHERE generation <> ?", [context.generation])).map(({ id }) => id)),
       entries: yield* replayableOutbox(tx, replica, context.session),
@@ -1500,8 +1506,8 @@ export async function planBatch(
         continue;
       }
       // Changing sessions clears the head sequence but keeps the page marker.
-      // These two baseless writes are checked against the live grant on the server.
-      if (commentWrite && entry.state === "queued" && !hasCommentHead(head, context) && !(rebindComment && head)) {
+      // These two baseless writes are checked against the live grant on the server, and so is one that waited until the item came back.
+      if (commentWrite && entry.state === "queued" && !hasCommentHead(head, context) && !((rebindComment || entry.effect.personal?.source) && head)) {
         rejected.set(id, "comment_not_cached");
         continue;
       }
@@ -1516,7 +1522,7 @@ export async function planBatch(
         if (command.type === "comment.reply") waitingThreads.add(command.payload.id);
         continue;
       }
-    } else if ((!uncertain || (rowEdit && services.transport?.clientPolicy)) && !(await canReplay(entry, frames, creates, selected, probeRow))) {
+    } else if ((!uncertain || (rowEdit && services.transport?.clientPolicy)) && !(await canReplay(entry, frames, creates, selected, probeRow, copies))) {
       rejected.set(id, "access_changed");
       continue;
     }

@@ -25,7 +25,7 @@ import { databaseRowHeight, minimumTitleWidth, tableColumns } from "./columns";
 import { DatabaseKeys, type GridKeysHandle } from "./DatabaseKeys";
 import { nextCell, type GridKey, type GridPosition } from "./keyboard";
 import { RecyclingRows } from "./RecyclingRows";
-import { failureKey } from "../refusals";
+import { failureText } from "../refusals";
 import type { Anchor, makeLayout, Range, WindowRow } from "./window";
 
 export type RendererProps = {
@@ -146,7 +146,7 @@ export function TableView({
     const value = cellValue(row, prop);
     const mark = row.marks[prop.id];
     const rating = propertyPlugin(prop, plugins);
-    const canEdit = rowActions.canEdit(row.row.id);
+    const canEdit = rowActions.canEdit(row.row);
     const reason =
       rating?.cell?.kind === "rating" && rating.enabled === true && !mark ? writeReason(info, canEdit) : cellWriteReason(info, canEdit, prop, value, mark);
     if (reason) {
@@ -155,7 +155,7 @@ export function TableView({
     }
     if (rating?.cell?.kind === "rating") return;
     if (prop.type === "checkbox") {
-      void rowActions.commit(row.row.id, prop, value !== true).catch((error: unknown) => Alert.alert(t(failureKey(error))));
+      void rowActions.commit(row.row.id, prop, value !== true).catch((error: unknown) => Alert.alert(failureText(error, t)));
       return;
     }
     setEditing({ rowId: row.row.id, propertyId: column.prop.id });
@@ -247,7 +247,7 @@ export function TableView({
         const row = item.row;
         const rowId = row.row.id;
         const active = adjusting?.rowId === rowId && adjusting.propertyId === prop.id ? adjusting : undefined;
-        const action = ratingGridAction(key, !!active, prop, plugins, !writeReason(info, rowActions.canEdit(rowId)), !!row.marks[prop.id]);
+        const action = ratingGridAction(key, !!active, prop, plugins, !writeReason(info, rowActions.canEdit(row.row)), !!row.marks[prop.id]);
         if (action === "enter") {
           setAdjusting({ rowId, propertyId: prop.id, edit: ratingEdits() });
           AccessibilityInfo.announceForAccessibility(t("mobilePlugins.ratingAdjust"));
@@ -297,7 +297,7 @@ export function TableView({
     const row = item.row;
     const id = row.row.id;
     const titleProp = info.schema.properties.find((prop) => prop.type === "title");
-    const titleEditable = !!titleProp && !cellWriteReason(info, rowActions.canEdit(id), titleProp, row.row.title, row.marks[titleProp.id]);
+    const titleEditable = !!titleProp && !cellWriteReason(info, rowActions.canEdit(row.row), titleProp, row.row.title, row.marks[titleProp.id]);
     const menu = rowMenu(
       t,
       info,
@@ -315,7 +315,7 @@ export function TableView({
       const { prop } = column;
       const mark = row.marks[prop.id];
       const value = cellValue(row, prop);
-      const reason = cellWriteReason(info, rowActions.canEdit(id), prop, value, mark);
+      const reason = cellWriteReason(info, rowActions.canEdit(row.row), prop, value, mark);
       const selected = keyboardFocus && focus?.column === column.index && (focus.rowId === undefined ? focus.slot === index : focus.rowId === id);
       const isEditing = !reason && editing?.rowId === id && editing.propertyId === prop.id;
       const cell = (
@@ -578,7 +578,7 @@ const TableCell = memo(function TableCell({
       mark={row.marks[prop.id]}
       selected={selected}
       reason={reason}
-      writeReason={writeReason(info, rowActions.canEdit(row.row.id))}
+      writeReason={writeReason(info, rowActions.canEdit(row.row))}
       commit={(next, expected) => rowActions.commit(row.row.id, prop, next, expected)}
       lines={lines}
       onFocus={press}

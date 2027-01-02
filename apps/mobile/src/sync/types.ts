@@ -127,7 +127,10 @@ export type LocalEffect = {
   /** Scope and authorship of a local discussion projection. */
   personal?: {
     pageId: string;
-    /** Of a reminder on an item: the database or project that the item is reached by. The catalog has no items. */
+    /**
+     * Of a reminder on an item: the database or project that the item is reached by. The catalog has no items. Of a comment on
+     * an item: its database, where only the copy of it says what somebody may do there (`policy/copies.ts`).
+     */
     source?: string;
     authorName: string;
     authorAvatarUrl?: string | null;

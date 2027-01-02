@@ -24,6 +24,7 @@ import {
   type RollupValue,
 } from "../../../reuse/database";
 import type { CellMark, ViewInfo, ViewRow } from "../../model";
+import { fixedCell, rightsBeside } from "../../model/rights";
 import type { ProjectedProperty } from "../../schema/projection";
 import { advancedCells } from "../advanced/registry";
 import type { AccountConnection } from "../../../connection/types";
@@ -205,6 +206,7 @@ export function markLabel(mark: CellMark): MessageKey {
   return mark.source === "missing" ? "mobileDatabase.missing" : mark.stale ? "mobileDatabase.stale" : "mobileDatabase.partial";
 }
 
+/** Whether a row can be edited, which somebody with a part of the database can do in some of its rows. Without one: in any. */
 export function writeReason(info: ViewInfo, rowCanEdit = true): MessageKey | undefined {
   if (!info.canEditCells || !rowCanEdit) return "mobileDatabase.readOnly";
 }
@@ -212,12 +214,12 @@ export function writeReason(info: ViewInfo, rowCanEdit = true): MessageKey | und
 export function cellWriteReason(info: ViewInfo, rowCanEdit: boolean, prop: DatabaseProperty, value: CellValue, mark?: CellMark): MessageKey | undefined {
   return (
     writeReason(info, rowCanEdit) ??
-    (mark || (prop as ProjectedProperty).pending || (!advancedCells.has(prop.type) && !editKind(prop, value)) ? "mobileDatabase.propertyReadOnly" : undefined)
+    (mark || (prop as ProjectedProperty).pending || fixedCell(info.schema, prop.id) || (!advancedCells.has(prop.type) && !editKind(prop, value)) ? "mobileDatabase.propertyReadOnly" : undefined)
   );
 }
 
 export function createReason(info: ViewInfo): MessageKey | undefined {
-  return writeReason(info) ?? (!info.canCreate ? "mobileDatabase.sharedRow" : undefined);
+  return writeReason(info) ?? (info.canCreate ? undefined : rightsBeside(info.schema) ? "mobileDatabase.noNewRows" : "mobileDatabase.sharedRow");
 }
 
 /**

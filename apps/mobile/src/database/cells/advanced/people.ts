@@ -45,14 +45,24 @@ export function personName(id: string, account: Account, people: Record<string, 
 
 /**
  * The picker's directory for the cell's database: the kept copy at once, then read again from the server when online.
- * `loading` is true until the kept copy has been read.
+ * `loading` is true until the kept copy has been read. `rowId`: the row the cell is in, in which not everybody may be named.
  */
-export function usePersonDirectory(active = true): { directory: PersonDirectory; loading: boolean } {
+export function usePersonDirectory(active = true, rowId?: string): { directory: PersonDirectory; loading: boolean } {
   const context = useContext(AdvancedCellContext);
   const model = active ? context?.model : undefined;
   const selection = context?.selection;
   const online = context?.online ?? false;
   const [state, setState] = useState<{ selection: typeof selection; directory: PersonDirectory }>();
+  const [named, setNamed] = useState<{ rowId: string; users: readonly PersonChoice[] }>();
+  useEffect(() => {
+    if (!model || !selection || !rowId || !online) return;
+    const abort = new AbortController();
+    void model.people.ofRow(selection, rowId, abort.signal).then(
+      (users) => !abort.signal.aborted && setNamed(users && { rowId, users }),
+      () => undefined,
+    );
+    return () => abort.abort();
+  }, [model, selection, rowId, online]);
   useEffect(() => {
     if (!model || !selection) return;
     let alive = true;
@@ -76,5 +86,6 @@ export function usePersonDirectory(active = true): { directory: PersonDirectory;
   }, [model, selection, online]);
   if (!model || !selection) return { directory: undefined, loading: false };
   if (state?.selection !== selection) return { directory: model.people.supported() ? null : undefined, loading: true };
-  return { directory: state.directory, loading: false };
+  // Without a connection all of them are offered. The server says why it doesn't take somebody.
+  return { directory: state.directory && named && named.rowId === rowId ? named : state.directory, loading: false };
 }

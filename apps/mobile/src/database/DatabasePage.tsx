@@ -3,11 +3,12 @@ import { FormControls } from "../forms/admin/FormControls";
 import { canConfigureForms } from "../forms/admin/projection";
 import { viewField } from "./view-config/command";
 import { relatedRowsOf } from "./view-config/relatedRows";
-import { failureKey } from "./refusals";
+import { failureText } from "./refusals";
 import { ViewControls } from "./view-config/ViewControls";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AccessibilityInfo, ActionSheetIOS, Alert, ScrollView, StyleSheet, Text, View, useWindowDimensions } from "react-native";
 import { isActiveFilter, needsPage, orderedColumns, subItemProps, viewFilters, type CellValue, type DatabaseRow, type DatabaseViewInfo, type ViewConfig } from "../reuse/database";
+import { projectOf } from "../reuse/rowRights";
 import { usePluginCatalog } from "../plugins/usePluginCatalog";
 import { useAccountPresentation } from "../account/preferences/AccountProvider";
 import type { AccountIdentity } from "../connection/types";
@@ -26,6 +27,9 @@ import { useKeyedWindows } from "./windows/useKeyedWindows";
 import { GalleryView } from "./gallery/GalleryView";
 import { ListView } from "./list/ListView";
 import type { DatabaseModel, DatabaseSelection, ViewOptions } from "./model";
+import { editsDatabase, making, mayChangeRow } from "./model/rights";
+import { projectAsker } from "./askProject";
+import { placeNewRow, withProject } from "./newRow";
 import { canEditProperties, PropertySettings } from "./schema/PropertySettings";
 import { ProjectionAction } from "./ProjectionAction";
 import { CopyNotice } from "./CopyNotice";
@@ -201,48 +205,62 @@ export function DatabaseView({
     );
   }
 
+  const draftOf = (group?: string, lane?: string, values?: Record<string, CellValue>) => {
+    const defaults = rowDefaults(info, identity.userId, weekStartsOn, group, plugins, lane);
+    return { ...defaults, values: { ...defaults.values, ...values } };
+  };
+  /** Whether a row can be made there: in the project that the place names, if they may make rows in some only. */
+  const creates = (group?: string, lane?: string, values?: Record<string, CellValue>, near?: DatabaseRow) =>
+    editsDatabase(info.schema) || placeNewRow(info, draftOf(group, lane, values), near) !== null;
   const createDisabled = createReason(info);
-  const rowChoices = newRowChoices(t, rowTypes, !!createFile);
-  const createRow = async (choice: string, after?: string, group?: string, lane?: string, values?: Record<string, CellValue>) => {
+  const newDisabled = createDisabled ?? (creates() ? undefined : "mobileDatabase.noNewRowHere");
+  const ask = projectAsker(t, scheme);
+  const rowChoices = newRowChoices(t, rowTypes, !!createFile && !createDisabled);
+  const createRow = async (choice: string, near?: DatabaseRow, group?: string, lane?: string, values?: Record<string, CellValue>, after = near?.id) => {
     if (!model) return;
     const pageType = rowChoices.find(({ id }) => id === choice)?.id;
     if (!pageType) return;
-    if (pageType === "file") return createFile?.(JSON.stringify({ ...rowDefaults(info, identity.userId, weekStartsOn, group, plugins, lane).values, ...values }));
-    const id = await createDatabaseRow(model, selection, info, identity.userId, weekStartsOn, nativePageId, { after, group, lane, plugins, pageType, values });
+    if (pageType === "file") {
+      const draft = await withProject(info, draftOf(group, lane, values), ask);
+      return draft && createFile?.(JSON.stringify(draft.values));
+    }
+    const id = await createDatabaseRow(model, selection, info, identity.userId, weekStartsOn, nativePageId, { after, near, group, lane, plugins, pageType, values, ask });
     if (!id) return;
     send();
     if (pageType !== "document" || info.view?.type === "gallery") openRow(id);
     else if (info.view?.type === "list" || info.view?.type === "board" || info.view?.type === "calendar" || info.view?.type === "timeline") inspectRow(id);
   };
-  const insert = (choice: string, after?: string, group?: string, lane?: string, values?: Record<string, CellValue>) =>
-    void createRow(choice, after, group, lane, values).catch((error: unknown) => Alert.alert(t(failureKey(error))));
+  const insert = (choice: string, ...place: [near?: DatabaseRow, group?: string, lane?: string, values?: Record<string, CellValue>, after?: string]) =>
+    void createRow(choice, ...place).catch((error: unknown) => Alert.alert(failureText(error, t)));
   /** `values`: a calendar's new row takes the day it was added on. */
-  function chooseRow(after?: string, group?: string, lane?: string, values?: Record<string, CellValue>) {
-    const choices = after ? newRowChoices(t, rowTypes) : rowChoices;
-    if (choices.length === 1) return insert("document", after, group, lane, values);
+  function chooseRow(near?: DatabaseRow, group?: string, lane?: string, values?: Record<string, CellValue>) {
+    const choices = near ? newRowChoices(t, rowTypes) : rowChoices;
+    if (choices.length === 1) return insert("document", near, group, lane, values);
     ActionSheetIOS.showActionSheetWithOptions(
       {
-        title: t(after ? "table.addRowBelow" : "table.newRow"),
+        title: t(near ? "table.addRowBelow" : "table.newRow"),
         options: [...choices.map(({ title }) => title), t("common.cancel")],
         cancelButtonIndex: choices.length,
         userInterfaceStyle: scheme,
       },
       (index) => {
         const choice = choices[index];
-        if (choice) insert(choice.id, after, group, lane, values);
+        if (choice) insert(choice.id, near, group, lane, values);
       },
     );
   }
   const actions: RowActions = {
     open: openRow,
     inspect: inspectRow,
-    canEdit: canEditRow,
+    canEdit: (row) => mayChangeRow(info.schema, row) && canEditRow(row.id),
     duplicate: duplicateRow,
     retainDraft,
     draft: (rowId, propertyId) => model?.cellDraft(selection, rowId, propertyId),
     createOption: optionCreator(model, selection, info, () => latestInfo.current, nativePageId, send),
     create: createDisabled ? undefined : (group, lane) => chooseRow(undefined, group, lane),
+    creates,
     createBelow: chooseRow,
+    createsBelow: (row, group) => creates(group, undefined, undefined, row),
     addSubItem: createDisabled ? undefined : addSubItem,
     async commit(rowId, prop, value, expected, relatedRows, live, links) {
       if (!model) return;
@@ -276,7 +294,7 @@ export function DatabaseView({
         if (!keyed) await viewport?.show(row.id, group);
         AccessibilityInfo.announceForAccessibility(t("order.now", { name: row.title || t("common.untitled"), place: to.index + 1, count: to.count }));
       };
-      void run().catch((error: unknown) => Alert.alert(t(failureKey(error))));
+      void run().catch((error: unknown) => Alert.alert(failureText(error, t)));
     };
   }
   /** As "Add a sub-item" on the web: a row whose parent is `parent`, placed after its last sub-item. */
@@ -286,7 +304,10 @@ export function DatabaseView({
     // The device knows the sub-items' ids in the order they were added, the most recent last.
     const children = parent.values[sub.children.id];
     const after = (Array.isArray(children) ? (children as string[]) : []).filter((id) => id !== parent.id).at(-1) ?? parent.id;
-    insert("document", after, undefined, undefined, { [sub.parent.id]: [parent.id] });
+    // It goes with its parent: into the same project, wherever the view would put a new one.
+    const rights = making(info!.schema);
+    const project = editsDatabase(info!.schema) ? null : projectOf(rights, parent);
+    insert("document", parent, undefined, undefined, { ...(project && { [rights.accessPropertyId!]: [project] }), [sub.parent.id]: [parent.id] }, after);
   }
   const Renderer = info.view?.type === "gallery" ? GalleryView : info.view?.type === "list" ? ListView : TableView;
   function groupFold(key: string, folded: boolean) {
@@ -324,7 +345,7 @@ export function DatabaseView({
     hidden: (id: string) => !!viewColumns.find(({ propertyId }) => propertyId === id)?.hidden,
     setHidden: (id: string, hidden: boolean) =>
       configureView({ columns: viewColumns.map((col) => (col.propertyId === id ? { ...col, hidden } : col)) })
-        .catch((error: unknown) => Alert.alert(t(failureKey(error)))),
+        .catch((error: unknown) => Alert.alert(failureText(error, t))),
   } : undefined;
   // Not of one that depends on the page it is shown on: it lets no row in without it.
   const watched = !section && info.view && !needsPage(info.view.config) ? info.view : undefined;
@@ -384,7 +405,7 @@ export function DatabaseView({
         selectView={selectView}
         addView={canChangeViews ? () => setPanel("create") : undefined}
         rowChoices={rowChoices}
-        disabledReason={createDisabled && t(createDisabled)}
+        disabledReason={newDisabled && t(newDisabled)}
         insert={insert}
         bell={watched && bell?.(watched, viewFilters(watched.config).some((filter) => isActiveFilter(filter, filterContext)))}
         moreMenu={moreMenu}

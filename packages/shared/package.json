@@ -29,7 +29,8 @@
     "./comment-format": "./src/comment-format.ts",
     "./comment-document": "./src/comment-document.ts",
     "./new-item": "./src/new-item.ts",
-    "./bulk-edit": "./src/bulk-edit.ts"
+    "./bulk-edit": "./src/bulk-edit.ts",
+    "./row-rights": "./src/row-rights.ts"
   },
   "scripts": {
     "test": "node --import tsx --test test/*.test.ts",
