@@ -4,6 +4,7 @@ import { atLeast, roleOfRow } from "@nibloft/shared";
 import type {
   Backlink,
   DatabaseData,
+  FavoriteView,
   GroupSummary,
   LibraryPage,
   LinkedPages,
@@ -34,6 +35,7 @@ export const keys = {
   users: ["users"] as const,
   groups: ["groups"] as const,
   favorites: ["favorites"] as const,
+  favoriteViews: ["favorite-views"] as const,
 };
 
 /**
@@ -365,6 +367,11 @@ export function useFavorites() {
   return useQuery({ queryKey: keys.favorites, queryFn: async () => (await api<{ pages: PageSummary[] }>("/favorites")).pages, staleTime: MINUTE });
 }
 
+/** The saved views the user starred that they can open, in their chosen order. */
+export function useFavoriteViews() {
+  return useQuery({ queryKey: keys.favoriteViews, queryFn: async () => (await api<{ views: FavoriteView[] }>("/favorite-views")).views, staleTime: MINUTE });
+}
+
 /** Everyone the user can mention or pick. Not enabled: only what is already loaded, without asking the server. */
 export function useUserDirectory(enabled = true) {
   return useQuery({ queryKey: keys.users, queryFn: async () => (await api<{ users: UserDirectoryEntry[] }>("/users")).users, enabled, staleTime: MINUTE });
@@ -387,6 +394,7 @@ export function useRefreshPages() {
         qc.resetQueries({ queryKey: keys.galleryDestinations }),
         qc.invalidateQueries({ queryKey: ["trash"] }),
         qc.invalidateQueries({ queryKey: keys.favorites }),
+        qc.invalidateQueries({ queryKey: keys.favoriteViews }),
         qc.invalidateQueries({ queryKey: ["library"] }),
         qc.invalidateQueries({ queryKey: ["graph"] }),
       ]),

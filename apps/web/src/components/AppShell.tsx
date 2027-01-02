@@ -10,11 +10,12 @@ import { useUnreadNotices } from "../notices/queries";
 import { t, type PageSummary, type SidebarItem, type WorkspaceSummary } from "@nibloft/shared";
 import { api } from "../lib/api";
 import { captureContentAccess, contentLinkEvents } from "../lib/content-access";
-import { keys, useFavorites, useRefreshPages, useSharedPages, useWorkspacePages, useWorkspaces } from "../lib/queries";
+import { keys, useFavorites, useFavoriteViews, useRefreshPages, useSharedPages, useWorkspacePages, useWorkspaces } from "../lib/queries";
 import { useSession } from "../lib/session";
 import { pageTitle } from "../lib/tree";
 import { FeatureLinks } from "./FeatureLinks";
 import { DRAG_TYPE, FAVORITE_TYPE, PageTree } from "./PageTree";
+import { FavoriteViews } from "./FavoriteViews";
 import { TabBar, useTabsSync } from "./TabBar";
 import { PendingSpaceMoveDialog, readDraggedSpace, type PendingSpaceMove } from "./SpaceMove";
 import { SidebarBrand } from "./SidebarBrand";
@@ -462,13 +463,15 @@ function WorkspaceSection({ workspace, reorderable, label }: { workspace: Worksp
   );
 }
 
-/** Starred pages, in the user's order: rows are dragged to reorder, and a page dragged from a tree is starred where it lands. */
+/** Starred pages, in the user's order: rows are dragged to reorder, and a page dragged from a tree is starred where it lands.
+ *  Below them the starred views, with an order of their own (FavoriteViews.tsx). */
 function FavoritesSection() {
   const favorites = useFavorites();
   const qc = useQueryClient();
   const [drop, setDrop] = useState<{ id: string; after: boolean } | null>(null);
   const pages = favorites.data ?? [];
-  if (!pages.length) return null;
+  const views = useFavoriteViews().data ?? [];
+  if (!pages.length && !views.length) return null;
 
   async function unstar(id: string) {
     qc.setQueryData<PageSummary[]>(keys.favorites, (old) => old?.filter((p) => p.id !== id));
@@ -545,6 +548,7 @@ function FavoritesSection() {
           </div>
         );
       })}
+      <FavoriteViews views={views} />
     </div>
   );
 }

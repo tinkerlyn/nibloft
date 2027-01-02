@@ -1833,6 +1833,22 @@ export const viewWatches = sqliteTable(
   (t) => [primaryKey({ columns: [t.viewId, t.userId] }), index("view_watches_user").on(t.userId)],
 );
 
+/** Saved views a user starred, in the order shown below their favorite pages (view-favorites.ts). It says nothing about access. */
+export const favoriteViews = sqliteTable(
+  "favorite_views",
+  {
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    viewId: text("view_id")
+      .notNull()
+      .references(() => databaseViews.id, { onDelete: "cascade" }),
+    position: integer("position").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.viewId] }), index("favorite_views_view").on(t.viewId)],
+);
+
 /**
  * Notices of assignments, of reactions to somebody's comments, and of changes and comments of what somebody watches (notices.ts). Mentions and replies have
  * tables of their own, `comment_notifications` and `page_mentions`; the inbox shows all of them (inbox.ts).

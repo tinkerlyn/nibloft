@@ -1,5 +1,5 @@
 import { t, type PublicLinkInfo } from "@nibloft/shared";
-import { ViewIcon } from "../database/ViewBar";
+import { ViewIcon } from "../database/icons";
 import { pageIcon } from "../lib/icons";
 import { pageTitle } from "../lib/tree";
 

@@ -532,6 +532,10 @@ export const matrix: Line[] = [
       "PUT /api/favorites/:pageId",
       "DELETE /api/favorites/:pageId",
       "POST /api/favorites/order",
+      "GET /api/favorite-views",
+      "PUT /api/favorite-views/:viewId",
+      "DELETE /api/favorite-views/:viewId",
+      "POST /api/favorite-views/order",
     ],
   },
   {

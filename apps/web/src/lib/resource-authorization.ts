@@ -1,4 +1,4 @@
-import { atLeast, type FileInfo, type LinkedPages, type PageDetail, type PageRole, type SyncedBlockInfo } from "@nibloft/shared";
+import { atLeast, type FavoriteView, type FileInfo, type LinkedPages, type PageDetail, type PageRole, type SyncedBlockInfo } from "@nibloft/shared";
 import { matchPolicyPrincipal, resolveWorkspacePolicy, waitForAccountPolicy } from "./client-policy";
 import {
   accountAuthorization,
@@ -119,6 +119,12 @@ export function offlineResponse(path: string, data: unknown): { data: unknown } 
   const workspace = workspacePath.exec(path)?.[1];
   if (workspace && !allowedWorkspace(workspace)) return;
   if (workspace && !path.includes("/pages")) return { data };
+  // A view is listed while its database may be shown, and one of a linked view while its page may be too.
+  if (path === "/favorite-views") {
+    const shown = (id: string, workspaceId: string) => !hasPageAccessLoss(id) && (legacy ? mayUseLegacyPage(id, workspaceId) : pageAuthorization(id, false, true));
+    const { views = [] } = (data ?? {}) as { views?: FavoriteView[] };
+    return { data: { views: views.filter(({ database, page }) => [database, page].every((place) => !place || shown(place.id, place.workspaceId))) } };
+  }
   if (workspace || pageLists.has(path)) {
     const list = data as { pages?: { id: string; workspaceId?: string }[] } | null;
     return {

@@ -375,6 +375,19 @@ export interface SearchDatabase {
 /** New order of the user's favorites: every favorite page id, in order. */
 export const reorderFavoritesInput = z.object({ pageIds: z.array(z.string().min(1)).max(1000) });
 
+/** New order of the user's favorite views: their ids, in order. */
+export const reorderFavoriteViewsInput = z.object({ viewIds: z.array(z.string().min(1)).max(1000) });
+
+/** A saved view of a database that the user starred, as their sidebar names it. */
+export interface FavoriteView {
+  id: string;
+  name: string;
+  type: ViewType;
+  database: { id: string; title: string; icon: string | null; workspaceId: string };
+  /** Of a linked view, the page it lies on; null for a view of the database itself. */
+  page: { id: string; title: string; workspaceId: string } | null;
+}
+
 /** A version in a page's history. */
 export interface PageVersion {
   id: string;

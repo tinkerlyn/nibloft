@@ -15,12 +15,8 @@ import {
   MoreHorizontal,
   Plus,
   Rows3,
-  SquareKanban,
-  Table2,
-  List,
-  LayoutGrid,
   CalendarDays,
-  GanttChart,
+  Star,
   Trash2,
   Upload,
   X,
@@ -40,7 +36,6 @@ import {
   type NewRowValues,
   type ViewConfig,
   type ViewSort,
-  type ViewType,
   atLeast,
   boardGroupProp,
   groupedBy,
@@ -50,11 +45,13 @@ import {
   UNSAVED_VIEW,
 } from "@nibloft/shared";
 import { viewTypeLabel } from "./viewTypeLabel";
+import { useFavoriteViewActions } from "../lib/favoriteViews";
+import { useFavoriteViews } from "../lib/queries";
 import type { KeyImportPreview } from "@nibloft/shared/row-keys";
 import { Popover } from "./Popover";
 import { TemplatesMenu } from "./TemplatesMenu";
 import { LinkKinds } from "./LinkKinds";
-import { PropertyIcon } from "./icons";
+import { PropertyIcon, ViewIcon } from "./icons";
 import { AddFilterMenu, FilterBar, newFilter, type FilterFocus } from "./Filters";
 import { sectionQuery, type useDatabaseActions } from "./hooks";
 import { api } from "../lib/api";
@@ -74,13 +71,7 @@ export interface Chrome {
   hideTools?: boolean;
 }
 
-const VIEW_ICONS: Record<ViewType, typeof Table2> = { table: Table2, board: SquareKanban, list: List, gallery: LayoutGrid, calendar: CalendarDays, timeline: GanttChart };
 const DATE_TYPES = ["date", "created_time", "last_edited_time"];
-
-export function ViewIcon({ type, size = 14 }: { type: ViewType; size?: number }) {
-  const Icon = VIEW_ICONS[type] ?? Table2;
-  return <Icon size={size} className="shrink-0" />;
-}
 
 const control =
   "rounded border border-neutral-200 bg-transparent px-1.5 py-1 outline-none focus:border-neutral-400 dark:border-neutral-700 dark:bg-neutral-900";
@@ -118,6 +109,9 @@ export function ViewBar({
   const [groupFilter, setGroupFilter] = useState<{ axis: GroupAxis; anchor: HTMLElement } | null>(null);
   // A section on a page shows one view, chosen in "Customise page".
   const single = !!data.linked?.section;
+  /** Whether the view can be starred: by its address somebody must be able to open it again. One that isn't stored has none,
+   *  and somebody with a part of a database gets no view of its own. */
+  const starrable = !!actions && !single && view.id !== UNSAVED_VIEW && !(data.partial && !data.linked);
   /** What an export is of: the view, and where it is shown if that takes saying, as for one that isn't stored yet. */
   const exported = (settings: Record<string, string>, ofView = true) => {
     const place = single ? sectionQuery(data) : ofView && view.id === UNSAVED_VIEW && data.linked ? { page: data.linked.pageId, block: data.linked.blockId } : {};
@@ -216,7 +210,7 @@ export function ViewBar({
             key={v.id}
             role="tab"
             aria-selected={v.id === view.id}
-            onClick={(e) => (v.id === view.id ? editable && setMenu({ kind: "view", anchor: e.currentTarget }) : onSelect(v.id))}
+            onClick={(e) => (v.id === view.id ? (editable || starrable) && setMenu({ kind: "view", anchor: e.currentTarget }) : onSelect(v.id))}
             className={`flex items-center gap-1.5 rounded px-2 py-1 ${v.id === view.id ? "bg-neutral-100 font-medium text-neutral-900 dark:bg-neutral-800 dark:text-neutral-100" : "text-neutral-500 hover:bg-neutral-100 dark:hover:bg-neutral-800"}`}
           >
             <ViewIcon type={v.type} /> <span className="max-w-40 truncate">{v.name || viewTypeLabel(v.type)}</span>
@@ -364,7 +358,16 @@ export function ViewBar({
 
       {menu?.kind === "view" && actions && (
         <Popover anchor={menu.anchor} onClose={close} width={240}>
-          <ViewMenu view={view} single={single} canDelete={data.views.length > 1} actions={actions} onDuplicated={onSelect} onClose={close} />
+          <ViewMenu
+            view={view}
+            editable={editable}
+            starrable={starrable}
+            single={single}
+            canDelete={data.views.length > 1}
+            actions={actions}
+            onDuplicated={onSelect}
+            onClose={close}
+          />
         </Popover>
       )}
       {menu?.kind === "add" && actions && (
@@ -547,8 +550,29 @@ export function ViewBar({
   );
 }
 
+/** Stars a view, or takes the star away: for each person alone, whatever they may change. */
+function FavoriteViewItem({ viewId, autoFocus, onClose }: { viewId: string; autoFocus: boolean; onClose: () => void }) {
+  const favorites = useFavoriteViews();
+  const { setStarred } = useFavoriteViewActions();
+  const starred = !!favorites.data?.some(({ id }) => id === viewId);
+  return (
+    <button
+      autoFocus={autoFocus}
+      className={menuItem}
+      onClick={() => {
+        onClose();
+        void setStarred(viewId, !starred);
+      }}
+    >
+      <Star size={14} className={starred ? "fill-amber-400 text-amber-400" : ""} /> {t(starred ? "favorites.remove" : "favorites.add")}
+    </button>
+  );
+}
+
 function ViewMenu({
   view,
+  editable,
+  starrable,
   single,
   canDelete,
   actions,
@@ -556,6 +580,9 @@ function ViewMenu({
   onClose,
 }: {
   view: DatabaseViewInfo;
+  /** The view can be changed; else the menu has only what is one's own. */
+  editable: boolean;
+  starrable: boolean;
   /** Neither copied nor deleted here. */
   single: boolean;
   canDelete: boolean;
@@ -565,6 +592,8 @@ function ViewMenu({
 }) {
   const [name, setName] = useState(view.name);
   const rename = () => name.trim() && name.trim() !== view.name && actions.updateView.mutate({ viewId: view.id, name: name.trim() });
+  const favorite = starrable && <FavoriteViewItem viewId={view.id} autoFocus={!editable} onClose={onClose} />;
+  if (!editable) return <div>{favorite}</div>;
   return (
     <div>
       <input
@@ -585,6 +614,7 @@ function ViewMenu({
         </button>
       ))}
       {!single && <div className="my-1 border-t border-neutral-200 dark:border-neutral-700" />}
+      {favorite}
       {!single && <button
         className={menuItem}
         onClick={async () => {

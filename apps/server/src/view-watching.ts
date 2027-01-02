@@ -32,25 +32,37 @@ import { isLongText } from "./row-changes.js";
  */
 
 /**
- * A view as this person may open it now, or null: whoever can't open the database can't open its views, and those of a linked
- * view belong to the page they lie on. Somebody with only a part of the database has no views of it. Ask it whenever a view
- * is watched, told of or named. `accessTo`: for a caller that asks about several views of one database at the same moment.
+ * A view, the right on its database and the page it lies on, or null: also for one of a linked view on a page they can't
+ * read, and for one of a section of a layout, which is on no page alone. `accessTo`: for a caller that asks about several
+ * views of one database at the same moment.
  */
-export function viewFor(db: DbLike, userId: string, viewId: string, accessTo = (databaseId: string) => databaseAccess(db, userId, databaseId)) {
+export function viewPlace(db: DbLike, userId: string, viewId: string, accessTo = (databaseId: string) => databaseAccess(db, userId, databaseId)) {
   const view = db
     .select()
     .from(databaseViews)
     .where(and(eq(databaseViews.id, viewId), isNull(databaseViews.orphanedAt)))
     .get();
   const access = view && accessTo(view.databaseId);
-  if (access?.kind !== "whole") return null;
+  if (!access) return null;
   const { ownerPageId } = view!;
   // The section of a layout: a view for each page of a row, and on none of them alone.
   const host = ownerPageId === null ? null : getPageRole(db, userId, ownerPageId) && getPageMeta(db, ownerPageId);
   if (ownerPageId !== null && (!host || host.kind === "database")) return null;
-  const config = view!.config as ViewConfig;
+  return { view: view!, access, host: host || null };
+}
+
+/**
+ * A view as this person may open it now, or null: whoever can't open the database can't open its views, and those of a linked
+ * view belong to the page they lie on. Somebody with only a part of the database has no views of it. Ask it whenever a view
+ * is watched, told of or named.
+ */
+export function viewFor(db: DbLike, userId: string, viewId: string, accessTo?: Parameters<typeof viewPlace>[3]) {
+  const found = viewPlace(db, userId, viewId, accessTo);
+  if (found?.access.kind !== "whole") return null;
+  const { view, access, host } = found;
+  const config = view.config as ViewConfig;
   // Which rows a filter on "this page" lets through is only known there.
-  return { id: viewId, name: view!.name, type: view!.type, config, database: access.page, host, watchable: !needsPage(config) };
+  return { id: viewId, name: view.name, type: view.type, config, database: access.page, host, watchable: !needsPage(config) };
 }
 
 const watchesViewQuery = "SELECT 1 FROM view_watches WHERE view_id = ? AND user_id = ?";

@@ -1,4 +1,5 @@
-import { useMemo, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useLocation, useSearchParams } from "react-router-dom";
 import {
   mutationOptions,
   queryOptions,
@@ -593,8 +594,15 @@ export function rememberedView(databaseId: string): string | null {
   }
 }
 
-/** The view shown for a database, remembered per browser. */
-export function useActiveView(databaseId: string, views: DatabaseViewInfo[], linkId?: string) {
+/** The query parameter of a page's address that names the view to show (a favorite view's link). */
+export const VIEW_PARAM = "view";
+
+/**
+ * The view shown for a database: the one the address names, else the one remembered by this browser. `ofAddress`: the
+ * database is the page of the address itself, where a name that is none of its views shows the first view, whatever was
+ * remembered: nothing tells a view of another database, or one that somebody can't open, from one that never was.
+ */
+export function useActiveView(databaseId: string, views: DatabaseViewInfo[], linkId?: string, ofAddress = false) {
   const storageKey = VIEW_KEY + databaseId + (linkId ? `-${linkId}` : "");
   const [picked, setPicked] = useState<string | null>(() => {
     try {
@@ -603,8 +611,12 @@ export function useActiveView(databaseId: string, views: DatabaseViewInfo[], lin
       return null;
     }
   });
-  const view = views.find((v) => v.id === picked) ?? views[0];
-  const select = (viewId: string) => {
+  const [params, setParams] = useSearchParams();
+  const { state } = useLocation();
+  const asked = params.get(VIEW_PARAM);
+  const named = asked ? views.find((v) => v.id === asked) : undefined;
+  const view = named ?? (asked && ofAddress ? views[0] : (views.find((v) => v.id === picked) ?? views[0]));
+  const remember = (viewId: string) => {
     setPicked(viewId);
     try {
       localStorage.setItem(storageKey, viewId);
@@ -612,5 +624,24 @@ export function useActiveView(databaseId: string, views: DatabaseViewInfo[], lin
       // Private browsing: the choice just isn't remembered.
     }
   };
-  return [view, select] as const;
+  const namedId = named?.id;
+  useEffect(() => {
+    if (namedId) remember(namedId);
+    // Once for each view the address names.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [namedId, storageKey]);
+  const select = (viewId: string) => {
+    remember(viewId);
+    // The address no longer says what is shown. One that names a view of another table on the page is that table's.
+    if (!asked || !(named || ofAddress)) return;
+    setParams(
+      (now) => {
+        const next = new URLSearchParams(now);
+        next.delete(VIEW_PARAM);
+        return next;
+      },
+      { replace: true, state },
+    );
+  };
+  return [view, select, namedId] as const;
 }
