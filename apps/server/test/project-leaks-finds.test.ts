@@ -351,7 +351,11 @@ describe(line("Lists of databases, sidebar, home, favourites"), () => {
   it("have the project and what somebody opened, and lose an item that goes away", async () => {
     const { page } = tracker;
     const id = await make("Opened often", page.a);
-    const lists = ["/api/pages/shared", "/api/pages/all", "/api/pages/templates", "/api/recent", "/api/favorites", "/api/databases"];
+    const lists = ["/api/pages/shared", "/api/pages/all", "/api/pages/templates", "/api/recent", "/api/favorites", "/api/favorite-views", "/api/databases"];
+    const views = `/api/databases/${page.items}/views`;
+    // The database's own view, which a part of it doesn't give, and a linked view on the item.
+    const own = ok(await tracker.client.O.post(views, { name: `${SECRET} view`, type: "table" })).view.id as string;
+    const linked = ok(await tracker.client.O.post(views, { name: "Of the item", type: "table", owner: { pageId: id, blockId: "one" } })).view.id as string;
     for (const account of readers) {
       const reader = as(account);
       ok(await reader.post(`/api/pages/${id}/visit`, {}));
@@ -361,6 +365,13 @@ describe(line("Lists of databases, sidebar, home, favourites"), () => {
         await reader.request("PUT", `/api/favorites/${randomUUID()}`, {}),
       ];
       expect([refused.statusCode, refused.body]).toEqual([unknown.statusCode, unknown.body]);
+      ok(await reader.request("PUT", `/api/favorite-views/${linked}`, {}));
+      const [hidden, missing] = [
+        await reader.request("PUT", `/api/favorite-views/${own}`, {}),
+        await reader.request("PUT", `/api/favorite-views/${randomUUID()}`, {}),
+      ];
+      expect([hidden.statusCode, hidden.body]).toEqual([missing.statusCode, missing.body]);
+      ok(await reader.request("POST", "/api/favorite-views/order", { viewIds: [own, linked] }));
       const found: Record<string, string> = {};
       for (const list of lists) found[list] = (await (list === "/api/pages/all" ? tracker.client[account] : reader).get(list)).body;
       // It names the space of whatever is shared with somebody, as it always did.
@@ -370,10 +381,13 @@ describe(line("Lists of databases, sidebar, home, favourites"), () => {
       expect(found["/api/pages/all"]).not.toContain(page.plain);
       expect(found["/api/recent"]).toContain(id);
       expect(found["/api/favorites"]).toContain(id);
+      expect(found["/api/favorite-views"]).toContain(linked);
+      expect(found["/api/favorite-views"]).not.toContain(own);
       if (account !== "G") ok(await reader.get("/api/home"));
     }
     await move(id, page.b);
     for (const account of readers) for (const list of lists) expect((await tracker.client[account].get(list)).body, `${account}: ${list}`).not.toContain(id);
+    for (const account of readers) expect((await as(account).request("DELETE", `/api/favorite-views/${linked}`)).statusCode, account).toBe(200);
   });
 });
 
