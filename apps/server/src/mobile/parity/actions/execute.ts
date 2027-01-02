@@ -23,12 +23,12 @@ import { automationRuns, pages, users } from "../../../db/schema.js";
 import { recordAgentVersion } from "../../../history.js";
 import { guestForbidden, guestRefused, isGuest } from "../../../guests.js";
 import { HttpError, parseBody } from "../../../http.js";
-import { assertUnlocked } from "../../../locks.js";
 import { markdownBody, parseMarkdown } from "../../../markdown-in.js";
 import { insertPage, requireNewPageDestination } from "../../../page-creation.js";
 import { isTrashed, requirePageRole } from "../../../permissions.js";
 import { recordChanges } from "../../../row-changes.js";
-import { insertRow, prepareRowEdit, requireDatabase, requireRow, writeRowEdit } from "../../../row-creation.js";
+import { insertRow, requireDatabase } from "../../../row-creation.js";
+import { prepareRowChange, writeRowChange } from "../../../row-edit.js";
 import { makesRowsInPart } from "../../../row-rights.js";
 import { newUnreservedPageId } from "../../../page-ids.js";
 import type { UserRow } from "../../../users.js";
@@ -178,13 +178,9 @@ class ActionExecution {
       case "update_row": {
         const { databaseId, rowId } = operation;
         assertLive(requirePageRole(tx, userId, rowId, "editor", { includeTrashed: true }));
-        assertUnlocked(requireRow(tx, userId, databaseId, rowId, "editor").page);
-        const input = parseBody(rowInput, { values: operation.values });
-        const edit = prepareRowEdit(tx, userId, databaseId, rowId, input);
-        const before = !fromAutomation && rowSnapshot(tx, databaseId, rowId);
-        recordChanges(tx, change, () => writeRowEdit(tx, userId, databaseId, rowId, edit));
-        const after = before && rowSnapshot(tx, databaseId, rowId);
-        if (before && after) this.rowChanged(tx, { databaseId, rowId, before, after, operationId: change.operationId });
+        const { values } = parseBody(rowInput, { values: operation.values });
+        const changed = writeRowChange(tx, prepareRowChange(tx, { userId, databaseId, rowId }, { values }), change);
+        if (changed && !fromAutomation) this.rowChanged(tx, changed);
         return;
       }
       case "create_page": {

@@ -44,6 +44,7 @@ import { parseItemKey } from "@nibloft/shared/row-keys";
 import { recheckRequest } from "../request-credentials.js";
 import { commitFileCellUploads, isFileCellCommit, prepareFileCellUpload } from "../file-cell-uploads.js";
 import { duplicateRow } from "../row-duplication.js";
+import { prepareRowChange, writeRowChange } from "../row-edit.js";
 import { placeRow } from "../row-order.js";
 import { prependInitialContent, writeInitialContent, type ProseMirrorNode } from "../collab.js";
 import { showEarlierHistory } from "../access-columns.js";
@@ -57,7 +58,6 @@ import {
   InvalidDatabaseCell,
   listProperties,
   listRowPages,
-  listsOfOwnedRows,
   findView,
   findRows,
   findRowTemplate,
@@ -86,7 +86,6 @@ import { IMPORT_MAX_ROWS, parseCsvLines, planImport, preparePageInsert, type Imp
 import { offersOfView, t } from "@nibloft/shared";
 import { fromAutomation, rowSnapshot } from "../automations.js";
 import { requirePluginRequestDescendants } from "../plugin-policy.js";
-import { assertUnlocked } from "../locks.js";
 import { dispatchStandardRowCreation, standardRowTemplate, withStandardRowCreation } from "../standard-row-creation.js";
 import {
   findProperty,
@@ -94,8 +93,6 @@ import {
   checkPlace,
   requireDatabase,
   requireRow,
-  prepareRowEdit,
-  writeRowEdit,
 } from "../row-creation.js";
 import { choosablePeople } from "../person-cells.js";
 import { assertLifecycleOfRow, canWriteRelation, cellLimits } from "../row-rights.js";
@@ -573,43 +570,11 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
       }
       return { ...(await savedRow(req, req.params.id, req.params.rowId)), fileUploadsCommitted: true };
     }
-    const input = parseBody(updateRowInput, req.body);
-    const { page: row } = requireRow(db, user.id, req.params.id, req.params.rowId, "editor");
-    assertPageTypeUnspecified(req.body);
-    const asked = placeOf(input);
-    const place = asked && checkPlace(db, user.id, req.params.id, req.params.rowId, asked);
-    if (asked && !Object.keys(input.values).length && input.title === undefined) {
-      // Its place alone: nothing of the row itself changes.
-      if (place) db.transaction((tx) => placeRow(tx, req.params.id, req.params.rowId, place));
-      return savedRow(req, req.params.id, req.params.rowId);
-    }
-    // A row locked on its own keeps its cells too.
-    assertUnlocked(row);
-    const edit = prepareRowEdit(db, user.id, req.params.id, req.params.rowId, input);
-    const snapshot = rowSnapshot(db, req.params.id, req.params.rowId);
-    const change = requestChange(req);
-    const write = () =>
-      recordChanges(db, change, () => {
-        writeRowEdit(db, user.id, req.params.id, req.params.rowId, edit);
-        if (place) placeRow(db, req.params.id, req.params.rowId, place);
-      });
-    // Through a relation, a rollup or formula of another row may read this cell (sub-items adding up in their parent),
-    // and the answer holds this row alone.
-    const has = (...types: string[]) => edit.properties.some((p) => types.includes(p.type));
-    // A row given to this one can leave another row of this database.
-    const lists = edit.properties.filter((p) => p.id in edit.values && p.config.databaseId !== req.params.id);
-    // Nor does it hold the order of the rows.
-    if (place || (has("relation") && has("rollup", "formula")) || listsOfOwnedRows(db, lists).length) write();
-    else app.liveEvents.answeredTo(req, req.params.id, write);
-    const after = rowSnapshot(db, req.params.id, req.params.rowId);
-    if (snapshot && after && !fromAutomation(req))
-      await app.automations.rowChanged({
-        databaseId: req.params.id,
-        rowId: req.params.rowId,
-        before: snapshot,
-        after,
-        operationId: change.operationId,
-      });
+    const { id: databaseId, rowId } = req.params;
+    const prepared = prepareRowChange(db, { userId: user.id, databaseId, rowId }, parseBody(updateRowInput, req.body), req.body);
+    const write = () => writeRowChange(db, prepared, requestChange(req));
+    const change = prepared.aloneInAnswer ? app.liveEvents.answeredTo(req, databaseId, write) : write();
+    if (change && !fromAutomation(req)) await app.automations.rowChanged(change);
     return savedRow(req, req.params.id, req.params.rowId);
   });
 
