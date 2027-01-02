@@ -177,7 +177,7 @@ function GalleryList({ width, info, source, rows, onRange, anchor, rowActions, g
                 <View key={"placeholder:" + offset} style={[styles.card, frame, { backgroundColor: colors.fillSecondary[scheme] }]} />
               );
             })}
-            {line.add && (
+            {line.add && rowActions.creates?.(line.group) !== false && (
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel={t("view.newPage")}

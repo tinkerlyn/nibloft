@@ -13,12 +13,13 @@ export function canConfigureProperties(selection: DatabaseSelection, schema: Dat
   return !selection.rowId && !selection.owner && !schema.database?.locked && (schema.role === "editor" || schema.role === "full");
 }
 
-/** The databases that this person can open, by title. */
+/** The databases that this person can open, by title. One of which they have some projects only is no place to choose. */
 export function* readableDatabases(tx: ReadTransaction): Task<PageFrame[]> {
   const pages = yield* tx.all<{ frame: string }>(
     `SELECT frame FROM sync_frames
        LEFT JOIN database_selections ON database_selections.key = json_array(json_extract(frame, '$.id'), NULL, NULL, NULL)
        WHERE sync_frames.key LIKE 'page:%' AND json_extract(frame, '$.kind') = 'database'
+       AND json_extract(frame, '$.partial') IS NULL
        AND (COALESCE(database_selections.fence, 0) = 0 OR database_selections.state IS NOT NULL)
        ORDER BY json_extract(frame, '$.title'), sync_frames.key`,
   );

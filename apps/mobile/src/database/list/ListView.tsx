@@ -19,7 +19,7 @@ import { rowMenu } from "../rowActions";
 import { databaseRowHeight, tableColumns } from "../table/columns";
 import { RecyclingRows } from "../table/RecyclingRows";
 import type { RendererProps } from "../table/TableView";
-import { failureKey } from "../refusals";
+import { failureText } from "../refusals";
 import { advancedCells } from "../cells/advanced/registry";
 
 export function ListView({ info, source, rows, range, anchor, onRange, groupFold, subItemFold, subItemFolded, rowActions, scale, configure }: RendererProps) {
@@ -100,7 +100,7 @@ export function ListView({ info, source, rows, range, anchor, onRange, groupFold
           const format = cellFormat(locale, dateOrder, { people: item.people, related: item.related, rollupTargets: info.rollupTargets });
           const titleProperty = properties.find((prop) => prop.type === "title");
           const titleEditing = editing?.rowId === id && editing.propertyId === titleProperty?.id;
-          const canEdit = rowActions.canEdit(id);
+          const canEdit = rowActions.canEdit(row.row);
           const titleReason = titleProperty && cellWriteReason(info, canEdit, titleProperty, row.row.title);
           const moveTo = groupBy && slot.group !== undefined ? groupMenu({ t, scheme, info, prop: groupBy, item, group: slot.group, rowActions }) : undefined;
           const menu = rowMenu(
@@ -192,7 +192,7 @@ export function ListView({ info, source, rows, range, anchor, onRange, groupFold
                             ? undefined
                             : () => {
                                 if (prop.type === "checkbox")
-                                  void rowActions.commit(id, prop, value !== true).catch((error: unknown) => Alert.alert(t(failureKey(error))));
+                                  void rowActions.commit(id, prop, value !== true).catch((error: unknown) => Alert.alert(failureText(error, t)));
                                 else setEditing({ rowId: id, propertyId: prop.id });
                               }
                         }

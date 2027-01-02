@@ -93,7 +93,8 @@ export function sameAsBrowser(frames: Frames, data: DatabaseData, about: string)
   expect(schema!.properties, about).toEqual(data.properties);
   expect([schema!.role, schema!.database], about).toEqual([data.role, { title: data.title, icon: data.icon, locked: data.locked }]);
   const { createIn, accessPropertyId, limits } = data;
-  expect(schema!.part, about).toEqual({ createIn, ...(accessPropertyId && { accessPropertyId }), ...(limits && { limits }) });
+  const rights = { createIn: createIn ?? [], ...(accessPropertyId && { accessPropertyId }), ...(limits && { limits }) };
+  expect([schema!.part, schema!.rights], about).toEqual(data.partial ? [rights, undefined] : [undefined, createIn || limits ? rights : undefined]);
   expect(
     of(frames, "view").map(({ view }) => view),
     about,

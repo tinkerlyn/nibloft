@@ -24,7 +24,7 @@ import { isPropertyCommand, PropertyChangedAgain, severalEntries } from "../data
 import { failureKey } from "../database/refusals";
 import { isViewCommand } from "../database/view-config/command";
 import { PageActions, type LifecycleResult } from "../page-actions/edits";
-import { canDuplicateRow, headerMenu, lifecycleMessages, offersPageAction, trashUnavailableMessage } from "../page-actions/model";
+import { headerMenu, lifecycleMessages, offersPageAction, trashUnavailableMessage } from "../page-actions/model";
 import { TrashView } from "../page-actions/TrashView";
 import type { MobileCatalogTrashedPage } from "../reuse/contracts";
 import { CaptureSheet } from "../capture/CaptureSheet";
@@ -131,7 +131,7 @@ import { ImportSheet, type ImportEntry } from "../import/ImportSheet";
 import { countUnfinishedImports } from "../import/native";
 import { importActions } from "../import/entries";
 import { useImports } from "../import/useImports";
-import { canEditPageTitle, canMovePage, hasDocumentBody, iconSchema, PAGE_TYPES } from "../reuse/sidebar";
+import { canDuplicateTypes, canEditPageTitle, canMovePage, hasDocumentBody, iconSchema, PAGE_TYPES } from "../reuse/sidebar";
 import { IconPickerAnchor } from "../icons/IconPicker";
 import { CustomIconImagesProvider } from "../icons/images";
 import { useCustomIconLibrary } from "../icons/useCustomIcons";
@@ -426,8 +426,6 @@ export function AppShell({ account, undecided, server, hidden, openAccount, open
   // A page or an item, as on the web: no database, nor the home page, nor what the server hasn't got yet.
   const watchable = inspectedPage && page?.kind !== "database" &&
     !replica.pending.some(({ target, type }) => target === inspectedPage && (type === "page.create" || type === "row.create")) ? inspectedPage : undefined;
-  // Of an item that the catalog doesn't list, its database decides.
-  const watchedRole = (page ?? (selected.type === "page" ? catalog.pages.get(databaseRowParent(selected, undefined) ?? "") : undefined))?.role;
   const inspectorType = page ? (page.kind === "database" ? "database" : (page.pageType ?? "document")) : item ? "document" : "destination";
   const registeredTabs = registeredInspectors.get(inspectorType);
   const discussionTab = useDiscussionInspector(
@@ -2147,9 +2145,9 @@ export function AppShell({ account, undecided, server, hidden, openAccount, open
   }
 
   const duplicatesRows = !!pageEdits && !!operations?.commands?.duplicateRow;
+  /** The database view says of which rows they may make a copy, this which types of pages can be copied. */
   function rowDuplicator(databaseId: string, row: DatabaseRow) {
-    const frame = catalog.pages.get(databaseId);
-    if (!frame || !canDuplicateRow(true, frame, row, server?.descriptor.pageTypes.creatable ?? [])) return;
+    if (!catalog.pages.has(databaseId) || !canDuplicateTypes([row], server?.descriptor.pageTypes.creatable ?? [])) return;
     return () => duplicateRow(row.id, databaseId, row.title);
   }
 
@@ -2159,6 +2157,8 @@ export function AppShell({ account, undecided, server, hidden, openAccount, open
     const frame = catalog.pages.get(target.id);
     if (!frame && documentRecovery.has(target.id)) return;
     if (frame?.kind === "database") {
+      // Of a database that they have some projects or items of, those are the places.
+      if (frame.partial) return <Text style={[styles.message, foreground]}>{t("mobileSidebar.notAvailable")}</Text>;
       const id = frame.id;
       return (
         <View style={{ flex: 1 }}>
@@ -2177,7 +2177,7 @@ export function AppShell({ account, undecided, server, hidden, openAccount, open
             viewCommands={server?.descriptor.operations.commands?.views === true}
             creatable={server?.descriptor.pageTypes.creatable}
             rowTypes={rowTypes}
-            createFile={!guest && writableParent(frame) && types.includes("file") && replica.engine
+            createFile={!guest && types.includes("file") && replica.engine
               ? (props) => void filePages.pick({ workspaceId: frame.workspaceId, databaseId: id, props })
               : undefined}
             viewId={databaseViews[id]}
@@ -2474,7 +2474,7 @@ export function AppShell({ account, undecided, server, hidden, openAccount, open
           engine={replica.engine}
           pageId={watchable}
           online={replica.canPrefetch}
-          canAdd={operations.personal.watchedViews === true && watchedRole !== undefined && watchedRole !== "viewer"}
+          canAdd={operations.personal.watchedViews === true}
         />
       )}
       {spaceSettings && (

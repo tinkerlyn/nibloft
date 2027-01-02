@@ -28,6 +28,7 @@ import { GutterBleed } from "../shell/GutterFrame";
 import type { NotSent } from "../sync";
 import { nativePageId } from "../sync/native";
 import type { DatabaseSelection, RelatedRowDraft } from "./model";
+import { making, mayChangeRow } from "./model/rights";
 import { ProjectionAction, ProjectionStatus, useProjection } from "./ProjectionAction";
 import { CopyNotice } from "./CopyNotice";
 import { offerMark, offersIn } from "./offers";
@@ -87,7 +88,7 @@ type Props = {
 );
 
 export function DatabaseRowPage(props: Props) {
-  const { identity, databaseId, rowId, online, outdated, weekStartsOn, canEdit, scoped, openFull, send, openRow } = props;
+  const { identity, databaseId, rowId, online, outdated, weekStartsOn, scoped, openFull, send, openRow } = props;
   const inset = usePageInset();
   // In a page frame the frame's gutter replaces the properties' own inset, and the scrolling content applies it.
   const framed = inset ? { paddingHorizontal: inset } : undefined;
@@ -102,7 +103,7 @@ export function DatabaseRowPage(props: Props) {
   const pages = props.openFull ? undefined : props.pages;
   // Most rows are not in the catalog: they are there through their database, whose copy on this device lists them.
   const listed = !!origin?.databaseHasRow && state?.window?.rows[0]?.row;
-  const throughDatabase = useMemo(() => (listed ? rowFrame(databaseId, pages, listed.pageType) : undefined), [listed, databaseId, pages]);
+  const throughDatabase = useMemo(() => (listed ? rowFrame(databaseId, pages, listed) : undefined), [listed, databaseId, pages]);
   // A full row whose body opens in the native editor: its title and properties stay above the editor.
   const editable = useDocumentEditable(rowId, pages, throughDatabase);
   // Its pages and web links: asked of the server, also where the database has no kind of link.
@@ -182,6 +183,7 @@ export function DatabaseRowPage(props: Props) {
     );
   }
   const { schema, rollupTargets } = window.info;
+  const canEdit = props.canEdit && mayChangeRow(schema, row.row);
   const pageType = row.row.pageType;
   const typedRow = { kind: "row", pageType };
   const pluginType = fallbackPageType(typedRow);
@@ -397,7 +399,7 @@ export function DatabaseRowPage(props: Props) {
     <View key="links" style={propertyInset}>
       <LinksSection
         pageId={rowId}
-        item={links ? { model, selection, properties: schema.properties, row: row.row, groups: links } : undefined}
+        item={links ? { model, selection, properties: schema.properties, row: row.row, groups: links, making: making(schema) } : undefined}
         links={pageLinks}
         edits={writes}
         adds={writes}
@@ -569,6 +571,7 @@ export function DatabaseRowPage(props: Props) {
           host={databaseId}
           pageId={rowId}
           title={pages?.get(part.section.databaseId)?.title}
+          partial={pages?.get(part.section.databaseId)?.partial}
           folded={part.folded}
           onFold={onFold}
           waits={!!place.waits}

@@ -103,7 +103,8 @@ export function downloadHierarchy(
       "page:" + id,
       title || frame.title.trim() || t("common.untitled"),
       symbol ?? (frame.kind === "row" ? "rectangle.split.3x1" : glyph.sfSymbol),
-      aligned ? { kind: "page", id } : undefined,
+      // Of a database that somebody has some projects of, what is kept of them is listed here. It is no place by itself.
+      aligned && !frame.partial ? { kind: "page", id } : undefined,
     );
     node.page = frame;
     pages.set(id, node);
@@ -192,7 +193,9 @@ export function downloadHierarchy(
     }
     for (const child of chain) attached.add(child);
   }
-  for (const [id, { node, parentId }] of extras) {
+  const parts = [...extras].filter(([, { node }]) => node.page!.partial);
+  for (const [id, { node, parentId }] of [...[...extras].filter(([, { node }]) => !node.page!.partial), ...parts]) {
+    if (node.page!.partial && !node.children.length) continue;
     const parent = parentId && pages.get(parentId);
     const workspaceId = node.page!.workspaceId;
     const section = parent && parent.page?.workspaceId === workspaceId ? parent : nodes.get("space:" + workspaceId);

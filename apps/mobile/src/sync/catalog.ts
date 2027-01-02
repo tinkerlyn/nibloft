@@ -1,3 +1,4 @@
+import { partlyGranted } from "../policy/copies";
 import { fenceCatalogEdits } from "../policy/pending";
 import { confirmsPersonalOrigin, documentEditsHeld, fenceCatalogDocuments, fenceDocumentsForGrantReset, personalDocumentInCatalog } from "../policy/document-access";
 import { acceptCatalogInk, invalidateInk, purgeInk, purgeSourceInk } from "../ink/sync/cache";
@@ -6,7 +7,8 @@ import { clearLibraryLinks, fenceLibraryScope, removeLibraryPage } from "../libr
 import { presentationCommandSql } from "../database/presentation/command";
 import { propertyCommandSql } from "../database/schema/definition";
 import { viewCommandSql } from "../database/view-config/command";
-import { clearDatabaseProjections, purgeDatabasePage, revokeDatabaseGrants } from "../database/model/purge";
+import { clearDatabaseProjections, clearParts, purgeDatabasePage, revokeDatabaseGrants } from "../database/model/purge";
+import { atLeast } from "../reuse/sharing";
 import { hasDocumentBody } from "../reuse/sidebar";
 import { finishSearchPurges, indexCatalogTitle, refreshLinkedDocuments, removeEntries } from "../search/indexing";
 import { lifecycleKey } from "../page-actions/commands";
@@ -415,6 +417,33 @@ export async function removeConfirmedSpace(replica: Replica, id: string, generat
   await finishFilePurges(replica);
 }
 
+/**
+ * In each catalog write, for databases of which somebody has, or edits, some projects or items only. A project that the catalog doesn't
+ * list any more, or with a lower role, changes that of its items, and only a new copy tells which those are. So does a database that
+ * they had as a whole until now. An item that the catalog lists itself ends alone.
+ */
+function* endLostParts(tx: WriteTransaction, previous: readonly MobileCatalogEntry[], current: ReadonlyMap<string, MobileCatalogEntry>): Task<void> {
+  const pages = (frames: Iterable<MobileCatalogEntry>) => [...frames].filter((frame) => frame.type === "page");
+  const now = (id: string) => pages([current.get("page:" + id)].filter((frame) => !!frame))[0];
+  const before = new Map(pages(previous).map((frame) => [frame.id, frame]));
+  const parts = new Set([...before.values(), ...pages(current.values())].flatMap((frame) => (frame.partial ? [frame.id] : [])));
+  // A part that is the whole from now on hides nothing.
+  const smaller = [...parts].some((id) => before.has(id) && (!now(id) || (!before.get(id)!.partial && now(id)!.partial)));
+  const lowered = [...before.values()].filter((frame) => {
+    if (frame.kind !== "row" || parts.has(frame.parentId ?? "")) return false;
+    const next = now(frame.id);
+    if (next) return !atLeast(next.role, frame.role);
+    // One of a database that they can open anyway can also have left the favorites or the recents.
+    const parent = now(frame.parentId ?? "");
+    return !parent || parent.partial || !atLeast(parent.role, frame.role);
+  });
+  if (!smaller && !lowered.length) return;
+  const items = new Set([...parts, ...(lowered.length ? yield* partlyGranted(tx) : [])]);
+  if (!items.size) return;
+  // An item that is still listed has its role there, and needs no new copy.
+  if (smaller || lowered.some(({ id, parentId }) => !now(id) || !items.has(parentId ?? ""))) yield* clearParts(tx, [...items]);
+}
+
 export async function replaceCatalog(
   replica: Replica,
   session: string,
@@ -496,6 +525,7 @@ export async function replaceCatalog(
       yield* purgeSourceInk(tx, frame.id);
       yield* endRowBodies(tx, now, { database: frame.id }, watermark, previousFrames);
     }
+    yield* endLostParts(tx, previousFrames, kept);
     const lostSpaces = previousFrames.flatMap((frame) => (frame.type === "space" && !kept.has(frameKey(frame)) ? [frame.id] : []));
     for (const id of lostSpaces) yield* removeSavedSearchAuthority(tx, "workspaceId", id);
     if (lost.length || lostSpaces.length) yield* fenceLibraryScope(tx);
@@ -668,6 +698,7 @@ export async function applyChanges(
       yield* purgeSourceInk(tx, frame.id);
       yield* endRowBodies(tx, now, { database: frame.id }, batch.watermark, frames);
     }
+    yield* endLostParts(tx, frames, kept);
     yield* pruneSpaceMembership(tx, session, batch.watermark.incarnation);
     yield* refreshLinkedDocuments(tx, accessChanged);
     yield* settleTrash(tx, replica, trash, now, frames);

@@ -41,7 +41,7 @@ import { RecyclingRows } from "../table/RecyclingRows";
 import type { RendererProps } from "../table/TableView";
 import type { Slot, WindowRow } from "../table/window";
 import { timelineArrows, type BarSpot, type TimelineArrow } from "./arrows";
-import { failureKey } from "../refusals";
+import { failureText } from "../refusals";
 import { barBox, RESIZABLE_BAR, timelineLayout, WIDE_BAR } from "./layout";
 
 type Props = RendererProps & {
@@ -99,7 +99,7 @@ function Timeline({
   const scale: TimelineScale = configure ? (config.timelineScale ?? "week") : localScale;
   const setScale = (next: TimelineScale) => {
     if (next === scale) return;
-    if (configure) void configure({ timelineScale: next }).catch((error: unknown) => Alert.alert(t(failureKey(error))));
+    if (configure) void configure({ timelineScale: next }).catch((error: unknown) => Alert.alert(failureText(error, t)));
     else setLocalScale(next);
   };
   const metrics = timelineLayout(width, scale, fontScale);
@@ -124,13 +124,13 @@ function Timeline({
   }, [from, px, span, today, width, titleWidth, contentWidth]);
 
   const editableDates = (rowId: string, row: WindowRow["row"]) =>
-    !!prop && prop.type === "date" && !cellWriteReason(info, rowActions.canEdit(rowId), prop, cellValue(row, prop), row.marks[prop.id]);
+    !!prop && prop.type === "date" && !cellWriteReason(info, rowActions.canEdit(row.row), prop, cellValue(row, prop), row.marks[prop.id]);
   const commitDate = (rowId: string, title: string, next: DateValue) => {
     if (!prop) return;
     void rowActions
       .commit(rowId, prop, next)
       .then(() => AccessibilityInfo.announceForAccessibility(t("mobileTimeline.moved", { title, dates: datesText(next) })))
-      .catch((error: unknown) => Alert.alert(t(failureKey(error))));
+      .catch((error: unknown) => Alert.alert(failureText(error, t)));
   };
   /** Dates in full for VoiceOver ("Monday, December 14, 2026"), shorter on screen ("Dec 14, 2026"). */
   const datesText = (value: DateValue | null | undefined, spoken = true) => {
@@ -224,7 +224,7 @@ function Timeline({
     }
     if (deps) {
       const waits = ids(row.row.values[deps.blockedBy.id]);
-      const reason = cellWriteReason(info, rowActions.canEdit(id), deps.blockedBy, waits, row.marks[deps.blockedBy.id]);
+      const reason = cellWriteReason(info, rowActions.canEdit(row.row), deps.blockedBy, waits, row.marks[deps.blockedBy.id]);
       if (!reason) {
         extra.push({
           id: "waits",
@@ -246,7 +246,7 @@ function Timeline({
                   deps.blockedBy,
                   waits.filter((w) => w !== other),
                 )
-                .catch((error: unknown) => Alert.alert(t(failureKey(error)))),
+                .catch((error: unknown) => Alert.alert(failureText(error, t))),
           });
       }
     }

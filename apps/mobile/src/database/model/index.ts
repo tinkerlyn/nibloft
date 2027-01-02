@@ -1,4 +1,4 @@
-import { visibleCommand } from "../../policy/pending";
+import { readLockedSources, visibleCommand } from "../../policy/pending";
 import { seedDocument } from "../../document/drafts";
 import { seedSurface } from "../../ink/sync/create";
 import { changeButtonForm, FormError, formPayload, type FormEdit } from "../../forms/admin/draft";
@@ -14,6 +14,8 @@ import { writeView, type ViewAction } from "../view-config/writes";
 import { type GroupAxis, type LinkChange, type RowPlace, COMPUTED_TYPES, declaredTaskColumnIds, hasOptions, holdsOne, SEVERAL_ENTRIES_MAX, valueSchema, type DatabaseProperty, type OptionInput, type PropertiesView, type PropertyConfig, type RelatedRow, type SelectOption, type SeveralEntries } from "../../reuse/database";
 import { isLinkColumn, type LinkedRow } from "../../reuse/links";
 import type { PresentationDocument } from "../../reuse/presentation";
+import { placed } from "../../reuse/rowRights";
+import { editsSomeRows, fixedCell, keptCell, making, mayWriteRow, ordersRows, rightsBeside } from "./rights";
 import { readRowProperties } from "./rowProperties";
 import { ConnectionError } from "../../connection/errors";
 import type { ReadTransaction, Replica, Task, WriteTransaction } from "../../storage";
@@ -23,7 +25,7 @@ import { reviewed, type Entry } from "../../sync/outbox";
 import type { CommandDraft, LocalEffect, NotSent, PageFrame, RowCommandWrite } from "../../sync/types";
 import { visibleReceiptTarget } from "../../sync/view";
 import { canConfigureProperties, canWriteProperties, readPropertyChoices } from "../schema/choices";
-import { EditRefused } from "../refusals";
+import { EditRefused, LinkRefused } from "../refusals";
 import {
   changedColumns,
   isPropertyCommand,
@@ -49,9 +51,9 @@ import { canWritePluginCell } from "../../plugins/registry";
 import { RatingConflict } from "../../plugins/rating/conflict";
 import { applyReciprocal, reciprocalEdits } from "./reciprocal";
 import { DatabaseReplica, frameBodies, frameKey, manualRowIds, readableProjection, rowLinks, selectionFromKey, type RefreshGuard, type ProjectionState } from "./replica";
-import { copyStateTable, readCopyRow, type CopyState } from "./copyState";
+import { copyStateTable, copyStop, readCopyRow, type CopyState } from "./copyState";
 import { LiveCopies, type LiveViewer } from "./live";
-import { countLinkedRows, LinkRefused, readLinkedRows, readLinkProblem, type Copy, type LinkAddition } from "./links";
+import { countLinkedRows, readLinkedRows, readLinkProblem, type Copy, type LinkAddition } from "./links";
 import { LinkKindsWriter } from "./structure";
 import { ViewMemberships } from "./membership";
 import { boardRelation, RelatedGroupAnswers } from "./relatedGroups";
@@ -71,7 +73,7 @@ import { DatabaseView, type RowTitle, type ViewOptions } from "./view";
 export type { DatabaseSelection, DatabaseTransport, ViewChange, ViewInfo, ViewRow, ViewWindow, CellMark, RelatedRowDraft, RowBlockers, RowArrangement, RowCreate, CellEdits } from "./types";
 export type { ShownAt, ViewOptions, ViewWork } from "./view";
 export type { CopyState, CopyStop } from "./copyState";
-export { LinkRefused } from "./links";
+export { LinkRefused } from "../refusals";
 export type { FoundItem, LinkedItem, RowName } from "./linkedItems";
 
 type Dependencies = {
@@ -90,6 +92,10 @@ type Dependencies = {
   /** UUIDv7, for what is sent at once instead of queued. */
   newId?: () => string;
 };
+
+/** How long a copy that locked edits wait for is not asked for again while the person's rights stay as they are. */
+const lockedAgain = 15 * 60_000;
+
 type WriteCheck = (tx: WriteTransaction, current: ProjectionState) => Task<void> | void;
 
 /** A cell changed between reading it and queueing an edit based on it. Read it again and retry. */
@@ -98,10 +104,6 @@ export class CellChanged extends Error {
     super("The cell changed. Read it again.");
     this.name = "CellChanged";
   }
-}
-
-function writable(schema: DatabaseSchema) {
-  return schema.role === "full" || schema.role === "editor";
 }
 
 /** `changes`: relation cells that are sent as links to add and remove. Such a cell can have grown past what a list may hold. */
@@ -270,7 +272,7 @@ export class DatabaseModel {
       }
       const frames = yield* frameBodies(tx, state.key, ["schema", frameKey("row", rowId)]);
       const schema = frames.find((entry) => entry.type === "schema");
-      const current = schema && (yield* readRowProperties(tx, schema, rowId));
+      const current = schema && (yield* readRowProperties(tx, schema, rowId, frames.find((entry) => entry.type === "row")));
       if (!current?.canChange || current.workspaceId !== workspaceId) throw new EditRefused("mobileDatabase.changedMeanwhile", "The database access changed.");
       if (!frames.some((frame) => frame.type === "row")) {
         const overlays = yield* rowCommands(tx, selection.databaseId, state, [rowId]);
@@ -478,6 +480,30 @@ export class DatabaseModel {
         if (trim && result === "current") this.cancelEvicted(await this.data.trimViewing(this.activeSelections));
       } catch {
         // This selection can retry on the next pass. It must not starve other followed pages.
+      }
+    }
+    if (allowed()) await this.refreshLocked(allowed);
+  }
+
+  /** For which rights, and when, the copy that locked edits wait for was last asked for. */
+  private readonly askedForLocked = new Map<string, { grants: string; at: number }>();
+
+  /** Somebody who doesn't open the database again would never have their locked edits sent, though they may edit its items. */
+  private async refreshLocked(allowed: () => boolean) {
+    const { now = Date.now } = this.dependencies;
+    const locked = this.replica.restoredFromBackup ? undefined : await this.replica.readSnapshot(readLockedSources);
+    for (const databaseId of locked?.databases ?? []) {
+      const { grants } = locked!;
+      const asked = this.askedForLocked.get(databaseId);
+      // An item can also move back to where they may edit it: the catalog doesn't say so.
+      if (asked?.grants === grants && Math.abs(now() - asked.at) < lockedAgain) continue;
+      this.askedForLocked.set(databaseId, { grants, at: now() });
+      try {
+        const result = await this.loadForViewing({ databaseId }, new AbortController(), allowed);
+        if (result === "superseded") this.askedForLocked.delete(databaseId);
+      } catch (error) {
+        // One that passes by itself is tried again with the next pass.
+        if (!copyStop(error)) this.askedForLocked.delete(databaseId);
       }
     }
   }
@@ -1033,17 +1059,20 @@ export class DatabaseModel {
         throw new EditRefused("mobileDatabase.propertyReadOnly", "This plugin property cannot be edited.");
       }
     }
-    const cells = cleanValues(schema.properties, values);
+    // The project of the only one they may make rows in, where none is named. Another one is refused here, and not once it is sent.
+    const row = placed({ ...making(schema), related: {} }, { values: cleanValues(schema.properties, values), links: input.links });
+    if (!row || row === "ask") throw new EditRefused("mobileDatabase.noNewRowHere", "No row can be made there.");
+    const { values: cells, links } = row;
     const draft: RowCommandWrite<"row.create">["draft"] = {
       type: "row.create",
       payload: {
-        id, databaseId: selection.databaseId, title, pageType, after, links: input.links, values: cells,
+        id, databaseId: selection.databaseId, title, pageType, after, links, values: cells,
         ...(pageType === "notebook" && this.dependencies.offlineNotebook?.() && { initialSheetId: id }),
       },
       base: {},
       dependsOn: [...new Set([...optionCommands(cells), ...(await this.replica.readSnapshot((tx) => rowsToWaitFor(tx, state, schema.properties, cells, { databaseId, id: after })))])],
     };
-    const started = startingStatus(schema.properties, cells, input.links);
+    const started = startingStatus(schema.properties, cells, links);
     return {
       draft,
       ...(started && { effect: { startingStatus: started } }),
@@ -1090,10 +1119,20 @@ export class DatabaseModel {
     const { state, schema, frame, entries, optionCommands, besideCreate } = await this.writeInputs(selection, rowId, beside);
     if (!frame && !entries.some(({ command }) => command.type === "row.create"))
       throw new EditRefused("mobileDatabase.rowGone", "The row is unavailable offline.");
+    if (place && !ordersRows(schema)) throw new EditRefused("mobileDatabase.reorderUnavailable", "Rows can't be put in order here.");
     const values = cleanValues(schema.properties, input, this.supportsLinkChanges() ? changes : undefined);
     const pluginProperties = schema.properties.filter((prop) => prop.type === "plugin" && Object.hasOwn(values, prop.id));
     if (!Object.keys(values).length && !place) throw new Error("Supply at least one cell to edit.");
     const previous = overlayRow(schema.properties, frame, entries, this.dependencies.accountId);
+    for (const { id, name } of schema.properties) {
+      if (!Object.hasOwn(values, id) || sameCell(values[id] ?? null, previous?.row.values[id] ?? null)) continue;
+      if (fixedCell(schema, id)) throw new EditRefused("mobileDatabase.propertyReadOnly", "This property cannot be edited.");
+      const beside = rightsBeside(schema);
+      const [now, next] = [linkEntries(previous?.row.values[id]), linkEntries(values[id])];
+      const project = beside?.accessPropertyId === id;
+      if ((project && next.some((entry) => !now.includes(entry) && !beside.createIn.includes(entry))) || (keptCell(schema, id) && now.length && !next.length))
+        throw new LinkRefused("error.projectNeeded", name);
+    }
     const followed = followingStatus(schema.properties, entries, previous?.row.values ?? {}, values);
     Object.assign(values, followed);
     const base: CommandDraft["base"] = {};
@@ -1198,6 +1237,8 @@ export class DatabaseModel {
       for (const { property, ids } of additions) {
         if (!ids.length) continue;
         const choices = yield* readRelationChoices(tx, selection, property.id, { ids });
+        const barred = choices?.rows.find((row) => row.barred);
+        if (barred) throw new LinkRefused(barred.barred!, property.name);
         // An empty column of a board: the server named its row to this account, and nothing else here does.
         const missing = ids.filter((id) => !choices?.rows.some((row) => row.id === id));
         const named = yield* namedInGroups(tx, selectionKey(selection), property.config.databaseId ?? "", missing);
@@ -1321,10 +1362,11 @@ export class DatabaseModel {
       if (!state) throw new EditRefused("mobileDatabase.unavailableHere", "The database is unavailable offline.");
       const bodies = yield* frameBodies(tx, key, ["schema", frameKey("row", id)]);
       const stored = bodies.find((frame): frame is DatabaseSchema => frame.type === "schema");
-      if (!stored || !writable(stored)) throw new EditRefused("mobileDatabase.readOnly", "This database does not permit edits.");
+      if (!stored || !editsSomeRows(stored)) throw new EditRefused("mobileDatabase.readOnly", "This database does not permit edits.");
       const { schema, entries: definitions } = yield* shownSchema(tx, selection.databaseId, state, stored);
       const frame = bodies.find((frame): frame is RowFrame => frame.type === "row");
       const [overlay] = yield* rowCommands(tx, selection.databaseId, state, [id]);
+      if (!mayWriteRow(stored, frame, true)) throw new EditRefused("mobileDatabase.readOnly", "This row does not permit edits.");
       let besideCreate: string | undefined;
       if (beside) {
         const [other] = yield* rowCommands(tx, selection.databaseId, state, [beside]);
@@ -1360,7 +1402,7 @@ export class DatabaseModel {
       }
       if (current.position !== state.position) {
         const [stored] = yield* frameBodies(tx, state.key, ["schema"]);
-        const live = stored?.type === "schema" && writable(stored) ? (yield* shownSchema(tx, databaseId, current, stored)).schema : undefined;
+        const live = stored?.type === "schema" && editsSomeRows(stored) ? (yield* shownSchema(tx, databaseId, current, stored)).schema : undefined;
         if (!live || !sameCell(live.properties, schema.properties))
           throw new EditRefused("mobileDatabase.changedMeanwhile", "The database properties changed.");
         if (draft.type === "row.setCells") {
@@ -1369,6 +1411,8 @@ export class DatabaseModel {
           if (frame?.type !== "row" && !overlay?.entries.some((entry) => entry.command.type === "row.create" && pending(entry))) {
             throw new EditRefused("mobileDatabase.rowGone", "The row is unavailable offline.");
           }
+          if (stored?.type !== "schema" || !mayWriteRow(stored, frame?.type === "row" ? frame : undefined, true))
+            throw new EditRefused("mobileDatabase.changedMeanwhile", "The database access changed.");
         }
       }
       for (const check of checks) {

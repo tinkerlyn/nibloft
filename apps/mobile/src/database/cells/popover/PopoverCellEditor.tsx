@@ -6,7 +6,7 @@ import { intlLocale, type CellValue, type DatabaseProperty, type DateValue, type
 import { nativePageId } from "../../../sync/native";
 import type { RelatedRowDraft } from "../../model";
 import { choiceNames, normalizeChoice, relationWindowSize } from "../../model/relationChoices";
-import { failureKey } from "../../refusals";
+import { failureText } from "../../refusals";
 import { refusalText } from "../../links/kinds";
 import { AdvancedCellContext } from "../advanced/context";
 import { dateDraft, dateValue } from "../advanced/date";
@@ -27,6 +27,7 @@ type Props = {
   prop: DatabaseProperty;
   value: CellValue;
   format: CellFormat;
+  rowId?: string;
   rowTitle?: string;
   editorRef?: Ref<PopoverEditorHandle>;
   commit: (value: CellValue, relatedRows?: readonly RelatedRowDraft[], live?: undefined, links?: LinkChange) => Promise<void>;
@@ -48,11 +49,11 @@ const ids = (value: CellValue) =>
  * Date, select, status, multi-select, person and relation cells. Like the web, every change is written
  * at once and closing the popover is the only way to finish; there is no Save or Cancel.
  */
-export function PopoverCellEditor({ prop, value, format, rowTitle, editorRef, commit, cancel, retainDraft, createOption, offers, children }: Props) {
+export function PopoverCellEditor({ prop, value, format, rowId, rowTitle, editorRef, commit, cancel, retainDraft, createOption, offers, children }: Props) {
   const { scheme, t, locale } = useAccountPresentation();
   const { account } = useAccountPreferences();
   const context = useContext(AdvancedCellContext);
-  const people = usePersonDirectory(prop.type === "person");
+  const people = usePersonDirectory(prop.type === "person", rowId);
   // The value the popover shows: the last write, until the replica delivers a newer one.
   const [current, setCurrent] = useState(value);
   const written = useRef<CellValue | undefined>(undefined);
@@ -150,6 +151,7 @@ export function PopoverCellEditor({ prop, value, format, rowTitle, editorRef, co
         ...choiceNames(row, untitled),
         selected: selected.includes(row.id),
         symbol: "doc.text",
+        disabled: existing?.kept && selected.includes(row.id),
       }));
       const others: PopoverListItem[] = (choices?.rows ?? [])
         .filter((row) => !selected.includes(row.id))
@@ -158,8 +160,8 @@ export function PopoverCellEditor({ prop, value, format, rowTitle, editorRef, co
           ...choiceNames(row, untitled),
           selected: false,
           symbol: "doc.text",
-          disabled: full,
-          hint: full ? t("mobileDatabase.choiceLimit") : undefined,
+          disabled: full || !!row.barred,
+          hint: full ? t("mobileDatabase.choiceLimit") : row.barred && t(row.barred, { name: prop.name }),
         }));
       const canCreate =
         !!choices?.canCreate &&
@@ -207,7 +209,7 @@ export function PopoverCellEditor({ prop, value, format, rowTitle, editorRef, co
       const id = await createOption(name, option);
       if (id) await take(id);
     } catch (error) {
-      Alert.alert(t(failureKey(error)));
+      Alert.alert(failureText(error, t));
     }
   }
 

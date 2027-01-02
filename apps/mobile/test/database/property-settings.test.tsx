@@ -235,7 +235,7 @@ async function sheet(
   const commands = async () => (await local.replica.readSnapshot((tx) => readOutbox(tx))).map(({ command }) => command);
   /** Waits for the one command there is to look like this. */
   const queues = (expected: object) => act(async () => vi.waitFor(async () => expect((await commands()).at(-1)).toMatchObject(expected), 5_000));
-  return { ...local, projection, render, unmount, commands, queues, send, close, openRow, visibility };
+  return { ...local, info, projection, render, unmount, commands, queues, send, close, openRow, visibility };
 }
 const label = (entry: DatabaseProperty) => `${entry.name}, ${t(`type.${entry.type}`)}`;
 
@@ -836,7 +836,7 @@ describe("what options are offered for", () => {
 
   it("isn't there for whoever can't edit the columns", async () => {
     const s = await sheet([area(option("ui", by("urgent", "true"))), urgent], [], "area");
-    await s.render({ canEditCells: false });
+    await s.render({ schema: { ...s.info.schema, role: "viewer" } });
     expect(native.elements.size).toBe(0);
   });
 });

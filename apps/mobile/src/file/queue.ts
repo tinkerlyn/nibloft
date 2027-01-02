@@ -15,7 +15,7 @@ import {
   fileFailure,
   fileFields,
   fileReceipt,
-  writableParent,
+  fileRow,
   type Destination,
   type FileFailure,
   type FileIntent,
@@ -102,7 +102,7 @@ export function* fileDestinationWritable(tx: ReadTransaction, destination: Desti
   const frame = JSON.parse(row.frame) as PageFrame | SpaceFrame;
   if (!parent) return frame.type === "space" && frame.id === destination.workspaceId && (frame.role === "owner" || frame.role === "editor");
   if (frame.type !== "page" || frame.id !== parent) return false;
-  return frame.workspaceId === destination.workspaceId && writableParent(frame) && (frame.kind === "database") === !!destination.databaseId;
+  return yield* canCreatePage(tx, { workspaceId: destination.workspaceId, parentId: parent }, fileRow(destination));
 }
 
 function observation({ watermark }: CatalogState) {
@@ -286,7 +286,7 @@ export class FilePageQueue {
           );
           if ((!current || current.reset) ||
             denied.length ||
-            !(yield* canCreatePage(tx, { workspaceId: destination.workspaceId, parentId: destination.databaseId ?? destination.parentId }, !!destination.databaseId))) {
+            !(yield* canCreatePage(tx, { workspaceId: destination.workspaceId, parentId: destination.databaseId ?? destination.parentId }, fileRow(destination)))) {
             throw new ConnectionError("forbidden");
           }
           const permitted = yield* fileDeadlineCheck(tx, replica, destination, current.session);

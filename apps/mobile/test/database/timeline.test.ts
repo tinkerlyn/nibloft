@@ -73,7 +73,7 @@ describe("timeline rows", () => {
   });
 
   it("offers “Add a sub-item” in a row's menu when sub-items are on and rows can be created", () => {
-    const info = { schema: { properties: [title, parent, children] }, canCreate: true, canEditCells: true } as unknown as ViewInfo;
+    const info = { schema: { role: "editor", properties: [title, parent, children] }, canCreate: true, canEditCells: true } as unknown as ViewInfo;
     const viewRow = { row: { id: "r", title: "R", values: {} } as unknown as DatabaseRow, marks: {}, depth: 0, childCount: 0, context: false } as ViewRow;
     const added: string[] = [];
     const actions = {
@@ -88,7 +88,7 @@ describe("timeline rows", () => {
     expect(JSON.parse(menu.menu).map((item: { id: string }) => item.id)).toContain("subItem");
     menu.run("subItem");
     expect(added).toEqual(["r"]);
-    const off = { ...info, schema: { properties: [title] } } as unknown as ViewInfo;
+    const off = { ...info, schema: { role: "editor", properties: [title] } } as unknown as ViewInfo;
     expect(JSON.parse(rowMenu(t, off, viewRow, actions).menu).map((item: { id: string }) => item.id)).not.toContain("subItem");
   });
 });

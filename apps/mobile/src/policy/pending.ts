@@ -4,6 +4,7 @@ import type { ReadTransaction, Replica, Task, WriteTransaction } from "../storag
 import { resetStream } from "../storage/base/cursors";
 import { guardCommit, storageTransaction } from "../storage/transaction";
 import type { JournalCommand, LocalEffect } from "../sync/types";
+import { noCopyRights, readCopyRights, type CopyRights, type NewRow } from "./copies";
 import { devicePolicyCheck, fileDeadlineSalvage, workspacePluginCheck } from "./file-access";
 import { readTimerDestination, timerDestinationGranted } from "../plugins/timer/tracking/destination";
 
@@ -69,7 +70,7 @@ export function* holdEdit(tx: WriteTransaction, kind: EditKind, id: string, held
 type Page = Extract<MobileCatalogEntry, { type: "page" }>;
 type Space = Extract<MobileCatalogEntry, { type: "space" }>;
 type Role = "viewer" | "commenter" | "editor" | "full";
-type Requirement = { page: string; role: Role; database?: string } | { space: string };
+type Requirement = { page: string; role: Role; database?: string } | { makes: NewRow } | { copies: string; database: string } | { space: string };
 type Edit = { id: string; command: JournalCommand; effect: LocalEffect; state: string; reason?: string | null };
 
 function timerDatabase(command: JournalCommand) {
@@ -125,6 +126,7 @@ function requirements({ command, effect }: Edit, pages: ReadonlyMap<string, Page
     case "page.setCover":
       return [page(command.payload.id)];
     case "row.create":
+      return [{ makes: command.payload }];
     case "property.create":
     case "property.update":
     case "property.setMeaning":
@@ -139,7 +141,7 @@ function requirements({ command, effect }: Edit, pages: ReadonlyMap<string, Page
           : []),
       ];
     case "row.duplicate":
-      return [page(command.payload.databaseId), page(command.payload.id, "viewer", command.payload.databaseId)];
+      return [{ copies: command.payload.id, database: command.payload.databaseId }, page(command.payload.id, "viewer", command.payload.databaseId)];
     case "row.setCells":
       return [
         page(command.payload.id, "editor", command.payload.databaseId),
@@ -173,7 +175,7 @@ function requirements({ command, effect }: Edit, pages: ReadonlyMap<string, Page
     case "comment.delete":
     case "comment.resolve":
     case "comment.react":
-      return effect.personal ? [page(effect.personal.pageId, "commenter")] : [];
+      return effect.personal ? [page(effect.personal.pageId, "commenter", pages.has(effect.personal.pageId) ? undefined : effect.personal.source)] : [];
     case "favorite.add":
     case "favorite.remove":
       return [page(command.payload.id, "viewer")];
@@ -184,7 +186,7 @@ function requirements({ command, effect }: Edit, pages: ReadonlyMap<string, Page
     case "button.press":
     case "form.submit": {
       const { source } = command.payload;
-      return source.kind === "block" ? [page(source.pageId)] : [page(source.databaseId), page(source.rowId, "editor", source.databaseId)];
+      return source.kind === "block" ? [page(source.pageId)] : [page(source.databaseId, "viewer"), page(source.rowId, "editor", source.databaseId)];
     }
     case "automation.run":
     case "automation.pause":
@@ -198,7 +200,7 @@ function requirements({ command, effect }: Edit, pages: ReadonlyMap<string, Page
   }
 }
 
-function authority(frames: readonly MobileCatalogEntry[], edits: readonly Edit[], verifiedRows?: ReadonlyMap<string, Role>) {
+function authority(frames: readonly MobileCatalogEntry[], edits: readonly Edit[], copies: CopyRights = noCopyRights, verifiedRows?: ReadonlyMap<string, Role>) {
   const pages = new Map<string, Page>();
   const spaces = new Map<string, Space>();
   const trash = new Map<string, string>();
@@ -233,6 +235,20 @@ function authority(frames: readonly MobileCatalogEntry[], edits: readonly Edit[]
         if (allowed) confirmed.add("space:" + need.space);
         continue;
       }
+      if ("makes" in need || "copies" in need) {
+        const databaseId = "makes" in need ? need.makes.databaseId : need.database;
+        const source = pages.get(databaseId);
+        const allowed =
+          !!source && (roles[source.role] >= roles.editor || ("makes" in need ? copies.makes(need.makes) === true : copies.copies(need.copies, databaseId)));
+        if (source) {
+          if (spaces.has(source.workspaceId)) scopes.add(source.workspaceId);
+          confirmed.add("source:" + databaseId);
+        }
+        granted &&= allowed;
+        denied ||= !!source && !allowed;
+        if (allowed) confirmed.add("page:" + databaseId);
+        continue;
+      }
       const frame = pages.get(need.page);
       const source = need.database ? pages.get(need.database) : undefined;
       const id = frame?.workspaceId ?? trash.get(need.page) ?? source?.workspaceId;
@@ -257,7 +273,9 @@ function authority(frames: readonly MobileCatalogEntry[], edits: readonly Edit[]
         // The server lists an item in Trash only for a workspace member with full page access.
         if (allowTrash) confirmed.add("page:" + need.page);
         else granted = false;
-      } else if (source && roles[source.role] < roles[need.role]) {
+      } else if (source && roles[source.role] < roles[need.role] && roles[copies.role(need.page, source.id) ?? "viewer"] >= roles[need.role]) {
+        confirmed.add("page:" + need.page);
+      } else if (source && roles[source.role] < roles[need.role] && !creates.has(need.page)) {
         // A visible database with a downgraded grant is no evidence that one of its
         // uncatalogued rows is editable. Only a fresh proof of the row can restore it.
         granted = false;
@@ -348,6 +366,14 @@ function* fileCellTargets(tx: ReadTransaction) {
   );
 }
 
+function* pendingCopyRights(tx: ReadTransaction, edits: readonly Edit[], files: readonly { row_id: string }[] = [], ink: readonly { id: string }[] = []) {
+  const rows = edits.flatMap(({ command: { payload }, effect }) => {
+    const { id, source } = (payload ?? {}) as { id?: string; source?: { rowId?: string } };
+    return [id, source?.rowId, effect.personal?.source && effect.personal.pageId].filter((row) => row !== undefined);
+  });
+  return yield* readCopyRights(tx, [...rows, ...files.map(({ row_id }) => row_id), ...ink.map(({ id }) => id)]);
+}
+
 function lostGrant(previous: { confirmed: ReadonlySet<string> }, current: { granted: boolean; denied: boolean; confirmed: ReadonlySet<string> }) {
   return current.denied || (!current.granted && [...previous.confirmed].some((grant) => !current.confirmed.has(grant)));
 }
@@ -366,8 +392,9 @@ export function* fenceCatalogEdits(tx: WriteTransaction, before: readonly Mobile
   const files = yield* fileCellTargets(tx);
   const ink = yield* pendingInkPages(tx);
   if (!edits.length && !captures.length && !files.length && !ink.length) return;
-  const old = authority(before, edits);
-  const current = authority(after, edits);
+  const copies = yield* pendingCopyRights(tx, edits, files, ink);
+  const old = authority(before, edits, copies);
+  const current = authority(after, edits, copies);
   for (const edit of edits) {
     const access = current.command(edit);
     if (lostGrant(old.command(edit), access)) yield* holdEdit(tx, "command", edit.id);
@@ -391,6 +418,13 @@ export function* fenceCatalogEdits(tx: WriteTransaction, before: readonly Mobile
   }
 }
 
+/** While an item couldn't be opened, its comments were answered with "not found". A comment that is no longer held asks for them anew. */
+function* findComments(tx: WriteTransaction, { id, command, effect, state }: Edit) {
+  if (state === "queued" && command.type.startsWith("comment.") && effect.personal?.source && !(yield* editHeld(tx, "command", id))) {
+    yield* tx.run({ table: "personal_comment_pages" }, "UPDATE personal_comment_pages SET unavailable = 0 WHERE page_id = ? AND unavailable = 1", [effect.personal.pageId]);
+  }
+}
+
 /** No unlock from an offline timer, cached frames, or an account policy read alone. */
 export function* reconcilePendingEdits(
   tx: WriteTransaction,
@@ -408,7 +442,7 @@ export function* reconcilePendingEdits(
   const files = yield* fileCellTargets(tx);
   if (!edits.length && !ink.length && !captures.length && !files.length) return;
   const frames = (yield* tx.all<{ frame: string }>("SELECT frame FROM sync_frames")).map(({ frame }) => JSON.parse(frame) as MobileCatalogEntry);
-  const access = authority(frames, edits, verifiedRows);
+  const access = authority(frames, edits, yield* pendingCopyRights(tx, edits, files, ink), verifiedRows);
   const check = yield* devicePolicyCheck(tx, replica, session, false);
   const renewed = yield* devicePolicyCheck(tx, replica, session, true);
   const timerAllowed = yield* timerWorkspaceAccess(tx, frames, replica, session);
@@ -423,6 +457,7 @@ export function* reconcilePendingEdits(
     if (unsupportedTimerDestination || !timerAllowed(edit.command)) grant.denied = true;
     // A link can be refused for its other end, on a page that this person still edits: they are told of it.
     yield* reconcile("command", edit.id, grant, accessRefusals.has(edit.reason ?? "") && !isLinkCommand(edit.command));
+    yield* findComments(tx, edit);
   }
   for (const { id, destination_id } of captures) {
     yield* reconcile("capture", id, access.capture(destination_id));
@@ -437,11 +472,63 @@ export function* reconcilePendingEdits(
   }
 }
 
+/**
+ * A change of access clears the copies, and a catalog that lists a database for reading only can't tell which of its rows may be
+ * edited: the edits of them wait until the copy is here again. It was fetched under the catalog of now, so it is as good as a frame.
+ */
+export function* releaseCopiedEdits(tx: WriteTransaction, replica: Replica, session: string, databaseId: string) {
+  if (!(yield* supportsPendingEdits(tx)) || !(yield* readPendingEditHolds(tx)).length) return;
+  const edits = yield* readEdits(tx);
+  const files = (yield* fileCellTargets(tx)).filter((file) => file.database_id === databaseId);
+  const ink = (yield* pendingInkPages(tx)).filter(({ database }) => database === databaseId);
+  const frames = (yield* tx.all<{ frame: string }>("SELECT frame FROM sync_frames")).map(({ frame }) => JSON.parse(frame) as MobileCatalogEntry);
+  const access = authority(frames, edits, yield* pendingCopyRights(tx, edits, files, ink));
+  const renewed = yield* devicePolicyCheck(tx, replica, session, true);
+  function* release(kind: EditKind, id: string, { granted, denied, scopes }: ReturnType<typeof access.ink>) {
+    if (granted && !denied && renewed(scopes)) yield* holdEdit(tx, kind, id, false);
+  }
+  for (const edit of edits) {
+    const { databaseId: target, source } = (edit.command.payload ?? {}) as { databaseId?: string; source?: { databaseId?: string } };
+    if ((target ?? source?.databaseId ?? edit.effect.personal?.source ?? edit.effect.linkDatabase) !== databaseId) continue;
+    yield* release("command", edit.id, access.command(edit));
+    yield* findComments(tx, edit);
+  }
+  for (const { id, row_id, workspace_id } of files) {
+    const grant = access.fileCell(row_id, databaseId);
+    yield* release("file-cell", id, { ...grant, scopes: workspace_id ? [...grant.scopes, workspace_id] : grant.scopes });
+  }
+  for (const { id, surface } of ink) yield* release("ink", id, access.ink(id, !!surface, databaseId));
+}
+
+/**
+ * The databases that locked edits wait for, and what the catalog says of somebody's rights around them. Where they edit some rows only,
+ * nothing but the copy of the database can tell whether the edits may go out (`releaseCopiedEdits`).
+ */
+export function* readLockedSources(tx: ReadTransaction): Task<{ databases: string[]; grants: string } | undefined> {
+  if (!(yield* supportsPendingEdits(tx)) || !(yield* readPendingEditHolds(tx)).length) return;
+  const databases = yield* tx.all<{ id: string }>(
+    `SELECT DISTINCT held.id FROM (
+       SELECT coalesce(command->>'$.payload.databaseId', command->>'$.payload.source.databaseId', effect->>'$.personal.source') AS id
+         FROM sync_outbox WHERE state <> 'applied' AND NOT (${visibleCommand})
+       UNION ALL SELECT database_id FROM database_file_uploads WHERE ${unappliedFileCell} AND NOT (${visibleFileCell("database_file_uploads")})
+       UNION ALL SELECT database_id FROM database_file_changes WHERE NOT (${visibleFileChange})
+       UNION ALL SELECT database_id FROM ink_sources WHERE NOT (${visibleInk("ink_sources.page_id")})
+     ) held JOIN sync_frames f ON f.key = 'page:' || held.id AND f.frame->>'kind' = 'database' AND f.frame->>'role' NOT IN ('editor', 'full')`,
+  );
+  if (!databases.length) return;
+  const rows = yield* tx.all<{ id: string; role: string }>(
+    "SELECT frame->>'id' AS id, frame->>'role' AS role FROM sync_frames WHERE frame->>'kind' = 'row' AND frame->>'role' <> 'viewer' ORDER BY id",
+  );
+  // Who may change no row by a share of its own, or of its project, learns nothing from a copy.
+  return rows.length ? { databases: databases.map(({ id }) => id), grants: JSON.stringify(rows.map(({ id, role }) => [id, role])) } : undefined;
+}
+
 export function* commandDeadlineChecks(tx: ReadTransaction, replica: Replica, session: string, batch: readonly Edit[], replay: boolean) {
   const check = yield* devicePolicyCheck(tx, replica, session, replay);
   if (!batch.length) return (_id: string) => true;
   const frames = (yield* tx.all<{ frame: string }>("SELECT frame FROM sync_frames")).map(({ frame }) => JSON.parse(frame) as MobileCatalogEntry);
-  const access = authority(frames, yield* readEdits(tx));
+  const edits = yield* readEdits(tx);
+  const access = authority(frames, edits, yield* pendingCopyRights(tx, edits));
   const grants = new Map(batch.map((entry) => [entry.id, access.command(entry)]));
   const timerAllowed = yield* timerWorkspaceAccess(tx, frames, replica, session);
   const commands = new Map(batch.map(({ id, command }) => [id, command]));

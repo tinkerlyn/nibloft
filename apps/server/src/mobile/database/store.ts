@@ -59,6 +59,8 @@ type Revisions = {
   layout?: string;
   /** Of the databases that sections of the page of an item show, those that are open to them. */
   sections?: string;
+  /** What `RowRights.grants` said: which rows they may change can differ without a change to any. */
+  rights?: string;
 };
 
 /** Of what a device has. Raised when frames change their form: every device then loads its copies again completely. */
@@ -233,7 +235,7 @@ export function createDatabaseStore(db: Db, secret: string, options: StoreOption
     tx: DbLike,
     userId: string,
     selection: DatabaseSelection,
-    { role }: Pick<Scope, "role">,
+    { role, rights }: Pick<SelectionAccess, "role" | "rights">,
     permissions: Checkpoint["permissions"],
     position: ReturnType<typeof versions.position>,
   ): Revisions {
@@ -245,6 +247,7 @@ export function createDatabaseStore(db: Db, secret: string, options: StoreOption
       plugins: position.plugins,
       ...(selection.rowId && { layout: createHash("sha256").update(JSON.stringify(selectionLayout(tx, userId, selection, role))).digest("base64url") }),
       ...(sections.length && { sections: sections.join() }),
+      ...(rights && { rights: rights.grants }),
     };
   }
 
@@ -376,7 +379,8 @@ export function createDatabaseStore(db: Db, secret: string, options: StoreOption
       candidate?.journal === details.journal &&
       canSlice(selection, candidate) &&
       candidate.revisions.people === position.people &&
-      candidate.revisions.plugins === position.plugins
+      candidate.revisions.plugins === position.plugins &&
+      candidate.revisions.rights === scope.rights?.grants
         ? projectDelta(tx, principal.user.id, selection, scope, key, details, Object.keys(candidate.revisions.dependencies), now, candidate.digestAt)
         : undefined;
     let projection: Projection | undefined = slice?.projection;
@@ -563,8 +567,8 @@ export function createDatabaseStore(db: Db, secret: string, options: StoreOption
         if (canSlice(selection, saved)) return false;
         if (saved.evaluatorRevision !== DATABASE_EVALUATOR_REVISION || saved.locale !== currentLocale()) return false;
         if (saved.timeZone !== new Intl.DateTimeFormat().resolvedOptions().timeZone) return false;
-        const { people, plugins, layout, sections, dependencies } = saved.revisions;
-        if (live.people !== people || live.plugins !== plugins || live.layout !== layout || live.sections !== sections) return false;
+        const { people, plugins, layout, sections, rights, dependencies } = saved.revisions;
+        if (live.people !== people || live.plugins !== plugins || live.layout !== layout || live.sections !== sections || live.rights !== rights) return false;
         const databases = [...new Set([selection.databaseId, ...Object.keys(dependencies)])];
         const events = journal.since(saved.journal, databases);
         if (!events?.length || events.some(({ databaseId, rowId }) => rowId === null || canRead.row(databaseId, rowId))) return false;

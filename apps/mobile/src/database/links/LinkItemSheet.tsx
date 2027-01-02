@@ -12,7 +12,7 @@ import { nativePageId } from "../../sync/native";
 import { statusMark } from "../statusMark";
 import { ChoiceField, Field, Note, styles, type OpenPicker } from "../view-config/controls";
 import { relatedRowsOf, useRelatedRows } from "../view-config/relatedRows";
-import { linkItem, linkNewItem, type LinkedItem } from "./actions";
+import { linkItem, linkNewItem, projectBeside, type LinkedItem } from "./actions";
 import { PickingSheet } from "./PickingSheet";
 import { consequence, itemName, linkSymbols, movesOthers, refusalText } from "./kinds";
 
@@ -129,7 +129,8 @@ function Target({
   const moves = movesOthers(group);
   // What Return takes. Never a row that would leave another item for this one: that takes a choice of its own. Nor is a key
   // made the title of a new item, also not that of an item linked already.
-  let usual: string | undefined = full ? undefined : newItem;
+  const creates = !!projectBeside(item);
+  let usual: string | undefined = full || !creates ? undefined : newItem;
   if (!title || linked.some(hasKey) || (moves && keyed)) usual = undefined;
   else if (!moves && rows.length) usual = (keyed ?? rows[0]!).id;
 
@@ -242,7 +243,7 @@ function Target({
         }
       />
       {/* Under the rows that scroll, not after the last of them: always in sight. */}
-      {!full && (
+      {!full && creates && (
         <Pressable
           accessibilityRole="button"
           accessibilityState={{ disabled: busy }}

@@ -568,6 +568,17 @@ it("opens a task's page at its block, or at its rank when the block has no ID", 
   expect(native.screens.reader).toMatchObject({ pageId: "note", place: { task: 4 } });
 });
 
+it("says that a database isn't available where somebody has a part of it, and nothing of what it is", async () => {
+  const database = (id: string, more: object) => ({ ...page(id), kind: "database" as const, role: "viewer" as const, ...more });
+  const { restore } = await mount([space(), database("part", { partial: true }), database("whole", {})]);
+  native.drawn = new Map();
+  const texts = () => [...native.drawn!.values()].map(({ text }) => text);
+  await restore("part");
+  expect(texts()).toContain(t("mobileSidebar.notAvailable"));
+  await restore("whole");
+  expect(texts()).not.toContain(t("mobileSidebar.notAvailable"));
+});
+
 it("opens a database row's page at the block of a search result", async () => {
   const row = { ...page("row", "a"), kind: "row" as const, parentId: "db" };
   const { event } = await mount([space("a"), member, { ...page("db", "a"), kind: "database" as const }, row], true);

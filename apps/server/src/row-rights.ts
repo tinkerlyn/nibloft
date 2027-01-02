@@ -5,7 +5,7 @@ import type { DbLike } from "./db/index.js";
 import { pages } from "./db/schema.js";
 import { HttpError, notFound } from "./http.js";
 import { getPageMeta, type PageMeta } from "./pages.js";
-import { accessColumnOf, databaseAccess, getPageRole, partialDatabases, requirePageRole, type DatabaseAccess } from "./permissions.js";
+import { accessColumnOf, databaseAccess, getPageRole, partialDatabases, projectsToMakeIn, requirePageRole, type DatabaseAccess, type WholeAccess } from "./permissions.js";
 
 /**
  * Writing with rights on some rows of a database: as an editor of a project, and not of the database its items are in. See
@@ -236,6 +236,30 @@ export function cellLimits(db: DbLike, userId: string, databaseId: string, prope
   const ids = (list: DatabaseProperty[]) => list.map(({ id }) => id);
   const limits: CellLimits = { ...(fixed.length && { fixed: ids(fixed) }), ...(kept.length && { kept: ids(kept) }), ...(scope && { readers: true as const }) };
   return { limits };
+}
+
+/** What somebody may write beside their role on what they are sent: some rows of a database they may only read, or one row of it. */
+export interface RowRights {
+  createIn: string[];
+  accessPropertyId?: string;
+  /** The rows on which they have more than on the whole. */
+  more?: ReadonlyMap<string, PageRole>;
+  /** Another text when a share of theirs changes what they may write. */
+  grants: string;
+}
+
+/** For the copy on a device, as the browser is told with the same rows. `row`: the copy is of this row alone. */
+export function rowRightsOf(db: DbLike, userId: string, databaseId: string, whole: WholeAccess | null, row?: { role: PageRole }): RowRights | undefined {
+  if (!partialDatabases.on) return undefined;
+  const accessPropertyId = accessColumnOf(db, databaseId) ?? undefined;
+  if (row) {
+    if (!atLeast(row.role, "editor") || atLeast(getPageRole(db, userId, databaseId), "editor")) return undefined;
+    const createIn = accessPropertyId ? [...projectsToMakeIn(db, userId, databaseId)] : [];
+    return { createIn, ...(createIn.length && { accessPropertyId }), grants: createIn.join() };
+  }
+  if (!whole || !accessPropertyId || whole.createIn === "anywhere") return undefined;
+  const createIn = [...whole.createIn];
+  return { createIn, ...(createIn.length && { accessPropertyId }), more: whole.more, grants: whole.grants };
 }
 
 /** The key of a project is in the key of each of its items. */

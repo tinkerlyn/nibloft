@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { linkItem, linkNewItem, unlinkItem, type LinkedItem } from "../../src/database/links/actions";
 import { linkChange } from "../../src/database/cells/advanced/registry";
 import type { LinkRefused } from "../../src/database/model";
+import { making } from "../../src/database/model/rights";
 import { offeredRows } from "../../src/database/model/filterRows";
 import { Viewport } from "../../src/database/table/window";
 import { BLOCKED_FILTER_ID, searchableRow, type CellValue, type DatabaseProperty, type DatabaseViewInfo, type MobileDatabaseFrame } from "../../src/reuse/database";
@@ -77,7 +78,7 @@ async function open(rows: Rows, columns = properties, config: DatabaseViewInfo["
   };
   const item = async (id: string): Promise<LinkedItem> => {
     const { info, rows, links } = await page(id);
-    return { model, selection, properties: info.schema.properties, row: rows[0]!.row, groups: links! };
+    return { model, selection, properties: info.schema.properties, row: rows[0]!.row, groups: links!, making: making(info.schema) };
   };
   /** The kinds that have a row, each with its rows. */
   const groups = async (id: string) =>

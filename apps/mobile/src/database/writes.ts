@@ -1,7 +1,8 @@
-import type { CellValue, DatabaseProperty, LinkChange, RowPlace } from "../reuse/database";
+import type { CellValue, DatabaseProperty, DatabaseRow, LinkChange, RowPlace } from "../reuse/database";
 import { advancedCells, scopedCellReason } from "./cells/advanced/registry";
 import { cellWriteReason, createReason, writeReason } from "./cells/core/value";
 import { rowDefaults } from "./defaults";
+import { withProject, type AskProject } from "./newRow";
 import type { DatabaseModel, DatabaseSelection, RelatedRowDraft, RowCreate, ViewInfo } from "./model";
 import type { NewOption } from "./offers";
 import type { PageFrame } from "../sync/types";
@@ -67,7 +68,7 @@ export async function commitRowMove(
   { rowId, writes = [], place }: RowMove,
 ) {
   // The order belongs to the database: a row that is locked itself can still be put elsewhere in it.
-  if (place && writeReason(info)) throw new EditRefused("mobileDatabase.reorderUnavailable", "Rows can't be put in order here.");
+  if (place && !info.canReorder) throw new EditRefused("mobileDatabase.reorderUnavailable", "Rows can't be put in order here.");
   for (const { prop, previous } of writes) {
     const reason =
       prop.type === "plugin" ? writeReason(info, canEdit) : (scopedCellReason(prop.type, !!selection.rowId) ?? cellWriteReason(info, canEdit, prop, previous));
@@ -102,6 +103,8 @@ export async function createDatabaseRow(
     plugins,
     pageType,
     values,
+    ask,
+    near,
   }: {
     after?: string;
     group?: string;
@@ -110,18 +113,18 @@ export async function createDatabaseRow(
     pageType?: RowCreate["pageType"];
     /** Values over the view's defaults: a calendar's new row takes the day it was added on, as on the web. */
     values?: Record<string, CellValue>;
+    /** Asks for the project of somebody who may make rows in some only. */
+    ask?: AskProject;
+    /** The row it goes below. */
+    near?: DatabaseRow;
   } = {},
 ) {
   if (createReason(info)) return;
-  const id = makeId();
   const defaults = rowDefaults(info, accountId, weekStartsOn, group, plugins, lane);
-  await model.createRow(selection, {
-    id,
-    ...defaults,
-    ...(values && { values: { ...defaults.values, ...values } }),
-    after,
-    pageType: pageType ?? defaults.pageType,
-  });
+  const draft = await withProject(info, { ...defaults, ...(values && { values: { ...defaults.values, ...values } }) }, ask, near);
+  if (!draft) return;
+  const id = makeId();
+  await model.createRow(selection, { id, ...draft, after, pageType: pageType ?? draft.pageType });
   return id;
 }
 

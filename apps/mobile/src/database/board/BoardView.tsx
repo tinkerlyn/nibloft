@@ -37,7 +37,7 @@ import { BoardCard, CardFace, CardPlaceholder, cardStyles, type CardMove } from 
 import { boardColumnWidth, columnAt, columnGap, columnRange, columnUnder, edgeScroll, gapAt, laneBatch, neighbour } from "./layout";
 import { placeAmong, recount, useMoved, withMoved, type Moved } from "../drag/moved";
 import { frameOf, Lifted, useDrag } from "../drag/useDrag";
-import { failureKey } from "../refusals";
+import { failureText } from "../refusals";
 import { ALL_ROWS, type KeyedSnapshot, type KeyedWindows } from "../windows/keyed";
 
 export type BoardProps = {
@@ -222,7 +222,7 @@ function Board({
   const cellKey = ({ column, lane }: Spot) => (lane === undefined ? column : boardCellKey(lane, column));
   const [sortedDrop, saySorted] = useSortedDrop(sorts);
   const announce = (text: string) => AccessibilityInfo.announceForAccessibility(text);
-  const failed = (error: unknown) => Alert.alert(t(failureKey(error)));
+  const failed = (error: unknown) => Alert.alert(failureText(error, t));
 
   function save(patch: ViewConfig) {
     if (configure) void configure(patch).catch(failed);
@@ -249,7 +249,7 @@ function Board({
 
   function moveReason(item: WindowRow) {
     if (!movable || !group) return t("mobileDatabase.readOnly");
-    const canEdit = rowActions.canEdit(item.row.row.id);
+    const canEdit = rowActions.canEdit(item.row.row);
     const reason =
       group.type === "plugin" ? writeReason(info, canEdit) : cellWriteReason(info, canEdit, group, cellValue(item.row, group), item.row.marks[group.id]);
     return reason && t(reason);
@@ -499,7 +499,7 @@ function Board({
       prop={flat ? undefined : group}
       name={flat ? column.label : nameOf(group, column)}
       spoken={flat ? column.label : spokenName(group, column)}
-      create={creatable ? () => rowActions.create?.(flat ? undefined : column.key) : undefined}
+      create={creatable && rowActions.creates?.(flat ? undefined : column.key) !== false ? () => rowActions.create?.(flat ? undefined : column.key) : undefined}
       move={
         orderable
           ? {
@@ -514,7 +514,8 @@ function Board({
     />
   );
   const newCard = (column: ViewGroup, lane?: ViewGroup) =>
-    creatable && (
+    creatable &&
+    rowActions.creates?.(flat ? undefined : column.key, laneMovable ? lane?.key : undefined) !== false && (
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={t("mobileBoard.newCardIn", { name: flat ? column.label : spokenName(group, column) })}

@@ -37,8 +37,10 @@ import { reciprocalEdits, type Reciprocal } from "./reciprocal";
 import { directoryTable } from "../../people/store";
 import { framesTable, unavailableSelectionKey } from "./purge";
 import { compareDatabaseWatermark, selectionKey } from "./selection";
+import { editsDatabase, editsSomeRows, madeHere, making, mayChangeRow, ordersRows, readProjects } from "./rights";
+import { mayMakeRows } from "../../reuse/rowRights";
 import { readRowProperties } from "./rowProperties";
-import type { CellMark, DatabaseSchema, DatabaseSelection, RowBlockers, ViewChange, ViewRow, ViewWindow } from "./types";
+import type { CellMark, DatabaseSelection, RowBlockers, ViewChange, ViewRow, ViewWindow } from "./types";
 
 // null allows the catalog fallback. undefined means the title must be concealed.
 export type RowTitle = string | null | undefined;
@@ -139,10 +141,6 @@ type ViewState = {
   membership?: KeptMembership;
 };
 
-function canEditCells(schema: DatabaseSchema) {
-  return schema.role === "full" || schema.role === "editor";
-}
-
 // Resolve both grants in one local snapshot. A database checkpoint can keep
 // its old sequence on a successful no-op poll, even after this person was sent
 // newer copies of other databases. Compare the row and its editable schema, ignoring
@@ -170,9 +168,12 @@ function* rowProjection(tx: ReadTransaction, key: string, individualKey: string 
   const parentSchema = parentFrames.find((frame) => frame.type === "schema");
   // A direct full grant also permits cell edits. Keep the database's own
   // role and locks when using its editor, never the stronger row grant.
+  const parentRole = parentSchema && (parentRow.row.role ?? parentSchema.role);
   const compatible = schema && parentSchema &&
-    (schema.role === parentSchema.role || (canEditCells(schema) && canEditCells(parentSchema)));
-  const current = compatible && (order === 0 || (sameCell(schema.properties, parentSchema.properties) && sameCell(row?.row, parentRow.row)));
+    (schema.role === parentRole || (editsDatabase(schema) && mayChangeRow(parentSchema, parentRow.row)));
+  // The copy of one row has its role on the whole copy, and not on the row.
+  const shown = { ...parentRow.row, role: row?.row.role };
+  const current = compatible && (order === 0 || (sameCell(schema.properties, parentSchema.properties) && sameCell(row?.row, shown)));
   return { projection: current ? source : individual, databaseHasRow: true, databaseCached: true };
 }
 
@@ -554,7 +555,7 @@ export class DatabaseView {
             const window = yield* this.readWindow(tx, pending, offset, limit, group, row);
             if (row && row.id === this.options.rowPageId && window?.rows.length) {
               const { databaseId } = this.selection;
-              window.rowProperties = yield* readRowProperties(tx, window.info.schema, row.id);
+              window.rowProperties = yield* readRowProperties(tx, window.info.schema, row.id, window.rows[0]);
               // The document of this very row: somebody with a part of the database has another one for each.
               const document = (yield* readPresentation(tx, { databaseId, rowId: row.id }))?.document ?? null;
               window.arrangement = { document, folds: yield* readFolds(tx, databaseId), lastTab: yield* readLastTab(tx, databaseId) };
@@ -571,7 +572,9 @@ export class DatabaseView {
 
   private selectedView(views: readonly DatabaseViewInfo[]) {
     const { viewId, section } = this.options;
-    const selected = viewId && (views.find((item) => item.id === viewId) ?? (section?.view?.id === viewId ? section.view : undefined));
+    // The plain table that somebody with a part of the database gets in the view's place has no id.
+    const made = section?.view && (!section.view.id || section.view.id === viewId) ? section.view : undefined;
+    const selected = viewId && (views.find((item) => item.id === viewId) ?? made);
     return selected || (!this.options.viewId || this.options.fallbackToFirst ? (views[0] ?? null) : undefined);
   }
 
@@ -794,14 +797,14 @@ export class DatabaseView {
     );
     this.work.windowRows = slots.length;
     const blockersOf = yield* this.blockers(tx, active, slots.map(({ id }) => id));
-    const editable = canEditCells(context.schema);
-    const canReorder = editable && !this.selection.rowId && this.supportsRowPlace();
+    const canReorder = ordersRows(context.schema) && !this.selection.rowId && this.supportsRowPlace();
     const placeOf = canReorder && !lookup ? active.layout.placesOf(layout, active.facts, ctx.properties, group) : undefined;
     const rows = slots.map(({ id, depth, childCount, context: ancestor }, index): ViewRow => {
       const frame = overlayRow(ctx.properties, raw.get(id), active.overlay.get(id)?.entries ?? [], this.account)!;
       const current = active.facts.get(id)!;
-      return { row: { ...frame.row, values: { ...frame.row.values, ...current.derived } }, marks: current.marks, depth, childCount, context: ancestor, ...(blockersOf.has(id) && { blockers: blockersOf.get(id) }), ...(placeOf && { position: placeOf(id, offset + index) }) };
+      return { row: { ...madeHere(context.schema, raw.get(id), frame.row), values: { ...frame.row.values, ...current.derived } }, marks: current.marks, depth, childCount, context: ancestor, ...(blockersOf.has(id) && { blockers: blockersOf.get(id) }), ...(placeOf && { position: placeOf(id, offset + index) }) };
     });
+    const projects = this.selection.rowId ? undefined : yield* readProjects(tx, context.schema);
     const locks = this.supportsViewCommands() ? yield* viewLocks(tx, this.selection) : undefined;
     const related: Record<string, RelatedRow> = Object.create(null);
     const people: Record<string, string> = Object.create(null);
@@ -828,8 +831,9 @@ export class DatabaseView {
         ...(active.layout.disabled && !active.layout.serverOrdered && active.membership?.state === "too_large" ? { orderingLimit: "too_large" as const } : {}),
         evaluatedAt: active.at,
         serverEvaluatedAt: environment.evaluatedAt,
-        canCreate: editable && !this.selection.rowId,
-        canEditCells: editable,
+        canCreate: mayMakeRows(making(context.schema)) && !this.selection.rowId,
+        ...(projects && { projects }),
+        canEditCells: editsSomeRows(context.schema),
         canConfigureViews: locks && canConfigureViews(this.selection, context.schema, locks.sourceLocked, locks.hostLocked),
         canReorder,
         count: layout.count,
@@ -911,7 +915,7 @@ export class DatabaseView {
           return withOrderEdits(manualRowIds(yield* rowLinks(tx, projection.key)), orderEdits(new Map(all)));
         },
       ));
-    const editable = canEditCells(context.schema);
+    const projects = selection.rowId ? undefined : yield* readProjects(tx, context.schema);
     return {
       info: {
         schema: context.schema,
@@ -920,8 +924,9 @@ export class DatabaseView {
         ordering: "local",
         evaluatedAt: at,
         serverEvaluatedAt: projection.environment!.evaluatedAt,
-        canCreate: editable && !selection.rowId,
-        canEditCells: editable,
+        canCreate: mayMakeRows(making(context.schema)) && !selection.rowId,
+        ...(projects && { projects }),
+        canEditCells: found ? mayChangeRow(context.schema, found.frame.row) : editsSomeRows(context.schema),
         canReorder: false,
         count: result.rows.length,
         groups: [],

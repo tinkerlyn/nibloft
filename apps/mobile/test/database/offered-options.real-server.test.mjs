@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { optionContent } from "../../src/database/cells/popover/content";
 import { offerMark, offersIn } from "../../src/database/offers";
 import { linkItem, linkNewItem } from "../../src/database/links/actions";
+import { making } from "../../src/database/model/rights";
 import { movedOption, newOption } from "../../src/database/schema/options";
 import { offeredOptions, optionsOfBoard } from "../../src/reuse/database";
 import { tIn } from "../../src/reuse/i18n";
@@ -285,7 +286,7 @@ describe("an item linked to another", () => {
       const view = model.openView(w.selection, { rowPageId: id });
       const { info, rows, links } = await view.readRowWindow(id);
       view.close();
-      return { model, selection: w.selection, properties: info.schema.properties, row: rows[0].row, groups: links };
+      return { model, selection: w.selection, properties: info.schema.properties, row: rows[0].row, groups: links, making: making(info.schema) };
     };
     const commands = async () => (await replica.read("SELECT command FROM sync_outbox ORDER BY sequence")).map(({ command }) => JSON.parse(command));
     return { ...w, model, from, item, commands };

@@ -76,7 +76,7 @@ async function mount(first: SectionShown | undefined, answer: () => Promise<bool
   const tree = nativeRoot();
   cleanup.push(tree.unmount);
   const rows = { rowTypes: ["document", "file"], open: vi.fn(), inspect: vi.fn(), canEdit: () => true };
-  const base = { section, folded: false, online: true, waits: false, title: "Known by the sidebar" };
+  const base = { section, folded: false, online: true, waits: false, title: "Known by the sidebar", partial: false };
   const show = (given: Partial<typeof base> = {}) =>
     tree.render(
       <ViewSection
@@ -114,6 +114,16 @@ it("is the view of the copy, filtered to the page, and its rows open and are cha
   expect(s.rows.inspect).toHaveBeenCalledWith("items", "menu");
   await act(async () => s.all().find(({ props }) => props.accessibilityLabel === t("linkedView.openOriginal"))!.props.onPress());
   expect(s.rows.open).toHaveBeenLastCalledWith("items");
+});
+
+it("leads to the database where that is a place of theirs, and not where they have a part of it", async () => {
+  const s = await mount(known);
+  const link = () => s.all().filter(({ props }) => props.accessibilityLabel === t("linkedView.openOriginal")).length;
+  await s.show();
+  expect(link()).toBe(1);
+  await s.show({ partial: true });
+  expect([link(), s.heading()]).toEqual([0, "Items"]);
+  expect(s.database()).toBeDefined();
 });
 
 it("is headed by its own title, and by what the sidebar knows until the copy is there", async () => {

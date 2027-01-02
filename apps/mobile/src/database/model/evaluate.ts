@@ -20,6 +20,7 @@ import { frameBodies, frameKey, relatedKey, type ProjectionState } from "./repli
 import { overlayRow, rowCommands, sameCell, type RowOverlay } from "./overlay";
 import { applyReciprocal, reciprocalEdits, type Reciprocal } from "./reciprocal";
 import { groupLabel, namedInGroups } from "./relatedGroupsStore";
+import { madeHere, readProjects } from "./rights";
 import type { CellMark, DatabaseSchema, DatabaseSelection, RowFrame } from "./types";
 
 type RelatedFrame = Extract<MobileDatabaseFrame, { type: "relatedRow" }>;
@@ -247,6 +248,12 @@ export function* evaluateRows(
     const keyed = Object.values({ ...context.related, ...labels }).some((label) => label.databaseId === databaseId && label.keys);
     for (const row of yield* namedInGroups(tx, state.key, databaseId, ids)) labels[row.id] = groupLabel(databaseId, row, keyed);
   }
+  // A project of theirs that no item here has yet: what they may add to is known by name, though the copy has no more of it.
+  if ([...unnamed.values()].some((ids) => ids.some((id) => !labels[id]))) {
+    for (const { id, title, databaseId } of (yield* readProjects(tx, context.schema)) ?? []) {
+      if (!labels[id] && unnamed.get(databaseId)?.includes(id)) labels[id] = { databaseId, title, icon: null };
+    }
+  }
   const databases = new Map<string, EvaluationRelatedDatabase>();
   for (const [id, props] of relatedProperties) {
     const rows = byDatabase.get(id);
@@ -368,7 +375,7 @@ export function* evaluateRows(
       const [, id] = JSON.parse(ref) as [string, string];
       return labels[id] !== undefined && (labels[id].title !== context.related[id]?.title || !sameCell(labels[id].keys, context.related[id]?.keys));
     });
-    result.push({ frame: { ...frame, row: { ...frame.row, values } }, marks, references, clock: usesClock.has(frame.row.id), labelsChanged });
+    result.push({ frame: { ...frame, row: madeHere(context.schema, original, { ...frame.row, values }) }, marks, references, clock: usesClock.has(frame.row.id), labelsChanged });
   }
   return { rows: result, rollupTargets: evaluation.rollupTargets, labels };
 }

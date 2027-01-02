@@ -1,7 +1,8 @@
 import { ConnectionError } from "../../connection/errors";
 import { directoryTable, forgetDirectories, keepDirectory, readKeptDirectory, type DirectoryEntry, type DirectoryKind } from "../../people/store";
 import type { Replica } from "../../storage";
-import { readableProjection } from "./replica";
+import { frameBodies, readableProjection } from "./replica";
+import { rightsBeside } from "./rights";
 import { selectionKey } from "./selection";
 import type { DatabaseSelection, DatabaseTransport } from "./types";
 
@@ -73,6 +74,24 @@ export class PeopleDirectories {
       if ("notModified" in answer) return false;
       return yield* keepDirectory(tx, kind, pageId, answer, now());
     });
+  }
+
+  /**
+   * Whom the server takes for this row, where only somebody who can open it can be named in it. Undefined: everybody in the
+   * directory. Asked while the picker is open and not kept: who can open an item changes with its project.
+   */
+  async ofRow(selection: DatabaseSelection, rowId: string, signal?: AbortSignal): Promise<readonly DirectoryEntry[] | undefined> {
+    const people = this.transport.people;
+    if (!people || !this.supported() || !this.canRead() || this.replica.restoredFromBackup) return;
+    const key = selectionKey(selection);
+    const limited = await this.replica.readSnapshot(function* (tx) {
+      if (!(yield* readableProjection(tx, key))) return false;
+      const [schema] = yield* frameBodies(tx, key, ["schema"]);
+      return schema?.type === "schema" && !!rightsBeside(schema)?.limits?.readers;
+    });
+    if (!limited) return;
+    const answer = await people({ databaseId: selection.databaseId, rowId }, await this.transport.session(signal), undefined, signal);
+    return "users" in answer && this.canRead() ? answer.users : undefined;
   }
 
   subscribe(listener: () => void) {

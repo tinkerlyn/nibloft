@@ -118,7 +118,7 @@ function viewState({ tx, actor, revisions }: StateContext, target: ViewTarget, p
   const stored = view && toViewInfo(view);
   const properties = stored ? listProperties(tx, target.databaseId) : [];
   const canRead = canReadAs(tx, actor.userId);
-  // As the device's copy has it. The revisions are of that too: their hashes would let a guess at the rest be checked.
+  // As the device's copy has it, and the revisions are of the same.
   const config = stored && readableGroups(tx, target.databaseId, properties, [stored], canRead)[0]!.config;
   // A device whose copy has the present value isn't sent it again when somebody changed it and changed it back: it can't
   // know of a new version, so its proof is of the value. Not where the write would take away what is kept from this person:
