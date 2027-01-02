@@ -70,7 +70,7 @@ export function* holdEdit(tx: WriteTransaction, kind: EditKind, id: string, held
 type Page = Extract<MobileCatalogEntry, { type: "page" }>;
 type Space = Extract<MobileCatalogEntry, { type: "space" }>;
 type Role = "viewer" | "commenter" | "editor" | "full";
-type Requirement = { page: string; role: Role; database?: string } | { makes: NewRow } | { copies: string; database: string } | { space: string };
+type Requirement = { page: string; role: Role; database?: string } | { some: readonly string[]; database: string } | { makes: NewRow } | { copies: string; database: string } | { space: string };
 type Edit = { id: string; command: JournalCommand; effect: LocalEffect; state: string; reason?: string | null };
 
 function timerDatabase(command: JournalCommand) {
@@ -147,6 +147,8 @@ function requirements({ command, effect }: Edit, pages: ReadonlyMap<string, Page
         page(command.payload.id, "editor", command.payload.databaseId),
         ...Object.values(effect.twinProperties ?? {}).map(({ databaseId }) => page(databaseId, "viewer")),
       ];
+    case "rows.setCells":
+      return [{ some: command.payload.ids, database: command.payload.databaseId }];
     case "presentation.update":
       // Whoever may still read the database sees their own arrangement of it, in "Not sent" with the reason.
       return [page(command.payload.databaseId, "viewer")];
@@ -247,6 +249,16 @@ function authority(frames: readonly MobileCatalogEntry[], edits: readonly Edit[]
         granted &&= allowed;
         denied ||= !!source && !allowed;
         if (allowed) confirmed.add("page:" + databaseId);
+        continue;
+      }
+      if ("some" in need) {
+        // Of many rows each is the server's to judge. The change waits as a whole while none of them can be edited.
+        const source = pages.get(need.database);
+        const allowed = !!source && (roles[source.role] >= roles.editor || need.some.some((id) => creates.has(id) || roles[pages.get(id)?.role ?? copies.role(id, need.database) ?? "viewer"] >= roles.editor));
+        if (source && spaces.has(source.workspaceId)) scopes.add(source.workspaceId);
+        granted &&= allowed;
+        denied ||= !!source && !allowed;
+        if (allowed) confirmed.add("page:" + need.database);
         continue;
       }
       const frame = pages.get(need.page);
@@ -369,7 +381,8 @@ function* fileCellTargets(tx: ReadTransaction) {
 function* pendingCopyRights(tx: ReadTransaction, edits: readonly Edit[], files: readonly { row_id: string }[] = [], ink: readonly { id: string }[] = []) {
   const rows = edits.flatMap(({ command: { payload }, effect }) => {
     const { id, source } = (payload ?? {}) as { id?: string; source?: { rowId?: string } };
-    return [id, source?.rowId, effect.personal?.source && effect.personal.pageId].filter((row) => row !== undefined);
+    const many = (payload as { databaseId?: string; ids?: string[] } | undefined)?.databaseId ? (payload as { ids?: string[] }).ids : undefined;
+    return [id, source?.rowId, effect.personal?.source && effect.personal.pageId, ...(many ?? [])].filter((row) => row !== undefined);
   });
   return yield* readCopyRights(tx, [...rows, ...files.map(({ row_id }) => row_id), ...ink.map(({ id }) => id)]);
 }

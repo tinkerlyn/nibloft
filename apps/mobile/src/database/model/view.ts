@@ -13,7 +13,9 @@ import { readCatalogState } from "../../sync/catalog";
 import { recoveryLocked, targetId, type Entry } from "../../sync/outbox";
 import { rowPlace } from "../../sync/rowPlace";
 import { linkedRowOf } from "../../reuse/links";
+import type { Spot } from "../../reuse/manyRows";
 import { evaluateRows, readEvaluationContext, relatedLabel, relationRef, type Evaluated, type EvaluationContext } from "./evaluate";
+import { boardCellKey } from "./board";
 import { readFilterNames } from "./filterRows";
 import { changedFact, hasDateFilter, layoutInputs, namesThisPage, ViewLayout, viewColumns, type Fact } from "./layout";
 import { readLinkGroups } from "./links";
@@ -387,33 +389,36 @@ export class DatabaseView {
       } else if (table === "sync_outbox" && key === JSON.stringify(["database-schema", this.selection.databaseId])) {
         pending.reset = touched = true;
       } else if (table === "sync_outbox" && key?.startsWith('["database-row",')) {
-        const [, database, row, fields] = JSON.parse(key) as [string, string, string, string[] | null];
-        if (database === this.selection.databaseId && (!this.selection.rowId || row === this.selection.rowId)) {
-          pending.overlays = touched = true;
-          eventRows.add(row);
-          layout ||=
-            !fields ||
-            Boolean(
-              state &&
-              (this.fieldsAffectLayout(state, fields) ||
-                state.context.schema.properties.some(
-                  (prop) => state.layoutInputs.has(prop.id) && (prop.type === "last_edited_time" || prop.type === "last_edited_by"),
-                )),
-            );
-        }
-        if (
-          this.single?.references.has(relationRef(database, row)) ||
-          // A row that was just linked with this one, or made with a link to it.
-          this.single?.twins.some((twin) => twin.databaseId === database && (!fields || fields.includes(twin.propertyId)))
-        ) {
-          touched = true;
-          eventRows.add(this.single.id);
-        }
-        for (const id of state?.references.get(relationRef(database, row)) ?? []) {
-          touched = true;
-          pending.rows.add(id);
-          eventRows.add(id);
-          layout ||= Boolean(state?.columns.size);
+        // Of a change of many rows: all of them.
+        const [, database, named, fields] = JSON.parse(key) as [string, string, string | string[], string[] | null];
+        for (const row of [named].flat()) {
+          if (database === this.selection.databaseId && (!this.selection.rowId || row === this.selection.rowId)) {
+            pending.overlays = touched = true;
+            eventRows.add(row);
+            layout ||=
+              !fields ||
+              Boolean(
+                state &&
+                (this.fieldsAffectLayout(state, fields) ||
+                  state.context.schema.properties.some(
+                    (prop) => state.layoutInputs.has(prop.id) && (prop.type === "last_edited_time" || prop.type === "last_edited_by"),
+                  )),
+              );
+          }
+          if (
+            this.single?.references.has(relationRef(database, row)) ||
+            // A row that was just linked with this one, or made with a link to it.
+            this.single?.twins.some((twin) => twin.databaseId === database && (!fields || fields.includes(twin.propertyId)))
+          ) {
+            touched = true;
+            eventRows.add(this.single.id);
+          }
+          for (const id of state?.references.get(relationRef(database, row)) ?? []) {
+            touched = true;
+            pending.rows.add(id);
+            eventRows.add(id);
+            layout ||= Boolean(state?.columns.size);
+          }
         }
         if (
           state?.context.schema.properties.some(
@@ -540,6 +545,27 @@ export class DatabaseView {
       const among = state.layout.among(state.layout.shown!, state.facts, properties, id, group);
       const to = placeAfterStep(among, id, step);
       return to && { ...to, count: among.length };
+    });
+  }
+
+  /**
+   * The rows that can be selected to be changed together, where the view shows them and in that order. One with several values can
+   * be in several groups. Without those that are only shown for their sub-items, and those that this person can't change.
+   */
+  selectable(): Promise<(Spot & { row: DatabaseRow })[]> {
+    return this.readResult(0, 0, undefined, undefined, (window) => {
+      const { state } = this;
+      const shown = window && state?.layout.shown;
+      if (!state || !shown) return [];
+      const { layout, facts, context } = state;
+      const lanes = state.view?.type === "board" && shown.subGroups.length ? shown.subGroups : undefined;
+      const groups = lanes ? lanes.flatMap((lane) => shown.groups.map(({ key }) => boardCellKey(lane.key, key))) : shown.groups.map(({ key }) => key);
+      return (groups.length ? groups : [undefined]).flatMap((group) =>
+        layout.window(shown, 0, Infinity, group).flatMap(({ id, context: above }) => {
+          const row = facts.get(id)?.row;
+          return row && !above && mayChangeRow(context.schema, row) ? [{ id, row, ...(group !== undefined && { group }) }] : [];
+        }),
+      );
     });
   }
 

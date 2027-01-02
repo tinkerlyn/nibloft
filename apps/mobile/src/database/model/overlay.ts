@@ -1,9 +1,11 @@
 import { visibleCommand } from "../../policy/pending";
 import { changedLinks, holdsOne, writtenCell, type CellValue, type DatabaseProperty, type DatabaseRow, type LinkChange } from "../../reuse/database";
+import { namedOption } from "../../reuse/manyRows";
 import type { ReadTransaction, Task } from "../../storage";
 import { decodeOutbox, type Entry } from "../../sync/outbox";
 import { pendingFields, receiptFields } from "../../sync/view";
 import { placeOnly } from "../../sync/rowPlace";
+import { editsOfRows, manyRowsSql } from "../manyRows/command";
 import type { ProjectionState } from "./replica";
 import type { RowFrame } from "./types";
 
@@ -19,8 +21,18 @@ export function* rowCommands(tx: ReadTransaction, database: string, state: Proje
      AND ${visibleCommand} AND id NOT IN (SELECT receipt FROM database_receipt_coverage WHERE selection = ?) ORDER BY sequence`,
     [database, ids ? JSON.stringify(ids) : null, ids ? JSON.stringify(ids) : null, state.generation, state.session, state.key],
   );
+  const many = yield* tx.all<Parameters<typeof decodeOutbox>[0][number]>(
+    `SELECT * FROM sync_outbox WHERE ${manyRowsSql} AND json_extract(command, '$.payload.databaseId') = ?
+     AND generation = ? AND session = ?
+     AND (state IN ('queued', 'sent') OR receipt_visible = 1)
+     AND ${visibleCommand} AND id NOT IN (SELECT receipt FROM database_receipt_coverage WHERE selection = ?) ORDER BY sequence`,
+    [database, state.generation, state.session, state.key],
+  );
+  const wanted = ids && new Set(ids);
+  const entries = decodeOutbox(commands);
+  if (many.length) entries.push(...decodeOutbox(many).flatMap((entry) => editsOfRows(entry, wanted)));
   const byRow = new Map<string, Entry[]>();
-  for (const entry of decodeOutbox(commands)) {
+  for (const entry of many.length ? entries.sort((a, b) => a.sequence - b.sequence) : entries) {
     if (entry.command.type !== "row.create" && entry.command.type !== "row.setCells") continue;
     const id = entry.command.payload.id;
     const entries = byRow.get(id);
@@ -132,6 +144,10 @@ export function overlayRow(
     for (const prop of properties) {
       const field = "p:" + prop.id;
       if (!Object.hasOwn(patch, field)) continue;
+      const named = entry.effect.ofMany && typeof patch[field] === "string" ? patch[field] : undefined;
+      // Where several options have one name, each row gets the one offered there, as on the server.
+      if (named !== undefined && (prop.type === "select" || prop.type === "status") && !prop.config.options?.some(({ id }) => id === named))
+        patch[field] = namedOption(prop, named, { properties: [...properties], values: row.values })?.id ?? null;
       if (prop.type === "title") row.title = typeof patch[field] === "string" ? patch[field] : "";
       else if (pending(entry) && entry.effect.links?.[field]) row.values[prop.id] = writtenCell(row.values[prop.id], entry.effect.links[field]);
       else if (prop.type !== "formula" && prop.type !== "rollup") row.values[prop.id] = patch[field] as CellValue;

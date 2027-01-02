@@ -180,6 +180,7 @@ export function connectionTransport(connection: ConnectionClient, identity: Acco
     supportsRowPlace: () => operations()?.commands?.rowPlace === true,
     supportsLinkChanges: () => operations()?.commands?.linkChanges === true,
     supportsLinkCommands: () => operations()?.commands?.links === true,
+    supportsManyRows: () => operations()?.commands?.manyRows === true,
     supportsRowTemplates: () => operations()?.commands?.rowTemplates === true,
     async revalidateCellSupport() {
       try {

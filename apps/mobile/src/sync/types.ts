@@ -11,6 +11,8 @@ import type { PersonalTransport } from "./personal/wire";
 import type { TimerCommand, TimerEffect } from "../plugins/timer/core/wire";
 import type { MobilePersonalCommand } from "../reuse/personal";
 import type { MobileLinkCommand, PageLinkEntry } from "../reuse/pageLinks";
+import type { MobileManyRowsCommand } from "../reuse/manyRows";
+import type { LeftRows } from "../database/manyRows/command";
 import type { EditComparison } from "./editValues";
 import type { Task, WriteTransaction } from "../storage";
 import type {
@@ -53,6 +55,7 @@ export type JournalCommand =
   | MobilePageCommand
   | MobileGalleryCommand
   | MobileLinkCommand
+  | MobileManyRowsCommand
   | MobilePersonalCommand
   | PropertyCommand
   | ViewCommand
@@ -67,6 +70,10 @@ export type RowCommandWrite<T extends "row.create" | "row.setCells"> = {
 };
 export type RevisionObservation = CommandContext & { target: Pick<MobileCommandTarget, "id" | "fields">; editVersion?: number };
 export type LocalEffect = {
+  /** Of a change of many rows that the server has answered: those that don't have it. */
+  leftRows?: LeftRows;
+  /** Never stored: an edit of one row that is part of a change of many (`editsOfRows`). */
+  ofMany?: true;
   /** Of a page link that is added: both ends as the lists name them until the server says (pageLinks/replica.ts). */
   link?: { target: PageLinkEntry; holder: PageLinkEntry };
   /** Of a change of an item's links: its database, whose grant is the item's where the catalog doesn't list it. */
@@ -89,7 +96,15 @@ export type LocalEffect = {
   columnNames?: Record<string, string>;
   propertyBase?: MobileCommandTarget["fields"][string]["value"];
   /** Database projection values to check before obtaining signed row revisions. */
-  rowBase?: { createdAt: number; values?: Record<string, MobileCommandTarget["fields"][string]["value"]> };
+  /**
+   * `createdAt` is missing for a row whose copy hasn't come yet. `over`: what a cell held before changes of many rows that still
+   * wait, and holds if the server refuses this row in them.
+   */
+  rowBase?: {
+    createdAt?: number;
+    values?: Record<string, MobileCommandTarget["fields"][string]["value"]>;
+    over?: Record<string, MobileCommandTarget["fields"][string]["value"][]>;
+  };
   /** The status a new row starts with, or that followed its project before it was sent, by column: nobody chose it. */
   startingStatus?: Record<string, CellValue>;
   /** Two-way relation cells in this edit, as identified by the offline schema. */
@@ -143,6 +158,7 @@ export type LocalEffect = {
 };
 
 export type NotSent = {
+  leftRows?: LeftRows;
   propertyName?: string;
   columnNames?: Record<string, string>;
   /** The titles of the rows a view's filters were to name. */
@@ -193,7 +209,7 @@ export interface SyncTransport {
   commands(
     input: {
       incarnation: string;
-      commands: (MobileCommand | MobileSidebarCommand | MobilePageCommand | MobileGalleryCommand | MobileLinkCommand | PropertyCommand | ViewCommand | PresentationCommand)[];
+      commands: (MobileCommand | MobileSidebarCommand | MobilePageCommand | MobileGalleryCommand | MobileLinkCommand | MobileManyRowsCommand | PropertyCommand | ViewCommand | PresentationCommand)[];
       newRows?: MobileNewRow[];
     },
     session?: string,
@@ -234,6 +250,8 @@ export interface SyncTransport {
   supportsLinkChanges?(): boolean;
   /** Whether the section "Links" of a page can be read and changed from here (`commands.links`). */
   supportsLinkCommands?(): boolean;
+  /** Whether many rows can be given the same values at once (`commands.manyRows`). */
+  supportsManyRows?(): boolean;
   /** Whether new rows get the default template of their database, when the batch says what was written on them (`commands.rowTemplates`). */
   supportsRowTemplates?(): boolean;
   revalidateCellSupport?(): Promise<unknown>;

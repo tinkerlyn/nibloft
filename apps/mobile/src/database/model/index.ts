@@ -67,6 +67,8 @@ import { PeopleDirectories } from "./people";
 import { readRelationChoices, type RelationQuery } from "./relationChoices";
 import { selectionKey } from "./selection";
 import { followingStatus, startingStatus } from "./startingStatus";
+import type { LeftRows } from "../manyRows/command";
+import { planManyRows } from "../manyRows/write";
 import type { CellEdits, DatabaseSchema, DatabaseSelection, DatabaseTransport, RelatedColumns, RelatedRowDraft, RowCreate, RowFrame } from "./types";
 import { DatabaseView, type RowTitle, type ViewOptions } from "./view";
 
@@ -546,6 +548,7 @@ export class DatabaseModel {
       indexOf: view.indexOf.bind(view),
       setFolded: view.setFolded.bind(view),
       stepOf: view.stepOf.bind(view),
+      selectable: view.selectable.bind(view),
       /** The next columns, or rows of columns, of a board grouped by a relation. */
       showMoreGroups: async (axis: GroupAxis) => {
         if (view.showMoreGroups(axis)) return;
@@ -653,9 +656,11 @@ export class DatabaseModel {
     const key = selectionKey(selection);
     const items = (await this.dependencies.sync.readNotSent()).filter(
       ({ command }) =>
-        (command.type === "row.create" || command.type === "row.setCells") &&
-        command.payload.databaseId === selection.databaseId &&
-        (!selection.rowId || command.payload.id === selection.rowId),
+        command.type === "rows.setCells"
+          ? command.payload.databaseId === selection.databaseId && !selection.rowId
+          : (command.type === "row.create" || command.type === "row.setCells") &&
+            command.payload.databaseId === selection.databaseId &&
+            (!selection.rowId || command.payload.id === selection.rowId),
     );
     if (!items.length || !this.canRead() || this.replica.restoredFromBackup) return [];
     const props = await this.replica.readSnapshot(function* (tx) {
@@ -1138,6 +1143,7 @@ export class DatabaseModel {
     const base: CommandDraft["base"] = {};
     const dependsOn = new Set([...optionCommands(values), ...(after ?? [])]);
     const originals: NonNullable<NonNullable<LocalEffect["rowBase"]>["values"]> = {};
+    const over: NonNullable<NonNullable<LocalEffect["rowBase"]>["over"]> = {};
     const effect: LocalEffect = followed ? { startingStatus: followed } : {};
     if (place) {
       // Both rows have to be there first: this one, and the one it goes beside. Without that one, its cells still go out.
@@ -1168,6 +1174,20 @@ export class DatabaseModel {
       for (let index = entries.length - 1; index >= 0; index--) {
         const entry = entries[index]!;
         const { command } = entry;
+        if (entry.effect.ofMany && writesCell(entry, id)) {
+          // Given to many rows at once: there is nothing of it to go by for a single one. The cell counts as this edit has seen it
+          // if it holds that value, or what it held before, should the server refuse this row in the change.
+          const before: FieldValue[] = [];
+          for (let at = index; pending(entries[at]!) && entries[at]!.effect.ofMany; at--) {
+            if (writesCell(entries[at]!, id)) before.push((overlayRow(schema.properties, frame, entries.slice(0, at), this.dependencies.accountId)?.row.values[id] ?? null) as FieldValue);
+            if (!at) break;
+          }
+          originals[field] = seen;
+          if (before.length) over[field] = before;
+          const create = entries.find((entry) => pending(entry) && entry.command.type === "row.create");
+          if (create) dependsOn.add(create.id);
+          break;
+        }
         if (pending(entry) && writesCell(entry, id)) {
           base[field] = { commandId: entry.id };
           dependsOn.add(entry.id);
@@ -1253,7 +1273,9 @@ export class DatabaseModel {
       for (const id of Object.keys(targets)) dependsOn.add(id);
       if (Object.keys(targets).length) effect.relatedRowTargets = targets;
     }
-    if (frame && Object.keys(originals).length) effect.rowBase = { createdAt: Date.parse(frame.row.createdAt), values: originals };
+    const afterMany = Object.keys(over).length > 0;
+    if ((frame || afterMany) && Object.keys(originals).length)
+      effect.rowBase = { ...(frame && { createdAt: Date.parse(frame.row.createdAt) }), values: originals, ...(afterMany && { over }) };
     effect.twinProperties = {};
     for (const { id, type, config } of schema.properties) {
       if (type !== "relation" || !config.twinPropertyId || !Object.hasOwn(values, id)) continue;
@@ -1316,6 +1338,41 @@ export class DatabaseModel {
       return sync.enqueueRelatedRows({ draft, context, guard }, effect, creates);
     }
     return sync.enqueue(draft, effect, context, project, guard);
+  }
+
+  supportsManyRows() {
+    return this.dependencies.transport.supportsManyRows?.() === true;
+  }
+
+  /**
+   * Gives many rows the same values: one change, that shows at once and is sent as one. It takes those of the rows that can be
+   * changed here, and says how many. The server judges each of them again.
+   */
+  async setManyCells(selection: DatabaseSelection, ids: readonly string[], input: CellEdits): Promise<{ id: string; rows: number }> {
+    if (!this.supportsManyRows()) throw new EditRefused("mobileDatabase.manyRowsOlderServer", "The server can't change many rows at once.");
+    if (!this.canRead() || this.replica.restoredFromBackup) throw new EditRefused("mobileDatabase.unavailableHere", "The database is unavailable offline.");
+    const directory = Object.values(input).some(Array.isArray) ? await this.people.read(selection) : undefined;
+    const people = new Set([this.dependencies.accountId, ...(directory?.users.map(({ id }) => id) ?? [])]);
+    const plan = (tx: ReadTransaction) =>
+      planManyRows(tx, selection, ids, input, { people, clean: cleanValues, prerequisites: optionPrerequisites });
+    const planned = await this.replica.readSnapshot(plan);
+    const { draft, context } = planned;
+    const { canRead } = this;
+    const id = await this.dependencies.sync.enqueue(draft, {}, context, undefined, function* (tx) {
+      if (!canRead() || !sameCell(yield* plan(tx), planned)) throw new EditRefused("mobileDatabase.changedMeanwhile", "The rows changed.");
+    });
+    return { id, rows: draft.payload.ids.length };
+  }
+
+  /** The rows that a change of many, once it is answered, left as they were: those refused, and how many are gone. */
+  async readLeftRows(id: string): Promise<{ refused: string[]; missing: number } | undefined> {
+    const [entry] = await this.replica.read<{ left: string | null; ids: string }>(
+      "SELECT json_extract(effect, '$.leftRows') AS left, json_extract(command, '$.payload.ids') AS ids FROM sync_outbox WHERE id = ? AND state = 'not_sent'",
+      [id],
+    );
+    if (!entry || !this.canRead()) return;
+    const left: LeftRows = entry.left ? JSON.parse(entry.left) : { refused: [{ reason: "", ids: JSON.parse(entry.ids) }], missing: [] };
+    return { refused: left.refused.flatMap(({ ids }) => ids), missing: left.missing.length };
   }
 
   /** Refuses links that the server would refuse, where the copy can tell: to the row itself, or going round in a circle. */

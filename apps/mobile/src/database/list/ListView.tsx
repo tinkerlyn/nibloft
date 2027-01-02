@@ -20,14 +20,17 @@ import { databaseRowHeight, tableColumns } from "../table/columns";
 import { RecyclingRows } from "../table/RecyclingRows";
 import type { RendererProps } from "../table/TableView";
 import { failureText } from "../refusals";
+import { SelectCover } from "../manyRows/SelectCover";
 import { advancedCells } from "../cells/advanced/registry";
 
-export function ListView({ info, source, rows, range, anchor, onRange, groupFold, subItemFold, subItemFolded, rowActions, scale, configure }: RendererProps) {
+export function ListView({ info, source, rows, range, anchor, onRange, groupFold, subItemFold, subItemFolded, rowActions, scale, configure, selecting }: RendererProps) {
   const { scheme, t, locale, dateOrder } = useAccountPresentation();
   const [{ width, height }, setSize] = useState({ width: 375, height: 0 });
   const offset = useRef(0);
   const scroll = useRef<ComponentRef<typeof ScrollView>>(null);
-  const [editing, setEditing] = useState<{ rowId: string; propertyId: string }>();
+  const [edited, setEditing] = useState<{ rowId: string; propertyId: string }>();
+  /** What is being typed waits while rows are selected. */
+  const editing = selecting ? undefined : edited;
   const rowHeight = databaseRowHeight(scale);
   const properties = useMemo(
     () => tableColumns(info.schema.properties, info.view?.config.columns, width, scale).map(({ prop }) => prop),
@@ -117,9 +120,9 @@ export function ListView({ info, source, rows, range, anchor, onRange, groupFold
               : undefined,
             moveTo && { extra: [moveTo] },
           );
-          return (
+          const line = (
             <View style={[styles.row, { borderColor, paddingLeft: space[2] + Math.min(row.depth, 3) * space[2] }]}>
-              {drag.grip(item, index, slot.group)}
+              {selecting ? <View style={styles.action} /> : drag.grip(item, index, slot.group)}
               {row.childCount > 0 && (
                 <Pressable
                   accessibilityRole="button"
@@ -224,14 +227,22 @@ export function ListView({ info, source, rows, range, anchor, onRange, groupFold
                   })}
               </ScrollView>
               {/* DB-8: the long-press menu on the title also works. Pointer hover events are off in React Native on iOS, so the button always shows. */}
-              <PageMenu
-                scheme={scheme}
-                label={t("mobileDatabase.rowActions") + ", " + title}
-                symbol="ellipsis"
-                menu={menu.menu}
-                onPick={menu.run}
-              />
+              {!selecting && (
+                <PageMenu
+                  scheme={scheme}
+                  label={t("mobileDatabase.rowActions") + ", " + title}
+                  symbol="ellipsis"
+                  menu={menu.menu}
+                  onPick={menu.run}
+                />
+              )}
             </View>
+          );
+          if (!selecting) return line;
+          return (
+            <SelectCover selecting={selecting} spot={{ id, group: slot.group }} title={row.row.title} disabled={row.context || !canEdit} style={styles.flex}>
+              {line}
+            </SelectCover>
           );
         }}
       />

@@ -1,8 +1,9 @@
 import type { DatabaseData, DatabaseProperty, DatabaseRow } from "@nibloft/shared";
 import { t } from "@nibloft/shared";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { bulkColumns, bulkOptions, newBulkChange, resultOf, sendBulkChange } from "../src/database/bulk";
-import { NOTHING_PICKED, pick, SelectBox, useRowSelection, type Picked, type Spot } from "../src/database/selection";
+import { NOTHING_PICKED, pick, type Picked, type Spot, bulkColumns, bulkOptions } from "@nibloft/shared/bulk-edit";
+import { newBulkChange, resultOf, sendBulkChange } from "../src/database/bulk";
+import { SelectBox, useRowSelection } from "../src/database/selection";
 import { SelectionBar } from "../src/database/SelectionBar";
 import { ApiError } from "../src/lib/api";
 import { draw, forget, having } from "./hookedTree";

@@ -50,6 +50,7 @@ import { readDiscussion } from "./personal/discussion";
 import { isInboxCommand } from "../reminders/model";
 import { dismissReminder, readDownloadedReminders } from "../reminders/replica";
 import { isNoticeCommand } from "../notices/commands";
+import { isManyRowsCommand } from "../database/manyRows/command";
 import { isLinkCommand } from "../pageLinks/commands";
 import { askLinks, queueLinkChangeIn, readShownLinks, type LinkChange } from "../pageLinks/replica";
 import { pageLinksTable, type LinkLists } from "../pageLinks/store";
@@ -819,6 +820,13 @@ export class SyncEngine {
     if ((isInboxCommand(command) || isNoticeCommand(command)) && entry.reason === "inbox_unavailable") {
       // Automatic replay will use its original command once discovery permits it.
       await this.sync();
+      return null;
+    }
+    if (isManyRowsCommand(command)) {
+      // Once more for the rows that were refused, as a new change: under the old id the server would only repeat its answer.
+      const ids = entry.effect.leftRows?.refused.flatMap((same) => same.ids) ?? command.payload.ids;
+      if (!ids.length) throw new Error("No row is left to change.");
+      await this.enqueue({ type: command.type, payload: { ...command.payload, ids }, base: {}, dependsOn: [] }, {}, undefined, undefined, undefined, id);
       return null;
     }
     if (isLinkCommand(command)) {

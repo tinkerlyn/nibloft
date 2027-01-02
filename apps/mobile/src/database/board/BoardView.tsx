@@ -33,6 +33,8 @@ import type { RowActions } from "../rowActions";
 import { toldApart } from "../offers";
 import { optionName } from "../schema/options";
 import type { WindowRow } from "../table/window";
+import { SelectCover } from "../manyRows/SelectCover";
+import type { Selecting } from "../manyRows/selection";
 import { BoardCard, CardFace, CardPlaceholder, cardStyles, type CardMove } from "./BoardCard";
 import { boardColumnWidth, columnAt, columnGap, columnRange, columnUnder, edgeScroll, gapAt, laneBatch, neighbour } from "./layout";
 import { placeAmong, recount, useMoved, withMoved, type Moved } from "../drag/moved";
@@ -54,6 +56,8 @@ export type BoardProps = {
   configure?: (patch: ViewConfig) => Promise<void>;
   /** The page's side gutter: the board scrolls from edge to edge of the pane and starts and ends this far in. */
   inset?: number;
+  /** While cards are being selected: nothing on a card can be used then. */
+  selecting?: Selecting;
 };
 
 type Spot = {
@@ -158,6 +162,7 @@ function Board({
   online,
   configure,
   inset = 0,
+  selecting,
   size,
 }: BoardProps & { size: { width: number; height: number } }) {
   const { scheme, t, locale, dateOrder } = useAccountPresentation();
@@ -477,11 +482,34 @@ function Board({
     };
   }
 
+  // The cards of a closed row of columns aren't there to be selected.
+  const closed = selecting && lanes?.flatMap(({ key }) => (folds.has(key) ? columns.map((column) => boardCellKey(key, column.key)) : []));
+  const closedCells = JSON.stringify(closed ?? []);
+  const hide = selecting?.hide;
+  useEffect(() => hide?.(JSON.parse(closedCells) as string[]), [hide, closedCells]);
+
   if (!group) {
     return <Text style={[styles.note, { paddingHorizontal: inset, color: colors.labelSecondary[scheme] }]}>{t("mobileBoard.noGroup")}</Text>;
   }
 
-  const renderCard = (item: WindowRow, spot: Spot) => (
+  const renderCard = (item: WindowRow, spot: Spot) => {
+    const card = boardCard(item, spot);
+    if (!selecting) return card;
+    const { id, title } = item.row.row;
+    return (
+      <SelectCover
+        selecting={selecting}
+        spot={{ id, ...(spot.column !== ALL_ROWS && { group: cellKey(spot) }) }}
+        title={title}
+        disabled={!!item.row.context || !rowActions.canEdit(item.row.row)}
+        mark={styles.check}
+        corners={radius.card}
+      >
+        {card}
+      </SelectCover>
+    );
+  };
+  const boardCard = (item: WindowRow, spot: Spot) => (
     <BoardCard
       info={info}
       item={item}
@@ -594,7 +622,7 @@ function Board({
                 scrollEventThrottle={16}
                 onScroll={({ nativeEvent }) => (scrollY.current = nativeEvent.contentOffset.y)}
                 windowSize={5}
-                extraData={[snapshot, drag, scheme, folds.size, online]}
+                extraData={[snapshot, drag, scheme, folds.size, online, selecting]}
                 renderItem={({ item: lane, index }) => (
                   <View
                     style={[styles.lane, { borderColor: colors.separator[scheme] }]}
@@ -653,7 +681,7 @@ function Board({
             getItemLayout={(_, index) => ({ length: width + columnGap, offset: inset + (width + columnGap) * index, index })}
             initialNumToRender={Math.ceil(size.width / (width + columnGap)) + 1}
             windowSize={5}
-            extraData={[snapshot, drag, scheme, width, online]}
+            extraData={[snapshot, drag, scheme, width, online, selecting]}
             ListFooterComponent={more ? moreButton("groupBy") : undefined}
             renderItem={({ item: column, index }) => (
               <BoardColumn
@@ -1036,6 +1064,8 @@ const styles = StyleSheet.create({
   count: { fontSize: typography.cardMeta.size },
   laneProperty: { fontSize: typography.cardMeta.size, flexShrink: 1 },
   chevron: { width: 12, height: 14 },
+  // In the corner of a card's menu.
+  check: { left: undefined, right: 0, bottom: undefined, height: hitTarget.min },
   new: { flexDirection: "row", alignItems: "center", gap: space[1], minHeight: hitTarget.min, paddingHorizontal: space[2], borderRadius: radius.control },
   newLabel: { fontSize: typography.cardBody.size, flexShrink: 1 },
   plus: { width: 15, height: 15 },

@@ -20,15 +20,16 @@ import { databaseCommandRevision } from "./database.js";
 import { commandEffects } from "./effects.js";
 import { mobileGeneration } from "./generation.js";
 import { createRevisions } from "./revisions.js";
-import { PrepareRowCommand, prepareRowCommand, type RowPreparation } from "./row-template.js";
+import { PrepareManyRows, prepareManyRows } from "./many-rows.js";
+import { PrepareRowCommand, prepareRowCommand } from "./row-template.js";
 import { batchResult, pageRevision, revisionItemBudget } from "./revision-batch.js";
-import { excessSidebarReorders, prepareSidebarCommand, type SidebarPreparation } from "./sidebar.js";
-import { createCommandStore } from "./store.js";
+import { excessSidebarReorders, prepareSidebarCommand } from "./sidebar.js";
+import { createCommandStore, type Preparation } from "./store.js";
 
 export const mobileArea: MobileArea = {
   describe: () => ({ operations: { commands: {
     pages: true, rows: true, offlineNotebook: true, offlineFile: true, sidebar: true, inboxCapture: true, views: true, properties: true, rowOrder: true,
-    deletePermanently: true, setIcon: true, setCover: true, duplicateRow: true, exactCellDependencies: true, exactCellBases: true, revisionsBatch: true, rowPlace: true, linkChanges: true, rowTemplates: true, links: true,
+    deletePermanently: true, setIcon: true, setCover: true, duplicateRow: true, exactCellDependencies: true, exactCellBases: true, revisionsBatch: true, rowPlace: true, linkChanges: true, rowTemplates: true, links: true, manyRows: true,
     galleryCreate: true, galleryPlacement: true, galleryBlueprintVersion: GALLERY_BLUEPRINT_VERSION,
   } } }),
   routes: async (app) => {
@@ -170,7 +171,7 @@ export const mobileArea: MobileArea = {
         const written = new Map(batch.newRows?.map((row) => [row.id, row.written]));
         const now = Date.now();
         let applied = false;
-        function execute(prepared?: { command: MobileDeviceCommand; value: SidebarPreparation | RowPreparation }) {
+        function execute(prepared?: { command: MobileDeviceCommand; value: Preparation }) {
           const step = app.liveEvents.routeRowCreationSeparately(() =>
             catalogWrites.record(req.mobilePrincipal!.user.id, () =>
               store.execute(
@@ -193,11 +194,12 @@ export const mobileArea: MobileArea = {
           let step = execute();
           while (step.pending) {
             const pending = step.pending;
-            const commit = (value: SidebarPreparation | RowPreparation) => {
+            const commit = (value: Preparation) => {
               step = execute({ command: pending.command, value });
               return step.committedPreparation;
             };
             if (pending instanceof PrepareRowCommand) await prepareRowCommand(app, pending, commit);
+            else if (pending instanceof PrepareManyRows) await prepareManyRows(app, req, batch.incarnation, pending, commit);
             else await prepareSidebarCommand(req, pending, commit);
           }
           if (step.storageLimitedCommandIds.size) {

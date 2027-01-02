@@ -25,6 +25,8 @@ import { differentTaskOccurrence, isTaskCommand, isTaskEdit } from "../tasks/mod
 import { hasDocumentBody } from "../reuse/sidebar";
 import { isInboxCommand } from "../reminders/model";
 import { isNoticeCommand, isWatchCommand } from "../notices/commands";
+import { isManyRowsCommand, leftRows } from "../database/manyRows/command";
+import { mobileManyRowsCommandSchema } from "../reuse/manyRows";
 import { isLinkCommand } from "../pageLinks/commands";
 import { receiveLinkChange } from "../pageLinks/replica";
 import { forgetPageLinks } from "../pageLinks/store";
@@ -109,6 +111,10 @@ function outboxChange(command: JournalCommand) {
     const { databaseId, id, values } = command.payload;
     // A place counts for every view in the manual order, as a new row does.
     return { ...change, key: JSON.stringify(["database-row", databaseId, id, command.type === "row.create" || rowPlace(command) ? null : Object.keys(values)]) };
+  }
+  if (isManyRowsCommand(command)) {
+    const { databaseId, ids, values } = command.payload;
+    return { ...change, key: JSON.stringify(["database-row", databaseId, ids, Object.keys(values)]) };
   }
   return change;
 }
@@ -210,6 +216,7 @@ export function notSent(entries: Entry[], frames: MobileCatalogEntry[]): NotSent
               && { deliveryUnconfirmed: true }),
           },
         }),
+        ...(entry.effect.leftRows && { leftRows: entry.effect.leftRows }),
         ...(entry.effect.relatedRowCreated && { relatedRowCreated: true }),
       },
     ];
@@ -350,6 +357,8 @@ export function* enqueueIn(
             ? mobileGalleryCommandSchema.parse(candidate)
             : isLinkCommand(candidate)
               ? mobileLinkCommandSchema.parse(candidate)
+            : isManyRowsCommand(candidate)
+              ? mobileManyRowsCommandSchema.parse(candidate)
             : isViewCommand(candidate) || isPresentationCommand(candidate) || isPropertyCommand(candidate)
               ? parseDatabaseEdit(candidate, context?.generation)
               : mobileCommandSchema.parse(candidate);
@@ -373,7 +382,7 @@ export function* enqueueIn(
     adoptedRowBases: undefined,
     propertyBase: undefined,
     view: (effect.view?.created || effect.view?.named) && { created: effect.view.created, named: effect.view.named },
-    rowBase: effect.rowBase && { createdAt: effect.rowBase.createdAt },
+    rowBase: effect.rowBase && { createdAt: effect.rowBase.createdAt, over: effect.rowBase.over },
   });
   if (effect.create && (!creation(command) || effect.create.id !== targetId(command))) throw new Error("The new frame must match its command.");
   const bases = Object.values(command.base);
@@ -448,6 +457,11 @@ export function* discardNotSent(tx: WriteTransaction, id: string): Task<boolean>
   if (!entry || JSON.parse(entry.command).type === "gallery.create") return false;
   if (entry.reason === "timer_log_generation_changed") yield* releaseTimerRun(tx, id);
   const command = JSON.parse(entry.command) as JournalCommand;
+  if (isManyRowsCommand(command)) {
+    // The rows that took it show it until the copy has it.
+    const shown = yield* tx.run(outboxChange(command), "UPDATE sync_outbox SET state = 'applied', reason = NULL WHERE id = ? AND state = 'not_sent' AND receipt_visible = 1", [id]);
+    if (shown.changes) return true;
+  }
   const result = yield* tx.run(outboxChange(command), "DELETE FROM sync_outbox WHERE id = ? AND state = 'not_sent'", [id]);
   // The arrangements that this one was made on top of go with it: they aren't listed (see `notSentFilter`).
   if (isPresentationCommand(command)) for (const former of command.dependsOn) yield* discardNotSent(tx, former);
@@ -589,6 +603,7 @@ export function* report(tx: WriteTransaction, id: string, reason: string, comman
   yield* tx.run(outboxChange(command), "UPDATE sync_outbox SET state = 'not_sent', reason = ?, receipt_visible = 0 WHERE id = ?", [reason, id]);
 }
 
+const rowWrites = new Set<JournalCommand["type"]>(["row.create", "row.setCells", "row.duplicate", "page.trash", "button.press"]);
 const pageWritable = (page?: PageFrame) => page?.role === "full" || page?.role === "editor";
 
 async function canReplay(
@@ -1093,6 +1108,12 @@ export async function planBatch(
   let preparesFiles = false;
   const newRows: MobileNewRow[] = [];
   const displaced: Entry[] = [];
+  // A change of many rows has no base: only the order of sending says what comes first. It waits until whatever was done to one
+  // of its rows before has an answer, and what was done to one after it waits for its own.
+  const rowEdits = new Map<string, string[]>();
+  const manyRowEdits = new Map<string, string[]>();
+  const unsettled = (edits: readonly string[] | undefined, but?: string) => !!edits?.some((id) => id !== but && !rejected.has(id) && !delivered.has(id));
+  const addEdit = (edits: Map<string, string[]>, row: string, id: string) => void edits.set(row, [...(edits.get(row) ?? []), id]);
 
   for (const planned of entries) {
     let entry = planned;
@@ -1149,6 +1170,13 @@ export async function planBatch(
         (entry.generation !== context.generation && entry.reason !== "timer_log_generation_changed" && entry.reason !== "delivery_unconfirmed_after_reset"));
     const retryExact = command.type === "row.setCells" && entry.state === "not_sent" && entry.reason === "exact_cell_bases_unavailable";
     if (!pending(entry) && !retryExact && !retryUnavailable && !checkHeldLog) continue;
+    if (isManyRowsCommand(command)) {
+      for (const row of command.payload.ids) for (const edits of [rowEdits, manyRowEdits]) addEdit(edits, row, id);
+    } else if (rowWrites.has(command.type)) {
+      const row = targetId(command);
+      addEdit(rowEdits, row, id);
+      if (unsettled(manyRowEdits.get(row))) continue;
+    }
     // Copies and removals affect the whole subtree. A later cover only depends on its own page.
     if (entry.state === "queued" && !entry.wire_command) {
       if (command.type === "page.setCover" && earlierCovers.has(command.payload.id)) continue;
@@ -1194,6 +1222,30 @@ export async function planBatch(
         batch.push(dispatch);
         selected.set(id, dispatch);
         if (batch.length === limit) break;
+      }
+      continue;
+    }
+    if (isManyRowsCommand(command)) {
+      const { databaseId, ids } = command.payload;
+      const uncertain = entry.state === "sent" && !entry.receipt;
+      const waiting = command.dependsOn.filter((dependency) => !proofs.has(dependency) && byId.has(dependency) && byId.get(dependency)!.state !== "applied");
+      if (services.transport?.supportsManyRows?.() !== true) rejected.set(id, "many_rows_unavailable");
+      else if (expired) rejected.set(id, uncertain ? "delivery_unconfirmed_after_expiry" : "expired");
+      else if (waiting.some((dependency) => rejected.has(dependency) || byId.get(dependency)!.state === "not_sent")) rejected.set(id, "dependency_failed");
+      else if (!frames.has("page:" + databaseId)) rejected.set(id, "access_changed");
+      else {
+        // It has a request of its own, after everything earlier about its rows has an answer.
+        const ready = !waiting.length && !ids.some((row) => unsettled(rowEdits.get(row), id));
+        if (ready && batch.length) break;
+        if (ready) {
+          // The server has nothing under an id that it found too far in the future. Any other goes as it was made.
+          const ahead = entry.receipt?.outcome === "refused" && entry.receipt.reason === "clock_skew" && timestamp > now + MOBILE_COMMAND_FUTURE_MS;
+          const wire = ahead ? { ...command, id: newId(), dependsOn: [] } : (entry.wire_command ?? { ...command, dependsOn: [] });
+          const dispatch = { entry, command: wire };
+          batch.push(dispatch);
+          selected.set(id, dispatch);
+          break;
+        }
       }
       continue;
     }
@@ -1715,8 +1767,8 @@ export async function planBatch(
           if (!reference) {
             // A projection carries a value and row identity. The field clock
             // can be ahead of the server timestamp in the frame.
-            if (birth !== rowBase!.createdAt || !Object.hasOwn(entry.base_values, field)) return true;
-            unchanged = stillAsSeen(entry.base_values[field], value);
+            if ((rowBase!.createdAt !== undefined && birth !== rowBase!.createdAt) || !Object.hasOwn(entry.base_values, field)) return true;
+            unchanged = stillAsSeen(entry.base_values[field], value) || !!rowBase!.over?.[field]?.some((before) => stillAsSeen(before, value));
           } else {
             let revision: string | undefined;
             if (typeof reference === "string") revision = reference;
@@ -2177,6 +2229,15 @@ export async function acknowledge(
           yield* tx.run(change, "UPDATE sync_outbox SET effect = json_remove(effect, '$.link'), receipt = ? WHERE id = ?", [JSON.stringify(outcome), id]);
           yield* report(tx, id, refusal, dispatch.command);
         }
+        continue;
+      }
+      if (isManyRowsCommand(dispatch.command) && outcome.outcome === "applied") {
+        const left = leftRows(outcome.rows);
+        yield* tx.run(
+          outboxChange(dispatch.command),
+          "UPDATE sync_outbox SET state = ?, reason = ?, receipt = ?, receipt_visible = 1, effect = CASE WHEN ? IS NULL THEN effect ELSE json_set(effect, '$.leftRows', json(?)) END WHERE id = ?",
+          [left ? "not_sent" : "applied", left ? "rows_refused" : null, JSON.stringify(outcome), left ? 1 : null, left ? JSON.stringify(left) : null, id],
+        );
         continue;
       }
       if (isWatchCommand(dispatch.command)) {

@@ -58,6 +58,23 @@ An edit that this iPad doesn't take throws `EditRefused` (`../refusals.ts`) with
 - **A column.** `replacePropertyFailure(record)` replaces only the version the person was shown. When the column changed once more, it keeps the present version with the held change (`review_values` in the outbox), so that "Changes not sent" shows it, and throws `PropertyChangedAgain` with a record to ask about again. A deleted column throws `PropertyEditError("deleted")`.
 - **Settings of a view.** `changeView` with `expected`, the settings as the sheet read them, throws `ViewChanged` when a setting it writes is now neither what the sheet read nor what the person wants. `current` holds the present values: saving again with them as `expected` replaces that version, and asks again only if there is yet another. When the view already is what the person wants, nothing is sent.
 
+## Many rows at once
+
+`setManyCells(selection, ids, values)` gives rows the same values as one command, `rows.setCells` ([contract](../../../../../docs/TRACKER_CONTRACTS.md#changing-many-rows)).
+Everything about it is in [`../manyRows`](../manyRows):
+
+- `write.ts` plans it: only rows that are there, aren't known to be locked and may be changed, and only columns with one value that aren't
+  fixed for this person. The plan is made again in the transaction that queues it. The copy of a database has no locks; the iPad knows
+  only those of pages in the sidebar, and the server refuses the others.
+- `command.ts` reads the entry as an edit of each row (`editsOfRows`), for the rows on screen, the order of the queue and the check of what is covered.
+  Rows the server refused, or that are missing, are left out there. The index `database_many_rows_commands` finds the entries of a database.
+- `selection.ts` holds what is selected in a view, `SelectCover.tsx` lies over a row or card meanwhile, `SelectionBar.tsx` and `ValueSheet.tsx` are
+  what is done with it. `DatabaseView.selectable()` has the rows in the order of the view. Once the server has answered, the bar names the
+  rows it left as they were (`readLeftRows`).
+
+An edit of one row after it has no revision to name. It keeps the value that was seen (`rowBase.values`) and those from before the change of many
+(`rowBase.over`): the cell may have either, as the server may have refused this row.
+
 ## Keys of rows
 
 A row's key (`WEB-12`) comes from the server in `row.keys`, its earlier ones in `formerKeys`; the app never makes one, so a row created offline has an empty ID until it is synced. `rowKeys.ts` keeps both in `database_row_keys` (migration **507**), by prefix and number: `putBatch` writes a row's keys in the transaction that writes its frame, and a trigger removes them with the frame, so an unfollowed, denied or cleared selection leaves none behind. A frame with fewer keys drops the others. The migration fills the table from the copies that are there. `keyLookup.ts` reads it for search, the pickers and links to items. Cost: about 50 bytes and 7 µs a row (1 MB at 20,000 rows; 0.1 s of CPU time on their first download).

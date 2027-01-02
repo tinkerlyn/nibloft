@@ -1,3 +1,4 @@
+import { hasRowSql, isManyRowsCommand, manyRowsSql } from "../database/manyRows/command";
 import { textWritten } from "../document/written";
 import { ROW_TEXT, type MobileNewRow } from "../reuse/contracts";
 import type { ReadTransaction, Task } from "../storage";
@@ -9,8 +10,9 @@ const FIELDS = 1000;
 /** The fields a later command writes on a row, as its base names them. */
 function fieldsOf(command: JournalCommand, rowId: string): string[] {
   if (command.type === "page.rename" && command.payload.id === rowId) return ["title"];
-  if (command.type !== "row.setCells" || command.payload.id !== rowId) return [];
-  return Object.keys(command.payload.values).map((id) => "p:" + id);
+  const writes = isManyRowsCommand(command) ? command.payload.ids.includes(rowId) : command.type === "row.setCells" && command.payload.id === rowId;
+  if (!writes) return [];
+  return Object.keys((command.payload as { values: object }).values).map((id) => "p:" + id);
 }
 
 /** What was written on a new row since it was made, as far as its queued commands tell, and room for its text. */
@@ -25,7 +27,8 @@ export function roomForRow(commands: Iterable<JournalCommand>, id: string): Mobi
  */
 export function* writtenOnRow(tx: ReadTransaction, id: string): Task<MobileNewRow | undefined> {
   const edits = yield* tx.all<{ command: string }>(
-    `SELECT command FROM sync_outbox WHERE json_extract(command, '$.type') IN ('row.setCells', 'page.rename') AND json_extract(command, '$.payload.id') = ?`,
+    `SELECT command FROM sync_outbox WHERE json_extract(command, '$.type') IN ('row.setCells', 'page.rename') AND json_extract(command, '$.payload.id') = ?1
+     UNION ALL SELECT command FROM sync_outbox WHERE ${manyRowsSql} AND ${hasRowSql("?1")}`,
     [id],
   );
   const written = new Set(edits.flatMap(({ command }) => fieldsOf(JSON.parse(command) as JournalCommand, id)));

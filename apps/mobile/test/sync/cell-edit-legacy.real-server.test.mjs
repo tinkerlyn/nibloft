@@ -133,6 +133,6 @@ it.each([true, false])(
   60_000,
 );
 
-it("guards every command that can split a legacy transaction for file work", () => {
-  expect(MOBILE_COMMAND_FILE_PREPARATION).toEqual(["page.restore", "page.duplicate", "row.duplicate", "row.create", "inbox.capture"]);
+it("guards every command that can split a legacy transaction, for file work or for many rows", () => {
+  expect(MOBILE_COMMAND_FILE_PREPARATION).toEqual(["page.restore", "page.duplicate", "row.duplicate", "row.create", "inbox.capture", "rows.setCells"]);
 });

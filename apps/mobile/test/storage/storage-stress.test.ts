@@ -480,6 +480,7 @@ describe("migrations", () => {
       { id: 514, owner: "D02", checksum: "255249b2716353a1e357058e299be67156e1231842400ac262d0737cce870970" },
       { id: 515, owner: "D02", checksum: "68283620e0025001db273073b2b17f5e5a66b4578aaa33f484e6d0ea7a4fddc2" },
       { id: 802, owner: "Discovery", checksum: "8695c2b637ad3bec96139e73b73901ee052427ba5dddc7d8581370569d35124e" },
+      { id: 803, owner: "Discovery", checksum: "45708336795f6d3cc57df9c23f098d846d660e31759e5d8e809aa25b49828821" },
     ]);
   });
 

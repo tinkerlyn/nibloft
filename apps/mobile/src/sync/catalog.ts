@@ -551,7 +551,7 @@ export async function replaceCatalog(
 
 function* clearVisibleReceipts(tx: WriteTransaction): Task<void> {
   // Database and personal receipts are covered by their own projections.
-  const other = `(json_extract(command, '$.type') IN ('row.create', 'row.setCells') OR (json_extract(command, '$.type') = 'page.deletePermanently' AND EXISTS (
+  const other = `(json_extract(command, '$.type') IN ('row.create', 'row.setCells', 'rows.setCells') OR (json_extract(command, '$.type') = 'page.deletePermanently' AND EXISTS (
       SELECT 1 FROM sync_frames, json_each(frame, '$.trash.pages') AS entry
       WHERE sync_frames.key = 'sidebar' AND json_extract(entry.value, '$.id') = json_extract(command, '$.payload.id')
     )) OR ${viewCommandSql} OR ${propertyCommandSql} OR ${presentationCommandSql}

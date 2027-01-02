@@ -41,6 +41,7 @@ import { partlyGranted } from "../../policy/copies";
 import { releaseCopiedEdits, visibleCommand } from "../../policy/pending";
 import { clearDatabaseProjections, clearSelection, framesTable, purgeDatabasePage, receiptTable, revokeDatabaseGrants, suspendSourceAssets, unavailableSelectionKey } from "./purge";
 import { sameCell } from "./overlay";
+import { hasRowSql, manyRowsSql } from "../manyRows/command";
 import { indexRowKeys } from "./rowKeys";
 import { compareDatabaseWatermark, invalidProjection, selectionKey } from "./selection";
 import type { BeforeSend, DatabaseSchema, DatabaseSelection, DatabaseTransport, RowFrame } from "./types";
@@ -89,6 +90,9 @@ const commands = "json_extract(command, '$.type') IN ('row.create', 'row.setCell
 const definitionCommandSql = `(${viewCommandSql} OR ${propertyCommandSql} OR ${presentationCommandSql})`;
 const DB = "json_extract(sync_outbox.command, '$.payload.databaseId')";
 const ROW = "json_extract(sync_outbox.command, '$.payload.id')";
+/** Edits of this database (`database`), and of this row if it is one (`row`): also those of many rows. */
+const editsOf = (database: string, row: string) =>
+  `((${commands} AND ${DB} = ${database} AND (${row} IS NULL OR ${ROW} = ${row})) OR (${manyRowsSql} AND ${DB} = ${database} AND (${row} IS NULL OR ${hasRowSql(row)})))`;
 
 export function* projectionState(tx: ReadTransaction, key: string): Task<ProjectionState | undefined> {
   const [row] = yield* tx.all<StateRow>("SELECT key, registration, position, generation, session, state, fence FROM database_selections WHERE key = ?", [key]);
@@ -192,11 +196,11 @@ type SettledReceipt = { id: string; view: number };
 function* settledReceipts(tx: ReadTransaction, selection: DatabaseSelection, state: Pick<ProjectionState, "key" | "generation">, session: string, generation = state.generation): Task<SettledReceipt[]> {
   return yield* tx.all<SettledReceipt>(
     `SELECT id, ${viewCommandSql} AS view FROM sync_outbox
-      WHERE ((${commands} AND ${DB} = ? AND (? IS NULL OR ${ROW} = ?)) OR (${definitionCommandSql} AND ${viewScopeSql} = ?))
+      WHERE (${editsOf("?1", "?2")} OR (${definitionCommandSql} AND ${viewScopeSql} = ?3))
       AND (state = 'applied' OR receipt_visible = 1)
-      AND (? IS NULL OR generation = ?) AND session = ?
-      AND id NOT IN (SELECT receipt FROM database_receipt_coverage WHERE selection = ?)`,
-    [selection.databaseId, selection.rowId ?? null, selection.rowId ?? null, state.key, generation, generation, session, state.key],
+      AND (?4 IS NULL OR generation = ?4) AND session = ?5
+      AND id NOT IN (SELECT receipt FROM database_receipt_coverage WHERE selection = ?3)`,
+    [selection.databaseId, selection.rowId ?? null, state.key, generation, session],
   );
 }
 
@@ -211,15 +215,15 @@ function* hasUncoveredAppliedDefinition(tx: ReadTransaction, key: string, genera
 
 const uncoveredReceipt = `EXISTS (
   SELECT 1 FROM database_selections AS s WHERE
-  ((${commands} AND s.database_id = ${DB} AND (s.row_scope IS NULL OR s.row_scope = ${ROW})) OR (${definitionCommandSql} AND s.key = ${viewScopeSql}))
+  (${editsOf("s.database_id", "s.row_scope")} OR (${definitionCommandSql} AND s.key = ${viewScopeSql}))
   AND s.state IS NOT NULL AND NOT EXISTS (
     SELECT 1 FROM database_receipt_coverage WHERE selection = s.key AND receipt = sync_outbox.id
   )
 )`;
 
 function* discardUnusedApplied(tx: WriteTransaction, selection: DatabaseSelection): Task<void> {
-  const match = `((${commands} AND ${DB} = ? AND (? IS NULL OR ${ROW} = ?)) OR (${definitionCommandSql} AND ${viewScopeSql} = ?)) AND NOT ${uncoveredReceipt}`;
-  const args = [selection.databaseId, selection.rowId ?? null, selection.rowId ?? null, selectionKey(selection)];
+  const match = `(${editsOf("?1", "?2")} OR (${definitionCommandSql} AND ${viewScopeSql} = ?3)) AND NOT ${uncoveredReceipt}`;
+  const args = [selection.databaseId, selection.rowId ?? null, selectionKey(selection)];
   yield* tx.run({ table: "sync_outbox" }, `DELETE FROM sync_outbox WHERE state = 'applied' AND ${match}`, args);
   yield* tx.run({ table: "sync_outbox" }, `UPDATE sync_outbox SET receipt_visible = 0 WHERE receipt_visible = 1 AND state = 'not_sent' AND ${match}`, args);
 }
@@ -784,7 +788,7 @@ function* trimViewingSelections(tx: WriteTransaction, active: readonly string[],
   const removed = yield* tx.all<{ key: string }>(
     `SELECT s.key FROM database_selections s
        WHERE s.state IS NOT NULL AND s.key NOT IN (SELECT value FROM json_each(?))
-         AND NOT EXISTS (SELECT 1 FROM sync_outbox WHERE ((${commands} AND ${DB} = s.database_id) OR (${definitionCommandSql} AND ${viewScopeSql} = s.key)) AND state IN ('queued', 'sent', 'not_sent', 'applied'))
+         AND NOT EXISTS (SELECT 1 FROM sync_outbox WHERE (((${commands} OR ${manyRowsSql}) AND ${DB} = s.database_id) OR (${definitionCommandSql} AND ${viewScopeSql} = s.key)) AND state IN ('queued', 'sent', 'not_sent', 'applied'))
          AND NOT EXISTS (SELECT 1 FROM (
            SELECT kind, id FROM download_pins WHERE dormant_at IS NULL
            UNION ALL SELECT 'page', value FROM json_each(?)

@@ -1,5 +1,5 @@
-import { isOffered, orderedOptions, t, type DatabaseData, type DatabaseProperty, type DatabaseRow, type SelectOption } from "@nibloft/shared";
-import { BULK_ROWS_MAX, isBulkColumn, type BulkEditAnswer, type BulkEditInput, type BulkResult } from "@nibloft/shared/bulk-edit";
+import { t, type DatabaseRow } from "@nibloft/shared";
+import { BULK_ROWS_MAX, type BulkEditAnswer, type BulkEditInput, type BulkResult } from "@nibloft/shared/bulk-edit";
 import { api, ApiError } from "../lib/api";
 import { randomId } from "../lib/browser";
 
@@ -49,34 +49,4 @@ export function resultOf({ rows, results }: BulkChange) {
     refused.set(why, [...(refused.get(why) ?? []), { id: one.id, title: titles.get(one.id) ?? "" }]);
   }
   return { ...count, refused: [...refused].map(([why, which]) => ({ why, rows: which })) };
-}
-
-/** The columns that can be changed in many rows, the status and the person responsible first: those have a button of their own. */
-export function bulkColumns({ properties, limits }: Pick<DatabaseData, "properties" | "limits">) {
-  const columns = properties.filter((prop) => isBulkColumn(prop) && !limits?.fixed?.includes(prop.id));
-  const first = (type: DatabaseProperty["type"], meaning: "task.status" | "task.assignee") =>
-    columns.find((prop) => prop.type === type && prop.config.meaning?.includes(meaning)) ?? columns.find((prop) => prop.type === type);
-  const own = [first("status", "task.status"), first("person", "task.assignee")].filter((prop) => prop !== undefined);
-  return { own, others: columns.filter((prop) => !own.includes(prop)) };
-}
-
-export interface BulkOption extends SelectOption {
-  /** What is sent: its name where several have it, as each row then gets the one offered there. */
-  value: string;
-  /** Rows that no option of this name is offered in. */
-  without: number;
-}
-
-/** The options offered in any of these rows, those of one name as one. */
-export function bulkOptions(prop: DatabaseProperty, properties: DatabaseProperty[], rows: Pick<DatabaseRow, "values">[]): BulkOption[] {
-  const named = new Map<string, SelectOption[]>();
-  for (const option of orderedOptions(prop)) {
-    const name = option.name.toLowerCase();
-    named.set(name, [...(named.get(name) ?? []), option]);
-  }
-  return [...named.values()].flatMap((same) => {
-    const without = same.some(({ when }) => !when) ? 0 : rows.filter(({ values }) => !same.some((option) => isOffered(option, { properties, values }))).length;
-    const shown = same.find((option) => rows.some(({ values }) => isOffered(option, { properties, values }))) ?? same[0]!;
-    return without < rows.length ? [{ ...shown, value: same.length > 1 ? shown.name : shown.id, without }] : [];
-  });
 }

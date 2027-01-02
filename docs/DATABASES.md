@@ -914,6 +914,20 @@ Select rows in a table, a list or on a board, and a bar at the lower edge of the
 
 If some of the rows are in a project that doesn't offer the option you choose, the panel says how many.
 
+### On the iPad
+
+**Select** is in the **⋯** menu of a table, a list and a board. Tap rows or cards to select them, and tap with **two fingers** to select all
+between the last one and this one, or put one finger on the first and one on the last. With VoiceOver, each row is a checkbox with the
+action **Select up to here**. **Done** ends it.
+
+- The bar below the view gives all of them one value, for the same properties as on the web. One change takes 500 rows at most.
+- **It works without a connection.** The rows have the new value at once, and it is sent as one change when there is a connection.
+- **Rows that couldn't be changed** go back to what they were. The bar says which, and **Changes not sent** in the sidebar names them with the
+  reason. **Retry** there is for these rows alone. Somebody who changed a row in the meantime isn't asked about: the last change holds, as on the web.
+- The automations of the database run on the server once the change arrives.
+- **Duplicate** and **Move to trash** for many rows, and properties with several values, are on the web only so far.
+- With a server older than this version, **Select** isn't there.
+
 ## Database evaluation
 
 `@nibloft/shared` exports `evaluateDatabaseRows` for one database at a time. Supply the ordered property definitions,

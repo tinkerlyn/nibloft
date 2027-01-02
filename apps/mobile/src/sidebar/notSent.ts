@@ -8,7 +8,8 @@ import { isPresentationCommand } from "../database/presentation/command";
 import { arrangementReason } from "../database/presentation/notSent";
 import { describeViewFailure } from "../database/view-config/notSent";
 import { isViewCommand } from "../database/view-config/command";
-import { describeDatabaseFailure, type DatabaseFailure, type FailureFormat } from "../database/notSent";
+import { isManyRowsCommand } from "../database/manyRows/command";
+import { describeDatabaseFailure, describeManyRows, type DatabaseFailure, type FailureFormat } from "../database/notSent";
 import { lifecycleLabels, type PageAction } from "../page-actions/model";
 import { isStorageLimit, storedStorageLimitKey } from "../policy/storage-limit";
 import type { NotSent } from "../sync";
@@ -212,6 +213,10 @@ export function describeNotSent(record: NotSent | DatabaseFailure, catalog: Cata
       canRetry: !!page && page.role !== "viewer" && commentCanRetry(reason, command.type),
       copyText: reaction || body === undefined ? undefined : copiedComment(body),
     };
+  }
+  if (isManyRowsCommand(command)) {
+    const database = catalog.pages.get(command.payload.databaseId);
+    return describeManyRows(record, command, database && pageTitle(database, t), t, format);
   }
   if (isPropertyCommand(command)) return describePropertyFailure(record, command, catalog.pages.get(propertyDatabase(command)), t);
   const id = "id" in command.payload && typeof command.payload.id === "string" ? command.payload.id : undefined;

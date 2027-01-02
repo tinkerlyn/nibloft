@@ -20,6 +20,7 @@ import {
   placeAt,
   type RowPlace,
 } from "@nibloft/shared";
+import type { Spot } from "@nibloft/shared/bulk-edit";
 import { FeatureMarks } from "../components/FeatureParts";
 import { MoveCard, SelectionBar } from "../components/LateDialogs";
 import { featureOn } from "../lib/features";
@@ -39,7 +40,7 @@ import { toldApart } from "./offers";
 import { useRelatedGroups } from "./relatedGroups";
 import type { MoveChoice } from "./MoveCard";
 import { DROP_ITEM, DropLine, dropSpot, markDrop, orderSteps, saySorted, scrollWhileDragging, sortedBy, SortedNote, stepByKey } from "./ordering";
-import { SelectBox, useRowSelection, type Spot } from "./selection";
+import { SelectBox, useRowSelection } from "./selection";
 
 /** Cards shown at first in each column, and added each time it is scrolled to the bottom. */
 const CARDS_BATCH = 50;

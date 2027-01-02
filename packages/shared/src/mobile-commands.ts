@@ -34,6 +34,7 @@ import { createPageInput, movePageInput, reorderFavoritesInput, savedSearchInput
 import { mobileTimerLogDestination, mobileTimerPreferencesPatch } from "./mobile-timer.js";
 import { reorderWorkspacesInput } from "./workspaces.js";
 import { captureInput } from "./capture.js";
+import { BULK_ROWS_MAX } from "./bulk-edit.js";
 import { addWebLinkInput, renameWebLinkInput } from "./web-links.js";
 import type { PresentationDocument } from "./presentation.js";
 import { t } from "./i18n/index.js";
@@ -43,8 +44,8 @@ export const MOBILE_COMMAND_FUTURE_MS = 5 * 60_000;
 export const MOBILE_COMMAND_BATCH_MAX = 50;
 /** Optional command response header containing the IDs refused by the storage limit. */
 export const MOBILE_STORAGE_LIMITED_COMMANDS_HEADER = "nibloft-storage-limited-commands";
-/** These handlers can commit a batch prefix before preparing files outside SQLite. */
-export const MOBILE_COMMAND_FILE_PREPARATION = ["page.restore", "page.duplicate", "row.duplicate", "row.create", "inbox.capture"] as const satisfies readonly MobileDeviceCommand["type"][];
+/** These handlers can commit a batch prefix before preparing files outside SQLite, or changing many rows in steps. */
+export const MOBILE_COMMAND_FILE_PREPARATION = ["page.restore", "page.duplicate", "row.duplicate", "row.create", "inbox.capture", "rows.setCells"] as const satisfies readonly MobileDeviceCommand["type"][];
 export const MOBILE_COMMAND_BATCH_MAX_BYTES = 256 * 1024;
 export const MOBILE_CAPTURE_BATCH_MAX_BYTES = 640 * 1024;
 export const MOBILE_CAPTURE_RECEIPTS_PER_ACCOUNT = 20_000;
@@ -348,6 +349,24 @@ const linkCommands = [
 ] as const;
 export const mobileLinkCommandSchema = z.discriminatedUnion("type", linkCommands);
 export type MobileLinkCommand = z.infer<typeof mobileLinkCommandSchema>;
+/**
+ * The same values for many rows of a database (discovery `commands.manyRows`): one command, and one operation under its id. It has
+ * no base, as each row is judged by itself when it arrives. `ids` are ids only: a device has no use for the keys of rows.
+ * Apart from the other commands, which older apps list in full.
+ */
+export const mobileManyRowsCommandSchema = command(
+  "rows.setCells",
+  z.strictObject({
+    databaseId: id,
+    ids: z
+      .array(id)
+      .min(1)
+      .max(BULK_ROWS_MAX)
+      .refine((ids) => new Set(ids).size === ids.length, "Name each row once."),
+    values: z.record(z.string().min(1).max(64), z.json()).refine((values) => Object.keys(values).length > 0, "Supply at least one cell to edit."),
+  }),
+);
+export type MobileManyRowsCommand = z.infer<typeof mobileManyRowsCommandSchema>;
 /** In `written` of a new row: text stands on its page. The other names are those of its fields, `title` and `p:<column>`. */
 export const ROW_TEXT = "text";
 /**
@@ -370,6 +389,7 @@ export const mobileDeviceCommandBatchSchema = mobileCommandBatchSchema.extend({
         mobileGalleryCommandSchema,
         mobileCaptureCommandSchema,
         ...linkCommands,
+        mobileManyRowsCommandSchema,
       ]),
     )
     .min(1)
@@ -438,6 +458,16 @@ export const mobileCaptureResultSchema = z.strictObject({
   fallback: z.literal("destination_unavailable").optional(),
   presetsDiscarded: z.literal(true).optional(),
 });
+/**
+ * What became of the rows of a `rows.setCells`, where it is something else than the values they were given: they have all others.
+ * `refused` has the rows that the server refused for the same reason in the same words together, `missing` those that aren't there,
+ * or not for this person.
+ */
+export const mobileManyRowsResultSchema = z.strictObject({
+  refused: z.array(z.strictObject({ reason: z.string().max(64), message: z.string(), ids: z.array(id).min(1) })),
+  missing: z.array(id),
+});
+export type MobileManyRowsResult = z.infer<typeof mobileManyRowsResultSchema>;
 export const mobileCommandOutcomeSchema = z.discriminatedUnion("outcome", [
   z.strictObject({
     id: commandId,
@@ -445,6 +475,7 @@ export const mobileCommandOutcomeSchema = z.discriminatedUnion("outcome", [
     target: mobileCommandTargetSchema,
     action: mobileActionResultSchema.optional(),
     capture: mobileCaptureResultSchema.optional(),
+    rows: mobileManyRowsResultSchema.optional(),
   }),
   z.discriminatedUnion("reason", [
     z.strictObject({
@@ -504,7 +535,8 @@ export type MobileDeviceCommand =
   | MobilePageCommand
   | MobileGalleryCommand
   | MobileCaptureCommand
-  | MobileLinkCommand;
+  | MobileLinkCommand
+  | MobileManyRowsCommand;
 export type MobileActionCommand = Extract<MobileCommand, { type: MobileActionType }>;
 export type MobileStructuredCommand = Exclude<MobileCommand, MobileActionCommand>;
 export type MobileCommandBatch = z.infer<typeof mobileCommandBatchSchema>;
