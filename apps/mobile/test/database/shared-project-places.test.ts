@@ -39,8 +39,31 @@ const places = {
   ],
 };
 
+const files = readdirSync(src, { recursive: true, encoding: "utf8" }).filter((path) => /\.tsx?$/.test(path) && !/\.test\./.test(path));
+
 it("knows each place that takes a database", () => {
-  const files = readdirSync(src, { recursive: true, encoding: "utf8" }).filter((path) => /\.tsx?$/.test(path) && !/\.test\./.test(path));
   const asking = files.filter((path) => asks.test(readFileSync(join(src, path), "utf8")));
   expect(asking.sort()).toEqual(Object.values(places).flat().sort());
+});
+
+/**
+ * The same for features of a space (`src/features/places.ts`). Somebody with one project isn't in the space, and the server tells
+ * them nothing of its features: `test/features/real-server.test.mjs` has such a person.
+ */
+const features = /\b(?:isOn|placesIn|placeAt|drawsSection|useFeatures|readFeatures|switchFeature|readProgress)\(|admin\.features/;
+const ofFeatures = {
+  /** Only for spaces that they are in: somebody with one project has neither "Trackers" nor its page. */
+  places: ["features/context.ts", "features/places.ts", "features/FeaturePlacePage.tsx", "sidebar/model.ts", "commands/actions.ts", "shell/AppShell.tsx"],
+  /** The switches: for owners of the space. */
+  switches: ["spaces/SpaceSettingsSheet.tsx", "features/FeatureSettings.tsx"],
+  /** On the page of their project: the server is asked, and counts the items that they may read. */
+  sections: ["features/PluginSection.tsx", "features/trackers/Progress.tsx", "database/DatabaseRowPage.tsx"],
+  /** The requests themselves. */
+  asks: ["features/remote.ts"],
+};
+
+it("knows each place that asks for a feature of a space", () => {
+  const named = ["database/ordering.ts"]; // A `placeAt` of its own, for a row among others.
+  const asking = files.filter((path) => !named.includes(path) && features.test(readFileSync(join(src, path), "utf8")));
+  expect(asking.sort()).toEqual(Object.values(ofFeatures).flat().sort());
 });

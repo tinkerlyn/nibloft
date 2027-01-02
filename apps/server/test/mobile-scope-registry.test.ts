@@ -225,6 +225,10 @@ const legacyAccountParams = new Set([
   "DELETE /api/workspaces/:id/members/:userId",
   "PUT /api/workspaces/:id/groups",
   "DELETE /api/workspaces/:id/groups/:groupId",
+  // The handlers ask whether the person owns the space, or reads the page in a space where the feature is on.
+  "GET /api/workspaces/:id/features",
+  "PATCH /api/workspaces/:id/features/:feature",
+  "GET /api/features/product_management/progress/:pageId",
 ]);
 
 it("validates all registered declarations and rejects an unknown guest parity route at startup", async () => {

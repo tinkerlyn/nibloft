@@ -4,6 +4,7 @@ import { z } from "zod";
 import { accountAdminCompatibility, type AccountAdminPolicy } from "../parity/account-admin/inventory.js";
 import { consumeOperatorApproval, isOperatorRequest } from "../parity/account-admin/operator.js";
 import { contentAdminCompatibility } from "../parity/content-admin/inventory.js";
+import { featureCompatibility } from "../parity/features/inventory.js";
 import { spaceAdminCompatibility } from "../parity/space-admin/inventory.js";
 import { sharingCompatibility } from "../parity/sharing/inventory.js";
 import { mobileActionBrowserRoutes, mobileOperationHandler, mobileOperations, type MobileOperation } from "./operations.js";
@@ -82,6 +83,7 @@ const compatibility = new Map<string, RegisteredMobileScope>([
   ...spaceAdminCompatibility,
   ...contentAdminCompatibility,
   ...accountAdminCompatibility,
+  ...featureCompatibility,
   ["POST /api/mobile/v1/account/step-up/browser", { credentials: "legacy" }],
   [
     "GET /api/capabilities",

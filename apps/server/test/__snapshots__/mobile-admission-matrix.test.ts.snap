@@ -1796,6 +1796,22 @@ exports[`snapshots device admission and every registered declaration > declared 
       "target": "self",
     },
   },
+  "GET /api/features/product_management/progress/:pageId": {
+    "credentials": "legacy",
+    "device": {
+      "credentials": "device",
+      "guests": {
+        "method": "GET",
+        "route": "/api/features/product_management/progress/:pageId",
+      },
+      "kind": "account",
+      "methods": [
+        "GET",
+      ],
+      "minimum": "viewer",
+      "target": "self",
+    },
+  },
   "GET /api/forms/:token": {
     "credentials": "legacy",
     "ignoreDeviceBearer": true,
@@ -2864,6 +2880,22 @@ exports[`snapshots device admission and every registered declaration > declared 
       "target": "self",
     },
   },
+  "GET /api/workspaces/:id/features": {
+    "credentials": "legacy",
+    "device": {
+      "credentials": "device",
+      "guests": {
+        "method": "GET",
+        "route": "/api/workspaces/:id/features",
+      },
+      "kind": "account",
+      "methods": [
+        "GET",
+      ],
+      "minimum": "viewer",
+      "target": "self",
+    },
+  },
   "GET /api/workspaces/:id/member-lookup": {
     "credentials": "device",
     "guests": {
@@ -3088,6 +3120,22 @@ exports[`snapshots device admission and every registered declaration > declared 
       "guests": {
         "method": "PATCH",
         "route": "/api/workspaces/:id",
+      },
+      "kind": "account",
+      "methods": [
+        "PATCH",
+      ],
+      "minimum": "full",
+      "target": "self",
+    },
+  },
+  "PATCH /api/workspaces/:id/features/:feature": {
+    "credentials": "legacy",
+    "device": {
+      "credentials": "device",
+      "guests": {
+        "method": "PATCH",
+        "route": "/api/workspaces/:id/features/:feature",
       },
       "kind": "account",
       "methods": [
@@ -4904,7 +4952,6 @@ exports[`snapshots device admission and every registered declaration > device ad
     "GET /api/features/product_management/databases/:databaseId/pull-requests",
     "GET /api/features/product_management/on/:pageId",
     "GET /api/features/product_management/pages/:pageId/pull-requests",
-    "GET /api/features/product_management/progress/:pageId",
     "GET /api/features/product_management/setups/:setupId/access",
     "GET /api/features/product_management/spaces/:spaceId/adoptable",
     "GET /api/features/product_management/spaces/:spaceId/github",
@@ -4997,7 +5044,6 @@ exports[`snapshots device admission and every registered declaration > device ad
     "GET /api/users",
     "GET /api/whats-new",
     "GET /api/workspaces",
-    "GET /api/workspaces/:id/features",
     "GET /api/workspaces/:id/pages",
     "GET /api/workspaces/:id/trash",
     "GET /collab",
@@ -5026,7 +5072,6 @@ exports[`snapshots device admission and every registered declaration > device ad
     "PATCH /api/scim/v2/Users/:id",
     "PATCH /api/search/saved/:id",
     "PATCH /api/teams/:teamId/groups/:groupId",
-    "PATCH /api/workspaces/:id/features/:feature",
     "POST /api/admin/event-deliveries/:id/retry",
     "POST /api/admin/groups",
     "POST /api/admin/machine-keys",
@@ -5289,6 +5334,7 @@ exports[`snapshots device admission and every registered declaration > device ad
     "GET /api/capabilities",
     "GET /api/databases/:id/export",
     "GET /api/databases/:id/properties/:propId/numbering",
+    "GET /api/features/product_management/progress/:pageId",
     "GET /api/groups",
     "GET /api/import/files",
     "GET /api/items/by-key/:key",
@@ -5356,6 +5402,7 @@ exports[`snapshots device admission and every registered declaration > device ad
     "GET /api/tokens/activity",
     "GET /api/users/lookup",
     "GET /api/workspaces/:id/export",
+    "GET /api/workspaces/:id/features",
     "GET /api/workspaces/:id/member-lookup",
     "GET /api/workspaces/:id/members",
     "HEAD /api/mobile/v1/assets/download",
@@ -5365,6 +5412,7 @@ exports[`snapshots device admission and every registered declaration > device ad
     "PATCH /api/mobile/v1/push/registration",
     "PATCH /api/pages/:id/attachments/:fileId",
     "PATCH /api/workspaces/:id",
+    "PATCH /api/workspaces/:id/features/:feature",
     "POST /api/admin/setup/done",
     "POST /api/auth/me/avatar",
     "POST /api/databases/:id/import",

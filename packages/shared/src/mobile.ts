@@ -70,10 +70,23 @@ export const mobileOperationsSchema = z.object({
       timerLogRenewal: flag,
       timerLogReuseNotice: flag,
       reminderBadge: flag,
+      /** Which features are on in the person's spaces, with `includeSpaceFeatures`. */
+      spaceFeatures: flag,
     })
     .optional(),
   spaceAdmin: z
-    .object({ spaces: flag, membership: flag, memberLookup: flag, tour: flag, setupAssistant: flag, bootstrap: flag, writeReceipts: flag, expectedRoles: flag })
+    .object({
+      spaces: flag,
+      membership: flag,
+      memberLookup: flag,
+      tour: flag,
+      setupAssistant: flag,
+      bootstrap: flag,
+      writeReceipts: flag,
+      expectedRoles: flag,
+      /** The browser's routes for the features of a space are admitted: their list and switch for its owners. */
+      features: flag,
+    })
     .optional(),
   sharing: z.object({ grants: flag, publicLinks: flag, forms: flag, writeReceipts: flag, expectedRoles: flag, emailLookup: flag }).optional(),
   contentAdmin: z.object({ history: flag, templates: flag, import: flag, export: flag }).optional(),

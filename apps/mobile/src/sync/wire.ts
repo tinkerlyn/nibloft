@@ -217,6 +217,7 @@ export function connectionTransport(connection: ConnectionClient, identity: Acco
           savedSearches: personal?.savedSearches,
           notices: personal?.notices === true,
           watchedViews: personal?.watchedViews === true,
+          spaceFeatures: personal?.spaceFeatures === true,
           reminders: personal?.reminders,
           notifications: personal?.notifications,
           timer: personal && (personal.timer === true || personal.timerSync === true),

@@ -1,4 +1,4 @@
-import { Fragment, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, lazy, Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { usePageInset } from "../shell/GutterFrame";
 import { Alert, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import { NativeMenuButton } from "../../modules/popover";
@@ -24,6 +24,9 @@ import { commitDatabaseCell, optionCreator } from "./writes";
 import type { Place } from "../document/places";
 import type { DiscoveryReplica } from "../library/replica";
 import { headerOf, isPropertiesSection, layoutSections, resolveLayout, sectionApplies, type PresentationDocument, type PresentationLayout } from "../reuse/presentation";
+import { FeaturesContext } from "../features/context";
+import { drawsSection, type PluginSection as PluginSectionOf } from "../features/places";
+import { PluginSection } from "../features/PluginSection";
 import { GutterBleed } from "../shell/GutterFrame";
 import type { NotSent } from "../sync";
 import { nativePageId } from "../sync/native";
@@ -113,6 +116,7 @@ export function DatabaseRowPage(props: Props) {
   const narrow = useProjection({ model, selection: single, online, follow: !fromSource });
   const selection: DatabaseSelection = fromSource ? parent : single;
   const [editing, setEditing] = useState<EditedProperty>();
+  const onItems = useCallback((id: string, listener: () => void) => model?.subscribeItems(id, listener) ?? (() => undefined), [model]);
   const retainDraft = useCallback(() => model?.protectViewing(selection) ?? (() => undefined), [model, selection]);
   const editor = useRef<CellEditorHandle>(null);
   const window = state?.window;
@@ -120,6 +124,7 @@ export function DatabaseRowPage(props: Props) {
   latestInfo.current = window?.info;
   const row = window?.rows[0];
   const preference = window?.rowProperties;
+  const features = useContext(FeaturesContext);
   const view = preference?.view ?? "all";
   const [reveal, setReveal] = useState(false);
   useEffect(() => setReveal(false), [model, databaseId, rowId, preference?.workspaceId, view]);
@@ -533,8 +538,16 @@ export function DatabaseRowPage(props: Props) {
     hidden: hidden.length,
     // Whoever puts the properties away puts the links away with them.
     links: !off && linksShown,
-    draws: (kind) =>
-      ({ text: !!text, comments: !!comments, backlinks: !!discovery, activity: model.activity.supported(), files: filesSupported, view: !!shownRows })[kind],
+    draws: (kind, section) =>
+      ({
+        text: !!text,
+        comments: !!comments,
+        backlinks: !!discovery,
+        activity: model.activity.supported(),
+        files: filesSupported,
+        view: !!shownRows,
+        plugin: kind === "plugin" && drawsSection(features, section as PluginSectionOf),
+      })[kind],
     folds,
     kept: busy || linking ? rest.current : undefined,
     edited: editing?.propertyId ?? tapped?.propertyId,
@@ -583,6 +596,20 @@ export function DatabaseRowPage(props: Props) {
           onEditing={editsInView}
         />
       ) : null;
+    if (part.kind === "plugin")
+      return (
+        <PluginSection
+          identity={identity}
+          section={part.section}
+          pageId={rowId}
+          workspaceId={preference?.workspaceId}
+          folded={part.folded}
+          onFold={onFold}
+          waits={!!place.waits}
+          online={online}
+          onItems={onItems}
+        />
+      );
     if (part.kind === "activity")
       return (
         <ActivitySection

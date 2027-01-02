@@ -4,6 +4,7 @@ import { DatabaseRowPage } from "../../src/database/DatabaseRowPage";
 import type { DocumentControl } from "../../src/document/edit/DocumentEditor";
 import { showPassage } from "../../src/document/passages";
 import type { DatabaseTransport } from "../../src/database/model";
+import { FeaturesContext, type Features } from "../../src/features/context";
 import { scrollToShow, type SeenPage } from "../../src/database/page/seen";
 import type { ActivityEntry, ActivityPage } from "../../src/reuse/activity";
 import type { CellValue, DatabaseProperty, MobileDatabaseFrame } from "../../src/reuse/database";
@@ -17,6 +18,7 @@ vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second o
 
 const ui = vi.hoisted(() => ({
   open: vi.fn(),
+  progress: vi.fn(),
   scrollTo: vi.fn(),
   editable: true,
   files: false,
@@ -127,6 +129,7 @@ vi.mock("../../src/document/read/DocumentReader", async () => {
   };
 });
 vi.mock("../../src/plugins/fallback/PluginPage", () => ({}));
+vi.mock(import("../../src/features/remote"), async (actual) => ({ ...(await actual()), readProgress: ui.progress }));
 vi.mock("../../src/database/ProjectionAction", () => ({
   ProjectionAction: () => null,
   ProjectionStatus: () => null,
@@ -206,13 +209,21 @@ async function mount(document: PresentationDocument | null, { role = "full", ver
   const tree = nativeRoot();
   cleanup.push(tree.unmount);
   const all = () => tree.container.all();
-  const until = (check: () => void) => vi.waitFor(async () => act(async () => check()), { interval: 5, timeout: 5000 });
+  // Checked outside `act`: a check that fails inside it takes along what React had to do at that moment.
+  const until = (check: () => void) =>
+    vi.waitFor(
+      async () => {
+        await act(async () => undefined);
+        check();
+      },
+      { interval: 5, timeout: 5000 },
+    );
   const reader = () => all().find(({ kind }) => kind === "Reader");
   const scroll = () => all().find(({ kind, props }) => kind === "ScrollView" && !props.horizontal)!;
   const slot = () => reader()!.parentNode!;
   const at = (y: number, height = 0) => ({ nativeEvent: { layout: { x: 0, y, width: 0, height } } });
-  const place = async (rowId: string, extra: object = {}) =>
-    tree.render(
+  const place = async (rowId: string, extra: object = {}, render: (node: ReactNode) => Promise<unknown> = tree.render) =>
+    render(
       <DatabaseRowPage
         key={rowId}
         {...{ identity, ...selection, rowId, held: [], online: false, weekStartsOn: 1, canEdit: true, scoped: single, send: vi.fn() }}
@@ -222,14 +233,15 @@ async function mount(document: PresentationDocument | null, { role = "full", ver
   return {
     ...d,
     asked,
+    projection,
     tree,
     all,
     until,
     reader,
     slot,
     scroll,
-    show: async (rowId = "one", extra: object = {}) => {
-      await place(rowId, extra);
+    show: async (rowId = "one", extra: object = {}, render?: (node: ReactNode) => Promise<unknown>) => {
+      await place(rowId, extra, render);
       await until(() => expect(all().some(({ kind }) => kind === "ScrollView")).toBe(true));
       await until(() => expect(all().some(({ text }) => text === rowId)).toBe(true));
     },
@@ -290,6 +302,51 @@ describe("the header", () => {
     await act(async () => f.cell("budget").props.cancel());
     await act(async () => f.cell("budget", 1).props.onEdit());
     expect([f.cell("budget").kind, f.cell("budget", 1).kind]).toEqual(["Cell", "Editor"]);
+  });
+});
+
+describe("a section of a feature", () => {
+  const section = { ...plain("plugin"), pluginId: "product_management", name: "progress", fallback: "Off here" };
+  const arranged = arrangement([work, tab("plan", "Plan", [section])]);
+  const shownWith = async (features: Features) => {
+    const f = await mount(arranged);
+    const given = (node: ReactNode) => f.tree.render(<FeaturesContext.Provider value={features}>{node}</FeaturesContext.Provider>);
+    await f.show("one", {}, given);
+    return f;
+  };
+  // The space of the fixture's pages.
+  const known = { members: new Set([page("one").workspaceId]), spaces: new Map() };
+
+  it("stands on its tab, and says what the layout has for when the feature is off", async () => {
+    const f = await shownWith({ supported: true, ...known });
+    expect(f.tabs()).toEqual(["[Work]", "Plan"]);
+    await f.choose("Plan");
+    expect(f.all().some(({ props }) => props.accessibilityRole === "header" && props.accessibilityLabel === t("trackerSetup.progress"))).toBe(true);
+    expect(f.all().some(({ kind, text }) => kind === "Text" && text === "Off here")).toBe(true);
+  });
+
+  it("asks again once an item of its database has changed", async () => {
+    const { workspaceId } = page("one");
+    const space = { id: workspaceId, features: [{ id: "product_management", name: "Product management" }] };
+    const counts = { databaseId: selection.databaseId, started: 0, total: 2, cancelled: 0 };
+    ui.progress.mockReset().mockResolvedValue({ ...counts, done: 0 });
+    const f = await mount(arrangement([tab("plan", "Plan", [section])]));
+    const features: Features = { supported: true, members: new Set([workspaceId]), spaces: new Map([[workspaceId, space]]) };
+    await f.show("one", { online: true }, (node) => f.tree.render(<FeaturesContext.Provider value={features}>{node}</FeaturesContext.Provider>));
+    const says = (done: number, percent: string) =>
+      f.until(() => expect(f.tree.container.text).toContain(t("trackerSetup.progressDone", { done, total: 2, percent })));
+    await says(0, "0%");
+    expect(ui.progress).toHaveBeenCalledTimes(1);
+    ui.progress.mockResolvedValue({ ...counts, done: 1 });
+    f.projection.nextFrames([row("two", "one", { kind: "bug", budget: 6, steps: "Open it" })]);
+    await act(async () => void (await f.model.refresh(selection)));
+    await says(1, "50%");
+    expect(ui.progress).toHaveBeenCalledTimes(2);
+  });
+
+  it("isn't there with a server that says nothing of features", async () => {
+    const f = await shownWith({ supported: false, ...known });
+    expect(f.tabs()).toEqual([]);
   });
 });
 

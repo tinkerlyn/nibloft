@@ -91,6 +91,7 @@ function workspaceAudit() {
 beforeAll(async () => {
   app = await makeApp();
   first = await setupAdmin(app);
+  ok(await first.patch("/api/admin/plugins/product_management", { enabled: true }));
   anon = new Client(app);
   for (const role of roles) {
     const user = addUser(role, role === "administrator" ? "admin" : role === "guest" ? "guest" : "member");
@@ -158,6 +159,13 @@ const matrix: RouteCase[] = [
     allowed: ["owner"],
     write: true,
     request: (id) => ({ method: "DELETE", path: ws(id) + "/groups/" + groupId }),
+  },
+  { key: "GET /api/workspaces/:id/features", allowed: ["owner"], request: (id) => ({ method: "GET", path: ws(id) + "/features" }) },
+  {
+    // No `write`: it takes no receipt, because the same switch again changes nothing.
+    key: "PATCH /api/workspaces/:id/features/:feature",
+    allowed: ["owner"],
+    request: (id) => ({ method: "PATCH", path: ws(id) + "/features/product_management", body: { enabled: true } }),
   },
   { key: "GET /api/onboarding", allowed: roles.filter((role) => role !== "disabled"), request: () => ({ method: "GET", path: "/api/onboarding" }) },
   {

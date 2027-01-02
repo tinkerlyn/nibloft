@@ -642,6 +642,21 @@ export class DatabaseModel {
     return this.canRead() ? result : undefined;
   }
 
+  /**
+   * Called when items come or go in this iPad's copy of a database, or a value or a column of them changes. Not for their titles and
+   * texts, in which somebody may be typing. An edit made here is told once the server has it.
+   */
+  subscribeItems(databaseId: string, listener: () => void) {
+    const tells = (key: string) => {
+      const [scope, sources, structural, fields = {}] = JSON.parse(key) as [string, string[], boolean?, Record<string, string[]>?];
+      if (JSON.parse(scope)[0] !== databaseId) return false;
+      return !sources.length || structural || sources.includes("schema") || Object.values(fields).some((changed) => changed.some((id) => !id.startsWith("$")));
+    };
+    return this.replica.subscribe(({ changes }) => {
+      if (changes.some(({ table, key }) => table === "database_frames" && !!key && tells(key))) listener();
+    });
+  }
+
   subscribeRelationChoices(listener: () => void) {
     return this.replica.subscribe(({ changes }) => {
       if (changes.some(({ table }) => ["database_frames", "database_selections", "sync_catalog", "sync_frames", "sync_recovery"].includes(table))) listener();

@@ -5703,6 +5703,13 @@ export const en = {
   "mobileAccount.unknownValue": "Set on another device. This version does not support that value.",
   "mobileAccount.updateNeeded": "This server needs an update before settings can sync.",
 
+  "mobileFeatures.trackersInBrowser": "Trackers are set up and connected with GitHub in the browser for now.",
+  "mobileFeatures.noTracker": "There is no tracker here yet. For now, you set one up in the browser.",
+  "mobileFeatures.progressNeedsConnection": "The progress shows here once there is a connection.",
+  "mobileFeatures.progressFailed": "The progress couldn’t be loaded.",
+  "mobileFeatures.switchNeedsConnection": "Connect to the server to switch a feature on or off.",
+  "mobileFeatures.loadFailed": "The features of this space couldn’t be loaded.",
+  "mobileFeatures.settingsInBrowser": "Its settings are in the browser for now.",
   "mobileSpaces.changed": "Space access or order changed. Review the current list and try again.",
   "mobileSpaces.checkOrder": "Check current order",
   "mobileSpaces.guest": "Guest",

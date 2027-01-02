@@ -8,6 +8,7 @@ import {
   TASKS_DONE_DAYS,
   type Locale,
   type DeviceNotice,
+  type MobileFeatureSpace,
   type MobileSavedSearch,
   type MobilePersonalCategory,
   type MobilePersonalFrame,
@@ -186,6 +187,7 @@ export function projectPersonal(
   timer?: { handlers: MobileTimerHandlers; prefsRev: number },
   searches?: MobileSavedSearch[],
   notices?: PersonalNotices,
+  featureSpaces: MobileFeatureSpace[] = [],
 ) {
   const { user, sessionId } = principal;
   const revisions = createRevisions({ userId: user.id, sessionId, incarnation }, secret);
@@ -274,5 +276,6 @@ export function projectPersonal(
   if (notices?.limited && !limited.includes("notifications")) limited.push("notifications");
   if (timer) frames.push(frame(projectTimer(revisions, timer.handlers, user, timer.prefsRev)).value);
   for (const search of searches ?? []) frames.push(frame({ kind: "savedSearch", id: search.id, pageId: null, value: search }).value);
+  if (featureSpaces.length) frames.push(frame({ kind: "spaceFeatures", id: "spaceFeatures", pageId: null, value: { spaces: featureSpaces } }).value);
   return { frames, limited, next, references, tasksTruncated };
 }

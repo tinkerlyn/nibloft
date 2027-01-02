@@ -307,8 +307,11 @@ another tracker of the space is refused with 409 `database_in_tracker`.
 **Copies and files.** A copied database carries its meanings and is in no tracker, so nothing counts twice. Trackers are in a
 backup of the instance, not in that of a space.
 
-**iPad.** Nothing in the app. Meanings travel with the columns, and the server keeps those a device doesn't know: a meaning isn't
-part of an ordinary change of a column.
+**iPad.** The ids of each tracker's databases come with the frame that says which features are on
+([`mobile/personal/README.md`](../apps/server/src/mobile/personal/README.md), `spaceFeatures`), and "Trackers" in the sidebar lists
+them with the names of the iPad's own list of pages (`apps/mobile/src/features/trackers/lists.ts`). `trackerLists` in `trackers.ts`
+reads them without looking at a column: what rests or is missing isn't said there. Meanings travel with the columns, and the server
+keeps those a device doesn't know: a meaning isn't part of an ordinary change of a column.
 
 **State.** In use since E2, by the settings of the space and of a column, and since P1.1 by the setup and the share that is done.
 
@@ -381,7 +384,9 @@ line in `PLANS` (`tracker-setup.ts`). A step with a new name needs the name in `
   them. A template has no name apart from the title that it gives.
 - *A tracker is called like the page above its work items*, for those who can read that page, or else like the work items.
 
-**iPad.** What is made is made of ordinary databases, so the app shows it. The setup isn't in the app yet.
+**iPad.** What is made is made of ordinary databases, so the app shows it, and the progress of a project, a sprint or a release as
+the server counts it, with a connection: the iPad's copy may lack some of the items. The setup isn't in the app yet; "Trackers" there
+leads an owner to the browser.
 
 **Filled in by** P1.1; using existing databases by P1.2.
 

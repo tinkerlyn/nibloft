@@ -1,3 +1,5 @@
+import type { Features } from "../features/context";
+import { placesIn } from "../features/places";
 import {
   actionSections,
   appPalette,
@@ -36,6 +38,8 @@ export function paletteSupport(support: PaletteSupport) {
     if (action.id === "page:duplicate") return support.duplicate;
     if (action.id === "page:trash") return support.trash;
     if (action.id === "page:favorite") return support.favorite;
+    // Listed only where their feature is on.
+    if (action.id.startsWith("go:place:")) return true;
     if (action.id === "go:trash") return support.trashSupported;
     if (action.id === "go:tasks") return support.tasksSupported;
     if (action.id === "go:library" || action.id === "go:graph") return support.allowDiscovery;
@@ -97,15 +101,27 @@ export type WorkspaceActions = {
   canClose: boolean;
   canBack: boolean;
   canForward: boolean;
+  features: Features;
 };
 
 const command = (id: string, title: () => string, when?: () => boolean): PaletteAction => ({ id, title, section: "go", when });
 
 export function availableCommands(t: Translate, options: WorkspaceActions, supports: (action: PaletteAction) => boolean) {
-  const { app, page, document, surface, split, canClose, canBack, canForward } = options;
+  const { app, page, document, surface, split, canClose, canBack, canForward, features } = options;
   const pageActions = page ? (page.pageType && page.pageType !== "document" ? surfacePalette(t, page, surface) : documentPalette(t, page, document)) : [];
+  const ofFeatures = app.workspaces.flatMap(({ id, name }) =>
+    placesIn(features, id).map(
+      (place): PaletteAction => ({
+        id: "go:" + place.id,
+        section: "go",
+        title: () => t("palette.goTo", { place: `${t(place.title)} · ${name}` }),
+        keywords: () => t("palette.kwGo"),
+      }),
+    ),
+  );
   const actions = [
     ...appPalette(t, app),
+    ...ofFeatures,
     ...pageActions,
     ...(page
       ? [

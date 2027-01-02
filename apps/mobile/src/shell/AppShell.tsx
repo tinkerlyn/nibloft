@@ -100,6 +100,9 @@ import { formatMentionDate } from "../reuse/tasks";
 import { isTaskCommand } from "../tasks/model";
 import { TasksView } from "../tasks/TasksView";
 import { HomeView } from "../home/HomeView";
+import { FeaturesContext, useFeatures, type Features } from "../features/context";
+import { FeaturePlacePage } from "../features/FeaturePlacePage";
+import { placeAt } from "../features/places";
 import { reminderAccountAvailable } from "../notifications/reminder-source";
 import { useReminderCount } from "../sidebar/useReminderCount";
 import { askForThread } from "../discussion/asked";
@@ -219,13 +222,14 @@ function SavedSearchRefusalAnnouncement({ message }: { message: string }) {
   return null;
 }
 
-/** What the shell gives the views inside it: navigation, the catalog for links in comments, and the account's custom icon images. */
+/** What the shell gives the views inside it: navigation, the catalog for links in comments, the account's custom icon images, and the features of its spaces. */
 function ShellProviders({
   shell,
   pages,
   iconImages,
   wantIcons,
   links,
+  features,
   children,
 }: {
   shell: Shell;
@@ -233,6 +237,7 @@ function ShellProviders({
   pages: ContextType<typeof CatalogPagesContext>;
   iconImages: ReadonlyMap<string, string>;
   wantIcons: (values: Iterable<string | null | undefined>) => void;
+  features: Features;
   children: ReactNode;
 }) {
   const icons = useMemo(() => ({ images: iconImages, want: wantIcons }), [iconImages, wantIcons]);
@@ -240,7 +245,9 @@ function ShellProviders({
     <ShellContext.Provider value={shell}>
       <CatalogPagesContext.Provider value={pages}>
         <CustomIconImagesProvider value={icons}>
-          <LinkHostContext.Provider value={links}>{children}</LinkHostContext.Provider>
+          <LinkHostContext.Provider value={links}>
+            <FeaturesContext.Provider value={features}>{children}</FeaturesContext.Provider>
+          </LinkHostContext.Provider>
         </CustomIconImagesProvider>
       </CatalogPagesContext.Provider>
     </ShellContext.Provider>
@@ -321,6 +328,7 @@ export function AppShell({ account, undecided, server, hidden, openAccount, open
   const [renameId, setRenameId] = useState<string>();
   const catalogReady = replica.catalogReady && canRestoreScene(account);
   const catalog = useMemo(() => indexCatalog(replica.tree), [replica.tree]);
+  const features = useFeatures(replica.engine, replica.tree);
   const documentRecovery = useMemo(() => new Set(replica.tree.documentRecovery), [replica.tree.documentRecovery]);
   const navigation = useMemo(() => catalogNavigation(windowTabs, catalogReady, (id) => catalog.pages.has(id), documentRecovery),
     [catalog, catalogReady, windowTabs, documentRecovery]);
@@ -605,8 +613,10 @@ export function AppShell({ account, undecided, server, hidden, openAccount, open
         creatable: types,
         rowTypes,
         hidden,
+        features,
       }),
     [
+      features,
       replica.tree,
       t,
       opened,
@@ -1426,6 +1436,8 @@ export function AppShell({ account, undecided, server, hidden, openAccount, open
     }
     const row = rows.get(target.id);
     if (row?.kind === "section") return row.title;
+    const ofFeature = placeAt(target.id);
+    if (ofFeature) return t(ofFeature.place.title);
     if (target.id === "status") return t("mobileSidebar.changesNotSent");
     const keys = {
       home: sharedHome ? "sidebar.shared" : "home.title",
@@ -1466,6 +1478,7 @@ export function AppShell({ account, undecided, server, hidden, openAccount, open
       canClose: focusedPane === "side" || currentPane.tabs.length > 1 || selected.id !== home.id || history.entries.length > 1,
       canBack,
       canForward,
+      features,
     },
     paletteSupport({
       duplicate: offersPageAction(titleMenu, "page.duplicate"),
@@ -1736,6 +1749,18 @@ export function AppShell({ account, undecided, server, hidden, openAccount, open
         />
       );
     }
+    const ofFeature = target.type === "destination" && placeAt(target.id);
+    if (ofFeature)
+      return (
+        <FeaturePlacePage
+          {...ofFeature}
+          features={features}
+          identity={account.identity}
+          owner={catalog.spaces.get(ofFeature.spaceId)?.role === "owner"}
+          pages={catalog.pages}
+          open={(id) => go({ type: "page", id }, false, paneId)}
+        />
+      );
     if (target.type === "destination" && target.id === "status") {
       return (
         <>
@@ -2349,7 +2374,14 @@ export function AppShell({ account, undecided, server, hidden, openAccount, open
   const destinations = move ? moveDestinations(catalog, move, query, t) : [];
 
   return (
-    <ShellProviders shell={shell} pages={catalog.pages} iconImages={iconLibrary.images} wantIcons={iconLibrary.want} links={linkHost}>
+    <ShellProviders
+      shell={shell}
+      pages={catalog.pages}
+      iconImages={iconLibrary.images}
+      wantIcons={iconLibrary.want}
+      links={linkHost}
+      features={features}
+    >
       <NativeShell
         ref={nativeShell}
         style={styles.shell}

@@ -31,6 +31,7 @@ import { sendDeviceCommentFile } from "./comment-file.js";
 import { personalCommentHeads, personalCommentPage } from "./comment-pages.js";
 import { encodeCommentReceipt } from "./comment-commands.js";
 import { personalHandlers, personalReplay, publishLiveTasks } from "./commands.js";
+import { deviceFeatureSpaces } from "./space-features.js";
 import { personalSequence } from "./generation.js";
 import { createPersonalStream } from "./stream.js";
 import { taskMentionDirectory } from "./task-assignees.js";
@@ -100,6 +101,7 @@ export const mobileArea: MobileArea = {
           timerLogReuseNotice: timer,
           timerLogDestination: timer,
           reminderBadge: true,
+          spaceFeatures: true,
         },
       },
     };
@@ -107,7 +109,9 @@ export const mobileArea: MobileArea = {
   routes: async (app) => {
     const { db } = app;
     const secret = app.config.appSecret;
-    const stream = createPersonalStream(db, secret, (tx, userId) => app.plugins.mobileTimer(userId, tx));
+    const stream = createPersonalStream(db, secret, (tx, userId) => app.plugins.mobileTimer(userId, tx), (tx, userId) =>
+      deviceFeatureSpaces(tx, app.spaceFeatures, userId),
+    );
     const effects = commandEffects(app);
     const clock = db.$client.prepare<[], CatalogClock>(catalogClockQuery);
     const newBatchLimit = app.rateLimit({

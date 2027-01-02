@@ -15,7 +15,7 @@ import type { RequestOptions } from "../../connection/client";
 import { timerObservation, type TimerObservation } from "../../plugins/timer/core/clock";
 
 type Cursor = MobilePersonalPage["cursor"];
-type StreamRequest = { cursor?: Cursor; includeTimer?: true; includeSavedSearches?: true; includeNotices?: true };
+type StreamRequest = { cursor?: Cursor; includeTimer?: true; includeSavedSearches?: true; includeNotices?: true; includeSpaceFeatures?: true };
 export type PersonalStreamPage = MobilePersonalPage & { timerClock?: TimerObservation };
 type HeadRequest = { incarnation: string; pages: { id: string; sequence?: string }[] };
 type PageRequest = { incarnation: string; id: string; cursor?: string };
@@ -50,6 +50,8 @@ export interface PersonalTransport {
     notices?: boolean;
     /** Watching views, and adding other people to those who watch a page. */
     watchedViews?: boolean;
+    /** Which features are on in the person's spaces. */
+    spaceFeatures?: boolean;
   };
   savedSearchOrder?(session: string): Promise<string>;
   revalidateTimer?(): Promise<unknown>;

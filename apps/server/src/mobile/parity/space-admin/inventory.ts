@@ -12,6 +12,9 @@ const routes = [
   ["DELETE", "/api/workspaces/:id/members/:userId"],
   ["PUT", "/api/workspaces/:id/groups"],
   ["DELETE", "/api/workspaces/:id/groups/:groupId"],
+  // Their list and switch, for owners. A switch says what it is to be, so one sent twice changes nothing more: no receipt.
+  ["GET", "/api/workspaces/:id/features"],
+  ["PATCH", "/api/workspaces/:id/features/:feature"],
   ["GET", "/api/onboarding"],
   ["POST", "/api/onboarding/tour/done"],
   ["GET", "/api/admin/setup"],

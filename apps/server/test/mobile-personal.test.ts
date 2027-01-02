@@ -470,7 +470,7 @@ it("revalidates cached task mention visibility after external commits and ignore
     line.push({ type: "userMention", attrs: { id: "mention", userId: "subject", name: "Private label" } });
     writeInitialContent(db, "page", body);
 
-    const read = createPersonalStream(db, app.config.appSecret, () => undefined);
+    const read = createPersonalStream(db, app.config.appSecret, () => undefined, () => []);
     const authorize = () => ({ kind: "mobile" as const, user, sessionId: "session", clientId: "client" });
     const snapshot = read("snapshot", authorize, { limit: 100 });
     const entries = snapshot.changes.flatMap((entry) => (entry.op === "upsert" ? [entry.frame] : []));

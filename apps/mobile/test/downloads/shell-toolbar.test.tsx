@@ -13,6 +13,7 @@ import { appendDocumentEdit } from "../../src/document/edit/journal";
 import type { Place } from "../../src/document/places";
 import type { DownloadQueue } from "../../src/downloads/queue";
 import type { GalleryStatus } from "../../src/gallery/creation";
+import { PRODUCT_MANAGEMENT, type MobileFeatureSpace } from "../../src/reuse/features";
 import { tIn } from "../../src/reuse/i18n";
 import type { SearchLocator } from "../../src/search/query";
 import { PropertyChangedAgain, PropertyEditError } from "../../src/database/schema/definition";
@@ -32,9 +33,14 @@ import { independentAsset, linkedAsset, linkedAttachment } from "./linked-attach
 
 vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
 
-type ShellProps = { children?: ReactNode; configuration: string; downloads: string; onShellEvent(event: { nativeEvent: ShellEvent }): void };
+type ShellProps = { ref?: { current: unknown }; children?: ReactNode; configuration: string; downloads: string; onShellEvent(event: { nativeEvent: ShellEvent }): void };
 const native = vi.hoisted(() => ({
-  shell: vi.fn((props: ShellProps): ReactNode => (native.drawn ? props.children : null)),
+  shell: vi.fn((props: ShellProps): ReactNode => {
+    if (props.ref && native.sidebar) props.ref.current = { applySidebar: native.sidebar };
+    return native.drawn ? props.children : null;
+  }),
+  /** Set by a test that looks at the rows of the sidebar, which the native view is sent by themselves. */
+  sidebar: undefined as ((update: string) => Promise<void>) | undefined,
   button: vi.fn((_props: { label: string; onPress(): void }) => null),
   queue: undefined as DownloadQueue | undefined,
   engine: vi.fn(),
@@ -48,7 +54,7 @@ const native = vi.hoisted(() => ({
   wake: vi.fn(),
   replaceColumn: vi.fn<(record: NotSent) => Promise<string | undefined>>(),
   /** What the shell last gave each of these screens; the reader and the row page while a pane's content is drawn. */
-  screens: {} as { reader?: { pageId: string; place?: Place }; row?: { rowId: string; place?: Place }; search?: SearchProps; tasks?: TasksProps },
+  screens: {} as { reader?: { pageId: string; place?: Place }; row?: { rowId: string; place?: Place }; search?: SearchProps; tasks?: TasksProps; place?: { spaceId: string; place: { path: string } } },
 }));
 const inferenceChecks = vi.hoisted(() => [] as { development: boolean; optIn: string | undefined; enabled: boolean }[]);
 type SearchProps = { open(hit: { id: string; locator: SearchLocator }): void };
@@ -221,6 +227,12 @@ vi.mock("../../src/database/DatabaseRowPage", () => ({
   },
 }));
 vi.mock("../../src/ink/pages", () => ({}));
+vi.mock("../../src/features/FeaturePlacePage", () => ({
+  FeaturePlacePage: (props: { spaceId: string; place: { path: string } }) => {
+    native.screens.place = props;
+    return null;
+  },
+}));
 vi.mock("../../src/plugins/fallback/PluginPage", () => ({}));
 
 const t: Translate = (key, vars) => tIn("en", key, vars);
@@ -265,7 +277,7 @@ async function act(run: () => unknown) {
   while (reads.size);
 }
 
-async function mount(frames: Parameters<typeof catalog>[1], offline = false, galleryStatus?: GalleryStatus) {
+async function mount(frames: Parameters<typeof catalog>[1], offline = false, galleryStatus?: GalleryStatus, featureSpaces?: MobileFeatureSpace[]) {
   const { f, accountId } = prepared;
   const document = { nodeType: 9, addEventListener() {} };
   vi.stubGlobal("document", document);
@@ -294,6 +306,7 @@ async function mount(frames: Parameters<typeof catalog>[1], offline = false, gal
     await act(async () => root.unmount());
     native.queue = undefined;
     native.drawn = undefined;
+    native.sidebar = undefined;
     native.screens = {};
     native.identity = undefined;
     native.drafts = undefined;
@@ -313,6 +326,7 @@ async function mount(frames: Parameters<typeof catalog>[1], offline = false, gal
   });
   native.engine.mockResolvedValue({
     reviewGallery,
+    ...(featureSpaces && { featureSpaces: { supported: () => true, read: async () => featureSpaces, subscribe: () => () => {} } }),
     // A server without web links and page links: nothing of them is on any screen.
     supportsPageLinks: () => false,
     readSidebarSnapshot: () => {
@@ -340,7 +354,7 @@ async function mount(frames: Parameters<typeof catalog>[1], offline = false, gal
   const manage = vi.fn();
   const props = () => native.shell.mock.lastCall![0];
   const config = () => JSON.parse(props().configuration);
-  const event = (action: string, text?: string, shell = props()) => shell.onShellEvent({ nativeEvent: { action, text } });
+  const event = (action: string, text?: string, shell = props(), row?: string) => shell.onShellEvent({ nativeEvent: { action, text, ...(row && { row }) } });
   const restore = async (id?: string, databaseId?: string) => {
     const nav = makeWindow();
     const navigation = id ? { ...nav, main: openTab(nav.main, { ...target(id), databaseId }) } : nav;
@@ -365,6 +379,22 @@ it("loads the shell with inference disabled when the runtime omits __DEV__, even
   });
   expect(typeof __DEV__).toBe("undefined");
   expect(inferenceChecks).toEqual([{ development: false, optIn: "1", enabled: false }]);
+});
+
+it.each([true, false])("has Trackers in the sidebar under a space where product management is on, and opens its page (%s)", async (on) => {
+  const rows = new Map<string, { id: string; title: string; parentRow?: string }>();
+  native.sidebar = async (update) => JSON.parse(update).rows.forEach((row: { id: string; title: string }) => rows.set(row.id, row));
+  const features = on ? [{ id: PRODUCT_MANAGEMENT, name: "Product management" }] : [];
+  const { event, props, config } = await mount([space("a"), member], false, undefined, [{ id: "a", features, trackers: [] }]);
+  expect([...rows.keys()]).toContain("space:a");
+  const place = "place:a/trackers";
+  if (on) expect(rows.get(place)).toMatchObject({ title: t("trackers.title"), parentRow: "space:a" });
+  else expect([...rows.keys()]).not.toContain(place);
+  native.drawn = new Map();
+  await act(async () => event("open", undefined, props(), place));
+  expect(config().title === t("trackers.title")).toBe(on);
+  if (on) expect(native.screens.place).toMatchObject({ spaceId: "a", place: { path: "trackers" } });
+  else expect(native.screens.place).toBeUndefined();
 });
 
 it("lists the typing of a held row once under what was not sent, opens it, and lists nothing once it is discarded", async () => {

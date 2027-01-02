@@ -4,6 +4,7 @@ import {
   MOBILE_PERSONAL_FRAME_MAX,
   t,
   type Locale,
+  type MobileFeatureSpace,
   type MobilePersonalOperation,
   type MobilePersonalPage,
   type PageRole,
@@ -37,6 +38,7 @@ type Batch = {
   checkedThrough: string;
   savedSearchStamp?: string;
   noticeStamp?: string;
+  featureStamp?: string;
   timerAvailable: boolean | undefined;
   taskDirectory: string;
   pages: Map<string, PageRole | null>;
@@ -67,7 +69,12 @@ const noticeStampOf = ({ notices, limited, reminders }: PersonalNotices) =>
 const limitations = (mask: number): MobilePersonalPage["limited"] =>
   MOBILE_PERSONAL_CATEGORIES.flatMap((category, i) => (mask & (1 << i) ? [{ category, reason: "projection_limit" }] : []));
 
-export function createPersonalStream(db: Db, secret: string, timerService: (tx: DbLike, userId: string) => MobileTimerHandlers | undefined) {
+export function createPersonalStream(
+  db: Db,
+  secret: string,
+  timerService: (tx: DbLike, userId: string) => MobileTimerHandlers | undefined,
+  featureSpaces: (tx: DbLike, userId: string) => MobileFeatureSpace[],
+) {
   const reminderBadge = personalReminderBadge(db);
   const positions = streamPositions("personal", secret);
   const batches = new Map<string, Batch>();
@@ -177,6 +184,7 @@ export function createPersonalStream(db: Db, secret: string, timerService: (tx: 
       includeTimer,
       includeSavedSearches,
       includeNotices,
+      includeSpaceFeatures,
       reminderBadge: includeBadge,
     }: {
       limit: number;
@@ -185,6 +193,7 @@ export function createPersonalStream(db: Db, secret: string, timerService: (tx: 
       includeTimer?: true;
       includeSavedSearches?: true;
       includeNotices?: true;
+      includeSpaceFeatures?: true;
       reminderBadge?: true;
     },
   ): MobilePersonalPage {
@@ -227,7 +236,7 @@ export function createPersonalStream(db: Db, secret: string, timerService: (tx: 
         if (cursor && !position) throw invalid();
         const page = position && pending.exec(position);
         if (page) {
-          if (baseline !== undefined || includeTimer !== undefined || includeSavedSearches !== undefined || includeNotices !== undefined) throw invalid();
+          if ([baseline, includeTimer, includeSavedSearches, includeNotices, includeSpaceFeatures].some((value) => value !== undefined)) throw invalid();
           const batch = batches.get(principal.sessionId);
           if (!batch || batch.id !== page[1] || batch.mode !== mode || batch.expires <= now) reset(principal, "batch_unavailable");
           const userId = principal.user.id;
@@ -235,6 +244,7 @@ export function createPersonalStream(db: Db, secret: string, timerService: (tx: 
           if (batch.savedSearchStamp !== undefined && batch.savedSearchStamp !== searchStamp(deviceSavedSearches(db, principal, incarnation, secret)))
             reset(principal, "access_changed");
           if (batch.noticeStamp !== undefined && batch.noticeStamp !== noticeStamp()) reset(principal, "access_changed");
+          if (batch.featureStamp !== undefined && batch.featureStamp !== JSON.stringify(featureSpaces(tx, userId))) reset(principal, "access_changed");
           if (batch.taskDirectory !== directoryStamp || batch.referenceStamp !== referenceStamp(tx, userId, batch.references))
             reset(principal, "access_changed");
           if (batch.checkedThrough !== mark.seq) {
@@ -250,6 +260,8 @@ export function createPersonalStream(db: Db, secret: string, timerService: (tx: 
         const timer = handlers && { handlers, ...timerClocks(tx, userId) };
         const searches = includeSavedSearches ? deviceSavedSearches(db, principal, incarnation, secret) : undefined;
         const savedSearchStamp = searches && searchStamp(searches);
+        const features = includeSpaceFeatures && featureSpaces(tx, userId);
+        const featureStamp = features && JSON.stringify(features);
         const revision = grants.get(userId, userId, userId, userId);
         const stamp = (referenceState: string) =>
           createHmac("sha256", secret)
@@ -264,6 +276,7 @@ export function createPersonalStream(db: Db, secret: string, timerService: (tx: 
                 locale,
                 ...(includeSavedSearches ? [savedSearchStamp] : []),
                 ...(includeNotices ? [["notices", noticeStamp()]] : []),
+                ...(features ? [["spaceFeatures", featureStamp]] : []),
                 referenceState,
                 ...(includeTimer ? [timer ? [timer.prefsRev, timer.stateRev] : null] : []),
               ]),
@@ -297,7 +310,7 @@ export function createPersonalStream(db: Db, secret: string, timerService: (tx: 
           }
         } else if (cursor || baseline !== undefined) throw invalid();
 
-        const { frames, limited, next, references, tasksTruncated } = projectPersonal(db, principal, incarnation, secret, now, directory(), timer, searches?.searches, includeNotices && notices());
+        const { frames, limited, next, references, tasksTruncated } = projectPersonal(db, principal, incarnation, secret, now, directory(), timer, searches?.searches, includeNotices && notices(), features);
         const seen = new Set<string>();
         const mask = Buffer.alloc(Math.ceil(previous.length / 8));
         const current = new Set(frames.map(({ fingerprint }) => fingerprint));
@@ -328,6 +341,7 @@ export function createPersonalStream(db: Db, secret: string, timerService: (tx: 
           checkedThrough: mark.seq,
           savedSearchStamp,
           noticeStamp: includeNotices && noticeStamp(),
+          featureStamp,
           timerAvailable: includeTimer && !!timer,
           taskDirectory: directoryStamp,
           pages,

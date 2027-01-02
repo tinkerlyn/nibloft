@@ -340,3 +340,6 @@ Newest last. Keep this list up to date with each significant change.
   connection, and show what was read of them last with its date.
 - 2027-01-02: prepared and switched off: a project of a tracker can be shared with its items, with a person, a group or a guest. Whoever turns that
   on for a database sees first who gets what, and nobody can give more than they have.
+- 2027-01-02: the iPad app has the features of a space: an owner switches them in the settings of the space, "Trackers" stands under
+  the space in the sidebar and in the command palette with the databases of each tracker, also offline, and the page of a
+  project, a sprint or a release shows its progress. Setting up a tracker and GitHub stay in the browser for now.
