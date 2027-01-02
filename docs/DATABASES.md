@@ -280,10 +280,99 @@ database, view, layout and template: rename, change or delete what you like. The
   databases have to be there, unlocked: if one is missing, the message names it. **Discard** forgets the setup; what it has made
   stays and can be used.
 
-### Making a tracker of your own databases
+### Using databases you have
 
-- **Add a tracker** is in the space's settings. Choose the databases; work items and projects are needed. Nothing in them
-  changes. A space can have several trackers, for example one for each team, and a database is in one at most.
+In the same dialog, **Use existing databases** makes a tracker of databases that are there. If people have worked in them for a
+while, read [Before you use a database that people work in](#before-you-use-a-database-that-people-work-in) first. Choose the one with the work items, and
+those with projects, sprints and releases if you have them. Without projects, one database of them is made. You then see what
+would happen, and can correct each suggestion before anything is written.
+
+Nothing is renamed or deleted, and every value, view, layout and template stays. What is added comes next to it. The one exception are
+numbers in an ID column that can't stay, or that you leave out: see "IDs".
+
+- **Columns.** Nibloft suggests what each is for, by its type and its name. If several fit, you choose. What is missing can be added
+  or left out, and the columns that aren't used are listed. Project and sprint take one entry only from then on. If an item has
+  several, it is named, and you correct it first.
+- **Statuses.** For each option, choose whether it means Backlog, To do, In progress, Done or Cancelled. Options without a category
+  can stay so and count as To do. The category decides what is open, also in the views you have, and options are listed in the
+  order of their categories.
+- **IDs.** Items get them only if you say so, with the key of their project. If a column holds numbers already ("Nr" or "ID"), items
+  can keep them. Two items with one number, or a number that isn't one, are named; those get the next free number, which in an ID column
+  takes the place of the old one. A column of texts or numbers stays as it is.
+  - For each project you see its highest number and the one that the next new item gets. A number far above the others, such as a date,
+    would make all later IDs of the project long, for good. It is named, and you can have such items numbered anew.
+  - **Old IDs go on working.** If you had an ID column, each ID it showed still finds its item, in links, texts and search, and no
+    other item gets it. That also holds for items in the trash and for those with a new number.
+  - A project can't have a key that the IDs of another database in the space begin with.
+  - If two databases have shown the same IDs, such as TASK-1, a typed one offers you both items, as before, and a link or an assistant
+    takes neither.
+- **Items without a project** get no ID. You can put all of them into one project, or leave them.
+- **Locked items** stay as they are, with two exceptions:
+  - *Their ID.* If items get IDs, a locked item with a project gets one too. In an ID column, it also takes the place of a number that the item
+    can't keep or that you leave out.
+  - *The other side of a link.* Where a link becomes visible from both sides, locked items show it as well.
+
+  A locked item without a project stays without one and is named, before and afterwards. Once you have unlocked it, **Trackers** offers to
+  put it into the project. A locked project gets no key.
+- **Links between items.** A relation between the items can become their sub-items, dependencies, duplicates or related items, as in
+  [Using an existing column](#using-an-existing-column).
+- **Views, templates and page layouts** are offered where you have none of the kind. A page that somebody arranged stays as it is.
+- **More than 2,000 open items** bring a note about what an iPad can hold.
+- **A public link** that shows one of the databases also shows what is added. The dialog names it before you start.
+- **People who have only some projects** can also get the items of these. You see the list of people first, and it is never done
+  without asking. Somebody who can read everything and would get to edit the items of a project is on the list too. While the server
+  can't do this, **Trackers** offers it later.
+- **Nobody gets a notice** about it, in the app, by e-mail or on the iPad, also if they watch an item or a view, and automations
+  don't run. What changed in an item is in its activity, apart from its ID.
+
+Databases that are locked or in another tracker are listed and can't be chosen. If somebody changes one of yours while you look at
+the comparison, nothing is written, and you get the new one. No button undoes it: delete what you don't want, like anything else.
+A setup that stops goes on as [above](#setting-up-a-new-tracker). If its databases are in another tracker by then, it can only be
+discarded.
+
+#### Before you use a database that people work in
+
+No button undoes it, so take some time first.
+
+**Be able to go back**
+
+1. Make a [backup](DEPLOYMENT.md#verified-instance-backup-and-restore-drills) of the server, and check that it can be restored.
+
+**Look at what is there**
+
+2. *Trash.* Look for old projects there, and delete them for good or restore them. An item can still hold a project or sprint that is in the trash,
+   although nobody sees it; the dialog names it and doesn't start. Items in the trash count as well: they keep their numbers.
+3. *Numbers.* Sort the column with the numbers, highest first. Look for dates, typing errors and numbers that stand twice, and
+   correct them, or let the dialog give those items new ones. The dialog doesn't name an item in the trash whose number another item has:
+   it gets a new one when you restore it.
+4. *An ID column.* Decide on the keys of the projects. They may be the same as the prefix of the column. Write down five IDs that
+   people use, to look them up afterwards.
+5. *Keys.* If the projects have a column with keys, each needs its own: 1 to 10 capital letters and digits, starting with a letter.
+6. *Several entries.* Project and sprint take one entry from then on. Look for items with several, also among the templates.
+7. *Columns.* If several could be meant, such as two with people, decide which is which.
+8. *Statuses.* Decide what each option means: backlog, to do, in progress, done or cancelled. That changes what counts as open in the views you
+   have, and the order of the options. Take pictures of the two or three views that matter most.
+9. *Who sees what.* Look at who has a share on single projects, and for public links, also on the page above. What is
+   added is seen there too.
+10. *Locked items and projects.* Unlock those that should get a project or a key. The lock doesn't keep an ID away from an item that has a
+    project, nor a new number in place of a doubled one.
+11. *"Last edited".* Items that get a project count as edited now, and so do those projects. Views that filter or sort by it will show them so.
+12. *How many.* With more than 2,000 open items, an iPad holds only a part of them.
+
+**Do it**
+
+13. Choose a time when nobody works in it, and close other windows with the database. From about 5,000 items on, it takes some minutes.
+    Don't start a second setup meanwhile.
+
+**Check afterwards**
+
+14. Compare the number of items, and look up the five IDs.
+15. Open the views from your pictures, and check one formula and one rollup.
+
+### Choosing each column yourself
+
+- **Add a tracker** in the space's settings adds nothing to the databases. Choose them; work items and projects are needed. A space
+  can have several trackers, for example one for each team, and a database is in one at most.
 - Below each database are the meanings its columns can have: project, type, priority, sprint, estimate and so on. Choose a
   column for those you want. Only columns that fit are offered: the sprint is a relation to the tracker's own sprints. Project
   and sprint take one entry only. If rows have several, Nibloft says so and asks before it keeps the first in each.

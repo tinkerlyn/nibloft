@@ -17,6 +17,8 @@ export let anna: Client;
 export let ada: Client;
 export let cleo: Client;
 export let space: string;
+/** What was mailed, once an administrator has set up a mail server. */
+export let mails: { to: string; subject: string }[];
 
 export const ok = <T = any>(res: LightMyRequestResponse, code = 200): T => {
   expect(res.statusCode, res.body).toBe(code);
@@ -83,7 +85,8 @@ export function contentsOf(into: string) {
 
 /** A server with the feature on, for each test. */
 export async function prepare() {
-  app = await makeApp();
+  mails = [];
+  app = await makeApp(undefined, {}, { mailSender: async (mail) => void mails.push(mail) });
   anna = await setupAdmin(app);
   ok(await anna.patch("/api/auth/me", { locale: "en" }));
   [ada, cleo] = [await person("Ada"), await person("Cleo")];

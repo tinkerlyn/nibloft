@@ -42,7 +42,15 @@ export function databaseRoles(db: DbLike, databaseId: string) {
 }
 
 /** Changes what a column means, after checking the rows there are. Refused with the list of rows when several have more than one entry. */
-export function setPropertyMeaning(db: DbLike, userId: string, databaseId: string, propertyId: string, input: SetPropertyMeaning) {
+export function setPropertyMeaning(
+  db: DbLike,
+  userId: string,
+  databaseId: string,
+  propertyId: string,
+  input: SetPropertyMeaning,
+  /** With `numberBy`: see `setNumbering`. */
+  claim?: (tx: DbLike) => void,
+) {
   const { page: database } = requireDatabase(db, userId, databaseId, "editor", { structure: true });
   const properties = listProperties(db, databaseId);
   const prop = properties.find((p) => p.id === propertyId);
@@ -88,7 +96,15 @@ export function setPropertyMeaning(db: DbLike, userId: string, databaseId: strin
       [...had, ...meaning].filter((name) => had.includes(name) !== meaning.includes(name)),
     );
     if (input.numberBy !== undefined || input.next) {
-      setNumbering(tx, userId, databaseId, next, input, (relation) => holdOne(tx, { ...relation, config: { ...relation.config, single: true } }));
+      setNumbering(
+        tx,
+        userId,
+        databaseId,
+        next,
+        input,
+        (relation) => holdOne(tx, { ...relation, config: { ...relation.config, single: true } }),
+        claim && (() => claim(tx)),
+      );
     } else if (next.config.single && !prop.config.single && properties.some((p) => p.config.numberBy?.relationPropertyId === prop.id)) {
       // The numbers per project paused without it.
       settleKeys(tx, databaseId);

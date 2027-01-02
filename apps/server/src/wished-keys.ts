@@ -180,3 +180,43 @@ export function takeKey(
   if (!problems.length) claim(0, rowId);
   return problems[0]?.problem;
 }
+
+/** The key that a row there is to have from now on, as a tracker is made of its database. */
+export interface KeptKey {
+  pageId: string;
+  prefix: string;
+  number: number;
+  projectId: string;
+  /** The row has another project, or none: it gets the key once it has this one. */
+  waits?: true;
+}
+/** A key that a row had, or that people know it by. It goes on finding the row, and no other row gets it. */
+export type FormerKey = Pick<KeptKey, "pageId" | "prefix" | "number">;
+
+/**
+ * Gives rows that are there the numbers they bring, in a column that counts by project. Its former key stays reserved for each. A key
+ * that another row has or had isn't given: that row gets the next number from `settleKeys`, which comes right after, in the same
+ * transaction. No number that is given out later is one of these, nor one of `former`, which the counters don't follow.
+ */
+export function claimKeys(tx: DbLike, propertyId: string, kept: readonly KeptKey[], former: readonly FormerKey[] = []) {
+  const highest = new Map<string, KeptKey>();
+  const own = (pageId: string) => and(eq(itemKeys.propertyId, propertyId), eq(itemKeys.pageId, pageId), eq(itemKeys.current, true));
+  for (const one of kept) {
+    const { pageId, prefix, number, projectId, waits } = one;
+    const current = !waits;
+    const key = `${prefix}-${number}`;
+    const named = and(eq(itemKeys.propertyId, propertyId), eq(itemKeys.key, key));
+    const holder = tx.select({ pageId: itemKeys.pageId }).from(itemKeys).where(named).get();
+    if (holder && holder.pageId !== pageId) continue;
+    if (current) tx.update(itemKeys).set({ current: false }).where(own(pageId)).run();
+    if (holder) tx.update(itemKeys).set({ current, projectId }).where(named).run();
+    else tx.insert(itemKeys).values({ propertyId, key, number, projectId, pageId, current }).run();
+    if (number > (highest.get(prefix)?.number ?? 0)) highest.set(prefix, one);
+  }
+  for (const [prefix, { number, projectId }] of highest) raiseCounter(tx, propertyId, number + 1, prefix, projectId);
+  for (const { pageId, prefix, number } of former)
+    tx.insert(itemKeys)
+      .values({ propertyId, key: `${prefix}-${number}`, number, projectId: null, pageId, current: false })
+      .onConflictDoNothing()
+      .run();
+}

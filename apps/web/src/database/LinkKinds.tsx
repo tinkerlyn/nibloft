@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Link } from "react-router-dom";
 import { CopyCheck, GitFork, Link2, Waypoints } from "lucide-react";
 import { MAX_LINKED_ROWS, roleProperty, t, type DatabaseData, type DatabaseProperty } from "@nibloft/shared";
-import { canAdoptLink, columnsOfKind, LINK_KINDS, type LinkConflicts, type LinkKind } from "@nibloft/shared/link-kinds";
+import { canAdoptLink, columnsOfKind, LINK_COLUMN_NAMES, LINK_KINDS, type LinkConflicts, type LinkKind } from "@nibloft/shared/link-kinds";
 import { LINK_ROLES, type LinkRole } from "@nibloft/shared/property-meanings";
 import { ApiError } from "../lib/api";
 import { pageTitle } from "../lib/tree";
@@ -12,17 +12,6 @@ import type { useDatabaseActions } from "./hooks";
 type Actions = ReturnType<typeof useDatabaseActions>;
 
 const ICONS = { subItems: GitFork, dependencies: Link2, duplicates: CopyCheck, related: Waypoints };
-/** The names of the columns the server makes. */
-const HOLDS = {
-  parent: "subItems.parentColumn",
-  children: "subItems.childrenColumn",
-  blockedBy: "dependencies.blockedByColumn",
-  blocks: "dependencies.blocksColumn",
-  duplicates: "duplicates.duplicatesColumn",
-  duplicatedBy: "duplicates.duplicatedByColumn",
-  related: "related.column",
-} as const satisfies Record<LinkRole, string>;
-
 /** Kinds of links between the rows, switched on or off for the whole database. A column that is there can become one. */
 export function LinkKinds({ data, actions }: { data: DatabaseData; actions: Actions }) {
   const [adopting, setAdopting] = useState<LinkKind | null>(null);
@@ -158,7 +147,7 @@ function AdoptColumn({
           >
             {roles.map((r) => (
               <option key={r} value={r}>
-                {t(HOLDS[r])}
+                {t(LINK_COLUMN_NAMES[r])}
               </option>
             ))}
           </select>

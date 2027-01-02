@@ -77,6 +77,8 @@ export function setNumbering(
   prop: DatabaseProperty,
   { numberBy, next }: Pick<SetPropertyMeaning, "numberBy" | "next">,
   holdOne: (relation: DatabaseProperty) => void,
+  /** Gives rows the keys they bring (`claimKeys`), once the column counts by project and before it gives out any. */
+  claim?: () => void,
 ) {
   if (prop.type !== "unique_id") throw unfit(prop.name);
   const store = (id: string, config: DatabaseProperty["config"]) => tx.update(databaseProperties).set({ config }).where(eq(databaseProperties.id, id)).run();
@@ -122,6 +124,7 @@ export function setNumbering(
     raiseCounter(tx, prop.id, number, key, projectId || null);
   }
   if (!numberBy) return;
+  claim?.();
   settleKeys(tx, projects.id);
   settleKeys(tx, databaseId);
 }
@@ -160,14 +163,24 @@ const projectWithKey = (db: DbLike, projectsIn: string, keyId: string, prefix: s
 
 /** `item_keys` has the numbers of a column that counts all its rows together, and not its prefix. */
 function keepFormerTexts(tx: DbLike, projectsIn: string, keyId: string, prop: DatabaseProperty) {
+  const prefix = prefixOf(prop);
+  if (prefix && !projectWithKey(tx, projectsIn, keyId, prefix)) reserveFormerTexts(tx, prop);
+}
+
+/**
+ * The texts that a column showed until now (TASK-12) go on finding their rows, and no other row gets one of them. `counting`: whether
+ * those who count with that prefix go on after the highest. Where a project has it as its key, it has a counter of its own.
+ */
+export function reserveFormerTexts(tx: DbLike, prop: DatabaseProperty, counting = true) {
   const { id } = prop;
   const prefix = prefixOf(prop);
-  if (!prefix || projectWithKey(tx, projectsIn, keyId, prefix)) return;
+  if (!prefix) return;
   tx.run(sql`
     INSERT INTO item_keys (property_id, key, number, project_id, page_id, current)
     SELECT property_id, ${prefix} || '-' || number, number, NULL, page_id, 0 FROM item_keys WHERE property_id = ${id} AND key = CAST(number AS TEXT)
     ON CONFLICT DO NOTHING
   `);
+  if (!counting) return;
   const { value } = tx
     .select({ value: sql<number | null>`max(${itemKeys.number})` })
     .from(itemKeys)

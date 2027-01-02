@@ -1,7 +1,8 @@
 import type { PublicLinkInfo } from "@nibloft/shared";
 import { PRODUCT_MANAGEMENT, type TrackerDatabaseInfo, type TrackerInfo } from "@nibloft/shared/trackers";
+import type { Adoptable, AdoptComparison, ProjectAccess } from "@nibloft/shared/tracker-adopt";
 import type { PartProgress, StartSetup, TrackerSetupInfo } from "@nibloft/shared/tracker-setup";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, ApiError } from "../lib/api";
 
 /** The routes of the feature "Product management" (apps/server/src/product-management.ts). */
@@ -75,12 +76,46 @@ export function useSetup(workspaceId: string) {
     onSettled: settled,
   });
   const goOn = useMutation({
-    mutationFn: async (id: string) => (await api<{ setup: TrackerSetupInfo }>(path(`/setups/${id}/continue`), { method: "POST" })).setup,
+    /** `seen`: of the list of people that was shown (`useSetupAccess`). */
+    mutationFn: async ({ id, seen }: { id: string; seen?: string }) =>
+      (await api<{ setup: TrackerSetupInfo }>(path(`/setups/${id}/continue`), { method: "POST", ...(seen && { body: { seen } }) })).setup,
     onSettled: settled,
   });
   const forget = useMutation({ mutationFn: (id: string) => api(path(`/setups/${id}`), { method: "DELETE" }), onSettled: settled });
   return { start, goOn, forget };
 }
+
+/** The databases of a space that a tracker could be made of. */
+export const useAdoptable = (workspaceId: string) =>
+  useQuery({
+    queryKey: ["adoptable", workspaceId],
+    queryFn: () => api<Adoptable>(path(`/spaces/${workspaceId}/adoptable`)),
+    gcTime: 0,
+    refetchOnWindowFocus: false,
+  });
+
+/** What making one would do, for a draft as text. Not below `TRACKERS`: once it is made, there is nothing left to compare. */
+export const useComparison = (workspaceId: string, draft: string, enabled: boolean) =>
+  useQuery({
+    queryKey: ["tracker-comparison", workspaceId, draft],
+    queryFn: async () =>
+      (await api<{ comparison: AdoptComparison }>(path(`/spaces/${workspaceId}/comparison`), { method: "POST", body: JSON.parse(draft) })).comparison,
+    enabled,
+    placeholderData: keepPreviousData,
+    refetchOnWindowFocus: false,
+    refetchOnMount: "always",
+    retry: false,
+    gcTime: 0,
+  });
+
+/** Who would get access by the last step of a setup, for the person to see before they turn it on. */
+export const useSetupAccess = (setupId: string) =>
+  useQuery({
+    queryKey: [TRACKERS, "access", setupId],
+    queryFn: async () => (await api<{ access: ProjectAccess | null }>(path(`/setups/${setupId}/access`))).access,
+    refetchOnMount: "always",
+    gcTime: 0,
+  });
 
 /** How much is done of a project, a sprint or a release. Read again when items change (lib/live.ts). */
 export const useProgress = (pageId: string) =>

@@ -5,6 +5,7 @@ import {
   columnsOfKind,
   kindOfRole,
   LINK_CONFLICTS_MAX,
+  LINK_COLUMN_NAMES,
   LINK_KINDS,
   type LinkConflicts,
   type LinkKind,
@@ -25,16 +26,6 @@ import { checkRoleLinks } from "./subitems.js";
  * The kinds of links between the rows of a database (docs/TRACKER_CONTRACTS.md, "Meanings of columns"): switching them on
  * and off, and making a relation that is there one of them. Which links a kind allows is checked in subitems.ts.
  */
-
-const NAMES = {
-  parent: "subItems.parentColumn",
-  children: "subItems.childrenColumn",
-  blockedBy: "dependencies.blockedByColumn",
-  blocks: "dependencies.blocksColumn",
-  duplicates: "duplicates.duplicatesColumn",
-  duplicatedBy: "duplicates.duplicatedByColumn",
-  related: "related.column",
-} as const satisfies Record<LinkRole, string>;
 
 /** Carries out `PUT /api/databases/:id/structure`, in the caller's transaction. */
 export function setStructure(tx: DbLike, userId: string, databaseId: string, { adopt, ...kinds }: SetStructure) {
@@ -65,10 +56,13 @@ function switchKind(tx: DbLike, databaseId: string, kind: LinkKind, enabled: boo
   roles.forEach((role, i) => addColumn(tx, databaseId, ids[i]!, role, ids[(i + 1) % ids.length]!));
 }
 
+/** What the column of a role is called, unless another one is called so. */
+export const linkColumnName = (role: LinkRole) => t(LINK_COLUMN_NAMES[role]);
+
 /** A new column at the end, under a name no other column has. */
 function addColumn(tx: DbLike, databaseId: string, id: string, role: LinkRole, twinPropertyId: string) {
   const taken = new Set(listProperties(tx, databaseId).map((p) => p.name.toLowerCase()));
-  const base = t(NAMES[role]);
+  const base = linkColumnName(role);
   let name: string = base;
   for (let i = 2; taken.has(name.toLowerCase()); i++) name = `${base} ${i}`;
   const last = tx.select({ max: max(databaseProperties.position) }).from(databaseProperties).where(eq(databaseProperties.databaseId, databaseId)).get();

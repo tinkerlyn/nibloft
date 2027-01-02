@@ -32,6 +32,8 @@ export interface FoundKey {
   shown: string;
   /** Whether the key found is the one the item has now. */
   current: boolean;
+  /** An old one that the column itself showed before it counted by project. */
+  wasShown?: true;
 }
 
 /**
@@ -160,6 +162,16 @@ function findByKeys(db: DbLike, userId: string, texts: string[], { longer = 0, d
   // A row that moved to another database leaves its keys here.
   const inPlace = ({ propertyId, parentId, kind }: Candidate) => kind === "row" && parentId === byId.get(propertyId)!.databaseId;
   const match = matcher(db, userId, byId, whole, canRead, goes);
+  /**
+   * What the column itself showed before it counted by project (TASK-12 for 12) was there for everybody who read the row, and names no
+   * project: whoever may read the row still finds it by that.
+   */
+  const wasShown = ({ propertyId, pageId, key, number }: Candidate) => {
+    const { numberBy, prefix } = byId.get(propertyId)!.config;
+    if (!numberBy || !prefix || key !== `${prefix.toUpperCase()}-${number}`) return false;
+    const plain = and(eq(itemKeys.propertyId, propertyId), eq(itemKeys.key, String(number)), eq(itemKeys.pageId, pageId));
+    return !!db.select({ key: itemKeys.key }).from(itemKeys).where(plain).get();
+  };
 
   const find = (typed: TypedKey): FoundKey[] => {
     /** The columns that show their numbers with the prefix typed. */
@@ -194,14 +206,14 @@ function findByKeys(db: DbLike, userId: string, texts: string[], { longer = 0, d
     );
     for (const projectId of new Set(doubtful.size ? [...doubtful].map(({ projectId }) => projectId ?? "") : [""])) canRead.page(projectId);
     const known = (candidates: Candidate[]) =>
-      candidates.filter((candidate) => !doubtful.has(candidate) || mayKnowFormerKey(canRead, false, candidate.projectId));
+      candidates.filter((candidate) => !doubtful.has(candidate) || mayKnowFormerKey(canRead, false, candidate.projectId) || wasShown(candidate));
 
     const found = new Map<string, FoundKey>();
     for (const candidate of known(exact).sort((a, b) => b.current - a.current || a.propertyId.localeCompare(b.propertyId))) {
       if (found.has(candidate.pageId)) continue;
       const role = getPageRole(db, userId, candidate.pageId);
       const item = role && match(candidate, role);
-      if (item) found.set(item.id, item);
+      if (item) found.set(item.id, { ...item, ...(!candidate.current && wasShown(candidate) && { wasShown: true as const }) });
     }
 
     if (longer > 0) {
@@ -277,7 +289,7 @@ function matcher(
 
 /**
  * The item of a database that a key names, where a request takes a row. When it names several (two ID columns, an old key
- * of one and the present key of another), the one that has it now; none when that doesn't settle it.
+ * of one and the present key of another), the one that has it now; none when that doesn't settle it (`theOne`).
  */
 export function rowIdOfKey(db: DbLike, userId: string, databaseId: string, key: string): string | undefined {
   return theOne(findByKey(db, userId, key, { databaseId }));
@@ -294,8 +306,12 @@ export function itemsOfKeys(db: DbLike, userId: string, keys: string[]): Map<str
   );
 }
 
+/**
+ * An item that is called so now comes before one that had the key in another project. It doesn't come before one whose own column
+ * showed it: people wrote that down for either, and a tracker made of one of two databases with IDs alike settles nothing.
+ */
 function theOne(found: FoundKey[]): string | undefined {
-  const current = found.filter((match) => match.current);
+  const current = found.filter((match) => match.current || match.wasShown);
   return found.length === 1 ? found[0]!.id : current.length === 1 ? current[0]!.id : undefined;
 }
 

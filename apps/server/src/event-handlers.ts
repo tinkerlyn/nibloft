@@ -30,6 +30,8 @@ export interface RowOffer extends ChangeContext {
   rowId: string;
   /** What changed, long texts in full, of lists the ids removed and added. Null for a new row. */
   cells: Record<string, CellChange> | null;
+  /** One of very many that a person changed at once by setting something up: nobody is to be told of each (`recordChanges`). */
+  quiet?: true;
   /** All cells before and after. Read when asked for, so ask for nothing until the change looks interesting. Null: a new row. */
   readonly before: StoredCells | null;
   readonly after: StoredCells;
