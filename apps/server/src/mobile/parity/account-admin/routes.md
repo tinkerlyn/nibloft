@@ -138,6 +138,11 @@ The owning area names the device contract, where one exists. For outside routes,
 | `POST` | `/api/demo` | Outside device scope | Legacy route policy | — | Legacy browser and API handler outside device scope. |
 | `GET` | `/api/events` | Outside device scope | Legacy route policy | — | Browser live transport. |
 | `HEAD` | `/api/events` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |
+| `HEAD` | `/api/favorite-views` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |
+| `GET` | `/api/favorite-views` | Outside device scope | Legacy route policy | — | Browser and API handler outside device scope until the iPad shows favourite views. |
+| `HEAD` | `/api/favorite-views/` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |
+| `DELETE`, `PUT` | `/api/favorite-views/:viewId` | Outside device scope | Legacy route policy | — | Browser and API handler outside device scope until the iPad shows favourite views. |
+| `POST` | `/api/favorite-views/order` | Outside device scope | Legacy route policy | — | Browser and API handler outside device scope until the iPad shows favourite views. |
 | `HEAD` | `/api/favorites` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |
 | `GET` | `/api/favorites` | Outside device scope | Legacy route policy | — | Legacy browser and API handler outside device scope. |
 | `HEAD` | `/api/favorites/` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |

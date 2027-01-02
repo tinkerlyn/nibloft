@@ -188,6 +188,21 @@ describe("browser offline authorization", () => {
     expect(offlineResponse(path, links)).toBeUndefined();
   });
 
+  it("lists offline only the favorite views whose database, and page, may be shown from the saved copy", async () => {
+    await signIn();
+    await api("/pages/page");
+    const at = (id: string) => ({ id, title: id, icon: null, workspaceId: "space" });
+    const views = [
+      { id: "own", name: "", type: "table", database: at("page"), page: null },
+      { id: "on a page never opened", name: "", type: "table", database: at("page"), page: at("host") },
+      { id: "of a database never opened", name: "", type: "table", database: at("other"), page: at("page") },
+    ];
+    const listed = () => (offlineResponse("/favorite-views", { views })?.data as { views: typeof views } | undefined)?.views.map(({ id }) => id);
+    expect(listed()).toEqual(["own"]);
+    invalidatePageAuthorization("page");
+    expect(listed()).toEqual([]);
+  });
+
   it("requires a fresh read on offline startup for an instance with policy", async () => {
     await signIn();
     endPolicySession();

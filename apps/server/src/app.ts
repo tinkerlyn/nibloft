@@ -45,6 +45,7 @@ import { groupAdminRoutes, groupRoutes } from "./routes/groups.js";
 import { twoFactorRoutes } from "./routes/two-factor.js";
 import { passkeyRoutes } from "./routes/passkeys.js";
 import { favoriteRoutes } from "./routes/favorites.js";
+import { favoriteViewRoutes } from "./routes/favorite-views.js";
 import { calendarFeedRoutes, icalRoutes } from "./routes/calendar.js";
 import { homeRoutes } from "./routes/home.js";
 import { captureRoutes } from "./routes/capture.js";
@@ -749,6 +750,7 @@ export async function buildApp(opts: {
   await app.register(updateRoutes, { prefix: "/api/admin/update" });
   await app.register(whatsNewRoutes, { prefix: "/api/whats-new" });
   await app.register(favoriteRoutes, { prefix: "/api/favorites" });
+  await app.register(favoriteViewRoutes, { prefix: "/api/favorite-views" });
   await app.register(calendarFeedRoutes, { prefix: "/api/calendar-feeds" });
   await app.register(icalRoutes, { prefix: "/api/ical" });
   await app.register(homeRoutes, { prefix: "/api" });

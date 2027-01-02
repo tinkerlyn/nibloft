@@ -338,3 +338,5 @@ Newest last. Keep this list up to date with each significant change.
   changing anything twice, and each person is told once.
 - 2027-01-01: on the iPad, an item and an ordinary page take web links and links to other pages under "Links", also without a
   connection, and show what was read of them last with its date.
+- 2027-01-02: a saved view of a database can be marked as a favorite and stands in the sidebar below the favorite pages, in an
+  order of its own; the address of a database can name the view it opens with.

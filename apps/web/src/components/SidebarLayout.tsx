@@ -86,7 +86,9 @@ export function SidebarLayout({
   }, [collapsed]);
   const hideTimer = useRef<number | undefined>(undefined);
   const location = useLocation();
-  useEffect(() => setOpen(false), [location.pathname]);
+  // A favorite view of the page that is open changes only the address's view: the drawer closes for it as well.
+  const viewAsked = new URLSearchParams(location.search).get("view") && location.key;
+  useEffect(() => setOpen(false), [location.pathname, viewAsked]);
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && !e.defaultPrevented && setOpen(false);

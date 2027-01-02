@@ -102,7 +102,13 @@ interface ViewProps {
 /** A database with its view tabs: the chosen view filters, sorts and groups the rows, as a table or a board. */
 export function DatabaseViews(props: ViewProps) {
   const { data, actions } = props;
-  const [view, select] = useActiveView(data.id, data.views, data.linked?.blockId);
+  const [view, select, named] = useActiveView(data.id, data.views, data.linked?.blockId, !props.compact && !data.linked);
+  // A view of a block further down the page, asked for by the address: brought into sight.
+  const top = useRef<HTMLDivElement>(null);
+  const sought = data.linked ? named : undefined;
+  useEffect(() => {
+    if (sought) top.current?.scrollIntoView?.({ block: "start" });
+  }, [sought]);
   // Rows can be added, and put in order by hand.
   const editable = !!actions && mayMakeRows(data);
   // A locked database keeps its columns and views: its rows can still be filled in.
@@ -123,7 +129,8 @@ export function DatabaseViews(props: ViewProps) {
   return (
     <CellLimitsContext.Provider value={data.limits}>
     <BlockersContext.Provider value={blockers}>
-    <div>
+    {/* The margin leaves room above for the block's own heading. */}
+    <div ref={top} className="scroll-mt-12">
       {view && <ViewBar
           data={data}
           view={view}

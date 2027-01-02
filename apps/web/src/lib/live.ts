@@ -37,6 +37,7 @@ type LiveEvent =
   | { type: "comments"; pageId: string }
   | { type: "notices" }
   | { type: "watching"; pageId: string }
+  | { type: "favorite-views" }
   | { type: "files"; pageId: string }
   | { type: "web-links"; pageId: string }
   | { type: "page-links"; pageId: string }
@@ -76,6 +77,7 @@ export const refreshTree = (qc: QueryClient, workspaceId?: string) => {
     // Discard even an in-flight first decision if the page moved or access changed.
     qc.resetQueries({ queryKey: keys.galleryDestinations }),
     qc.invalidateQueries({ queryKey: keys.favorites }),
+    qc.invalidateQueries({ queryKey: keys.favoriteViews }),
     qc.invalidateQueries({ queryKey: ["trash"] }),
     qc.invalidateQueries({ queryKey: ["library"] }),
     qc.invalidateQueries({ queryKey: ["graph"] }),
@@ -310,7 +312,8 @@ export function useLiveEvents(signedIn: boolean, accountId?: string) {
         // One's own bell too: watching begins by itself.
         void reread(qc, watchKey(event.pageId));
         void reread(qc, keys.page(event.pageId));
-      } else if (event.type === "files") void reread(qc, pageFilesKey(event.pageId));
+      } else if (event.type === "favorite-views") void reread(qc, keys.favoriteViews);
+      else if (event.type === "files") void reread(qc, pageFilesKey(event.pageId));
       // They come with the row; a page that is no row asks for them.
       else if (event.type === "web-links") {
         void reread(qc, ["database-row", event.pageId]);

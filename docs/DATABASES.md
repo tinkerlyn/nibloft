@@ -914,6 +914,24 @@ Select rows in a table, a list or on a board, and a bar at the lower edge of the
 
 If some of the rows are in a project that doesn't offer the option you choose, the panel says how many.
 
+## Favorite views
+
+A saved view of a database can be a favorite of yours: open it, click its name again and choose **Add to favorites**. It
+then stands in the sidebar under **Favorites**, below your favorite pages, with the name of its database. Choosing it opens
+the database with that view.
+
+- **Yours alone.** Nobody sees what you mark. Whoever may open a view may mark it, also who may only read.
+- **Order.** Drag the views among themselves, or use **Move up** and **Move down** in the menu of a row, which works with
+  the keyboard and on a touch screen. The same menu removes it.
+- **Linked views** can be favorites too: choosing one opens the page it is on and goes to it. Views inside a synced block
+  and in a section of a page layout can't be marked.
+- **It follows the view.** A new name or another kind shows at once, in your other open tabs too. When you can't open the
+  view any more, or its database is in the trash, it is left out, and it is back when you can again. A deleted view is
+  gone for good.
+- The address `…?view=<id>` opens a database with one of its views. An address that names a view it doesn't have, or one
+  you can't open, shows the first view.
+- Favorites are not copied with a page and are in no ZIP export or account archive. A backup of the instance has them.
+
 ## Database evaluation
 
 `@nibloft/shared` exports `evaluateDatabaseRows` for one database at a time. Supply the ordered property definitions,

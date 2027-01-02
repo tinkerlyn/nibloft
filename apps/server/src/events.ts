@@ -5,7 +5,7 @@ import { atLeast } from "@nibloft/shared";
 import type { PresentationDocument } from "@nibloft/shared/presentation";
 import type { Db } from "./db/index.js";
 import { requireUser, unauthorized } from "./http.js";
-import { getChain, getPageChains, getPageRole, isTrashed, pageRolesFromChains, roleFromChain, sharedPageIdsOf, type ChainEntry } from "./permissions.js";
+import { databaseAccess, getChain, getPageChains, getPageRole, isTrashed, pageRolesFromChains, roleFromChain, sharedPageIdsOf, type ChainEntry } from "./permissions.js";
 import { listDescendants } from "./pages.js";
 import { createPartEvents } from "./part-events.js";
 import { opensPart, presentationFor } from "./presentations.js";
@@ -32,6 +32,7 @@ const MAX_STREAMS = 32;
  * - "comments": the comments of a page changed;
  * - "notices": your inbox changed;
  * - "watching": who watches a page changed;
+ * - "favorite-views": your favorite views changed, or one of them was renamed, deleted or left its page;
  * - "files": the files attached to a page changed (its section "Files");
  * - "web-links": the web links of a page changed (its section "Links");
  * - "page-links": a page got or lost a link to or from this one in "Links". Only whoever can read both is told;
@@ -47,6 +48,7 @@ export type LiveEvent =
   | { type: "comments"; pageId: string }
   | { type: "notices" }
   | { type: "watching"; pageId: string }
+  | { type: "favorite-views" }
   | { type: "surface"; pageId: string; seq: number }
   | { type: "files"; pageId: string }
   | { type: "web-links"; pageId: string }
@@ -95,6 +97,8 @@ export function createLiveEvents(db: Db, log?: { error: (obj: unknown, msg?: str
   const changedComments = new Set<string>();
   const changedInboxes = new Set<string>();
   const changedWatchers = new Set<string>();
+  // Whose favorite views changed: "user", or "user database page" where the view did, to be told only while they can open it.
+  const changedFavoriteViews = new Set<string>();
   // Pages with a file added, renamed or deleted.
   const changedPageFiles = new Set<string>();
   const changedWebLinks = new Set<string>();
@@ -232,6 +236,8 @@ export function createLiveEvents(db: Db, log?: { error: (obj: unknown, msg?: str
     changedInboxes.clear();
     const watched = changedWatchers.size <= MAX_WATCHED ? [...changedWatchers] : [];
     changedWatchers.clear();
+    const favorited = [...changedFavoriteViews];
+    changedFavoriteViews.clear();
     const older = [...changedPageFiles].filter((id) => !newPages.has(id));
     const filed = older.length > MAX_FILE_PAGES ? [] : older;
     changedPageFiles.clear();
@@ -258,6 +264,15 @@ export function createLiveEvents(db: Db, log?: { error: (obj: unknown, msg?: str
     changedUsers.clear();
     if (tree.some((ids) => ids.size)) tellOfPages(...tree);
     for (const userId of users) send(userId, { type: "access" });
+    const theirs = new Set<string>();
+    for (const entry of favorited) {
+      const [userId, databaseId, hostId] = entry.split(" ") as [string, string?, string?];
+      if (theirs.has(userId) || !clients.has(userId)) continue;
+      // Whoever lost access to it learns nothing of what becomes of a view.
+      if (databaseId && !withoutTokenScope(() => databaseAccess(db, userId, databaseId) && (!hostId || getPageRole(db, userId, hostId)))) continue;
+      theirs.add(userId);
+    }
+    for (const userId of theirs) send(userId, { type: "favorite-views" });
     for (const pageId of lockedPages) {
       const found = reach(pageId);
       for (const userId of found?.users ?? []) send(userId, { type: "page", pageId }, true, found!);
@@ -434,6 +449,7 @@ export function createLiveEvents(db: Db, log?: { error: (obj: unknown, msg?: str
       user: changedUsers,
       inbox: changedInboxes,
       watchers: changedWatchers,
+      "favorite-views": changedFavoriteViews,
     };
     queues[kind]?.add(id);
     wake();
@@ -527,6 +543,21 @@ export function createLiveEvents(db: Db, log?: { error: (obj: unknown, msg?: str
       BEGIN SELECT nibloft_changed('watchers', NEW.page_id); END;
     CREATE TEMP TRIGGER IF NOT EXISTS live_page_made AFTER INSERT ON main.pages WHEN NEW.kind <> 'block'
       BEGIN SELECT nibloft_changed('made', NEW.id); END;
+    -- Favorite views: to whoever starred one. Not when a star goes with its view: the triggers of the views tell of that.
+    CREATE TEMP TRIGGER IF NOT EXISTS live_favorite_view_insert AFTER INSERT ON main.favorite_views
+      BEGIN SELECT nibloft_changed('favorite-views', NEW.user_id); END;
+    CREATE TEMP TRIGGER IF NOT EXISTS live_favorite_view_move AFTER UPDATE OF position ON main.favorite_views WHEN OLD.position <> NEW.position
+      BEGIN SELECT nibloft_changed('favorite-views', NEW.user_id); END;
+    CREATE TEMP TRIGGER IF NOT EXISTS live_favorite_view_delete AFTER DELETE ON main.favorite_views
+      WHEN EXISTS (SELECT 1 FROM main.database_views WHERE id = OLD.view_id)
+      BEGIN SELECT nibloft_changed('favorite-views', OLD.user_id); END;
+    CREATE TEMP TRIGGER IF NOT EXISTS live_favorite_view_changed AFTER UPDATE OF name, type, orphaned_at ON main.database_views
+      WHEN OLD.name IS NOT NEW.name OR OLD.type IS NOT NEW.type OR OLD.orphaned_at IS NOT NEW.orphaned_at
+      BEGIN SELECT nibloft_changed('favorite-views', user_id || ' ' || NEW.database_id || coalesce(' ' || NEW.owner_page_id, ''))
+        FROM main.favorite_views WHERE view_id = NEW.id; END;
+    CREATE TEMP TRIGGER IF NOT EXISTS live_favorite_view_gone BEFORE DELETE ON main.database_views
+      BEGIN SELECT nibloft_changed('favorite-views', user_id || ' ' || OLD.database_id || coalesce(' ' || OLD.owner_page_id, ''))
+        FROM main.favorite_views WHERE view_id = OLD.id; END;
     CREATE TEMP TRIGGER IF NOT EXISTS live_attachment_insert AFTER INSERT ON main.attachments
       BEGIN SELECT nibloft_changed('files', NEW.page_id); END;
     CREATE TEMP TRIGGER IF NOT EXISTS live_attachment_update AFTER UPDATE OF filename ON main.attachments WHEN OLD.filename IS NOT NEW.filename
