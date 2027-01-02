@@ -36,8 +36,8 @@ export interface Line {
   expected: Partial<Record<keyof typeof columns, string | 404>>;
   /** Absent, and without a `suite`: `project-leaks.test.ts` has the tests of this line, under the same name. */
   pending?: Package;
-  /** "writes": `project-leaks-writes.test.ts` has them; "past": `project-leaks-past.test.ts`; "finds": `project-leaks-finds.test.ts`; "live": `project-leaks-live.test.ts`; "device": `project-leaks-device.test.ts`; "copy": `project-leaks-copy.test.ts`; "commands": `project-leaks-commands.test.ts`. */
-  suite?: "writes" | "past" | "finds" | "live" | "device" | "copy" | "commands";
+  /** "writes": `project-leaks-writes.test.ts` has them; "past": `project-leaks-past.test.ts`; "finds": `project-leaks-finds.test.ts`; "live": `project-leaks-live.test.ts`; "device": `project-leaks-device.test.ts`; "copy": `project-leaks-copy.test.ts`; "commands": `project-leaks-commands.test.ts`; "sharing": `project-leaks-sharing.test.ts`. */
+  suite?: "writes" | "past" | "finds" | "live" | "device" | "copy" | "commands" | "sharing";
   routes?: string[];
 }
 
@@ -425,7 +425,7 @@ export const matrix: Line[] = [
   {
     place: "Who has access",
     expected: {
-      a: "of the project: people of A; of an item: its own shares, until C28.9",
+      a: "of the project: people of A; of an item: its own shares, and by its project the people of A",
       b: 404,
       none: 404,
       moved: 404,
@@ -611,11 +611,12 @@ export const matrix: Line[] = [
   { place: "Trash or key of project A", expected: { writes: "refused for E, also with full" }, suite: "writes" },
   {
     // Whoever has full access to Projects can share a project, also with themselves, and all its items come along: with
-    // nothing on the items they become their editor. The same with full access to one project, for others. Nobody can give
-    // more than they have: until the places that write a share ask for that, this is a way to gain rights.
+    // nothing on the items they would become their editor. The same with full access to one project, for others. So every place
+    // that writes a share asks what they have on the items (`assertMayGive`), and an invitation is judged when it is used.
     place: "Sharing a project gives its items",
     expected: { a: "only what the person sharing has on the items", writes: "a share that gives more: refused" },
-    pending: "C28.9",
+    suite: "sharing",
+    routes: ["POST /api/pages/:id/items-section"],
   },
   {
     // The settings of a column of type button are in the answer for an own item, with the ids their steps name. The rows a
@@ -626,7 +627,8 @@ export const matrix: Line[] = [
   {
     place: "List before the setting is made",
     expected: { a: "O only: people, groups, invitations, names", writes: "a changed list: refused" },
-    pending: "C28.9",
+    suite: "sharing",
+    routes: ["GET /api/databases/:id/access-column", "PUT /api/databases/:id/access-column"],
   },
 ];
 

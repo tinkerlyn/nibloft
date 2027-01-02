@@ -11,6 +11,7 @@ import { PageMenu, type MenuAnchor } from "./PageMenu";
 import { TreeActions, TreeArrow } from "./TreeRow";
 import { NewPageControl } from "./TypedCreation";
 import { isTypedBody, PageGlyph } from "../lib/icons";
+import { movePage } from "../database/newReaders";
 import { DRAG_SPACE_TYPE, PendingSpaceMoveDialog, readDraggedSpace, type PendingSpaceMove } from "./SpaceMove";
 import { toastError } from "./Toasts";
 
@@ -131,7 +132,7 @@ function PageTreeItem({ node, depth, workspaceId, editable, breadcrumb, current,
       setPending({ page: { id: draggedId, title: source.title, workspaceId: source.workspaceId }, to: workspaceId, ...body });
       return;
     }
-    await api(`/pages/${draggedId}/move`, { method: "POST", body }).catch(toastError);
+    await movePage(draggedId, body).catch(toastError);
     await refresh();
   }
 

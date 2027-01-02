@@ -23,6 +23,7 @@ const { asked, server } = await vi.hoisted(async () => {
       role: "owner",
       setups: [] as unknown[],
       progress: null as unknown,
+      access: null as unknown,
       answer: undefined as unknown,
       pages: [] as unknown[],
       link: null as unknown,
@@ -39,6 +40,7 @@ vi.mock("../src/lib/api", async (original) => ({
     asked.push(method === "GET" ? [`GET ${path}`] : [`${method} ${path}`, body]);
     if (path === "/workspaces") return { workspaces: [{ id: "a", name: "Web team", role: server.role, kind: "shared", icon: null, position: 1 }] };
     if (path === "/workspaces/a/pages") return (await server.slow, { pages: server.pages });
+    if (path.endsWith("/access")) return { access: server.access };
     if (path.endsWith("/public-link")) return (await server.slowLink, { link: server.link });
     if (path.includes("/progress/")) return { progress: server.progress };
     if (method !== "GET") {
@@ -334,11 +336,17 @@ it("discarding one asks first", async () => {
 
 it("offers what this server can do only now, and says nothing of a setup that is at work", async () => {
   server.setups = [setup({ offers: ["sharing"] }), setup({ id: "busy", name: "Busy", state: "running" })];
+  // Somebody has a project already.
+  const project = { id: "kiosk", title: "Kiosk", items: 3, people: [{ name: "Cleo", role: "viewer" as const }], groups: [], invitations: [] };
+  server.access = { projects: [project], columns: ["Name"], options: [], outside: 0, fingerprint: "one" };
+  // The list is a part of its own. Loaded here, it is there at once, however busy the computer is.
+  await import("../src/trackers/Adopt");
   await draw(<TrackersPage workspaceId="a" />);
   expect(shown.textContent).toContain(t("trackerSetup.offer", { name: "Web" }));
   expect(shown.textContent).not.toContain("Busy");
+  expect(shown.textContent).toContain("Cleo");
   await press(t("trackerSetup.offerAccept"));
-  expect(asked).toContainEqual([`POST ${ROUTE}/setups/s/continue`, undefined]);
+  expect(asked).toContainEqual([`POST ${ROUTE}/setups/s/continue`, { seen: "one" }]);
   expect(at).toBe("/");
 });
 

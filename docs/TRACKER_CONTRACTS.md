@@ -336,7 +336,7 @@ and the questions' defaults: `@nibloft/shared/tracker-setup`.
   the setup is finished without it, and `offers` names it once it can be done. `continue` does it. So far this is `sharing`: the
   column of the project [gives access](#access-to-rows), while sharing single projects is switched on for the server and the
   column is there and holds one project. A step with `agreed(db, work, seen)` also needs somebody to have seen what it does: see
-  below.
+  below. `sharing` has it in both kinds of setup: a tracker that is offered it later may have projects that are shared.
 - **A step that has left something** says so by what its `run` returns: new answers, which are stored. It stays `open` and is offered
   once `possible` says that it can go on. `left` of the plan names these items in the setup's answer.
 - **Nobody is told of each item.** A setup writes its changes with `quiet` (`recordChanges`). They are in the activity like any other,
@@ -435,7 +435,7 @@ of it. The setup (`kind: "adopt"`) is started with these `answers` and that `bas
 
 **To be told of more columns**: a meaning added to `TRACKER_MEANINGS` needs its names in `adopt-names.ts`.
 
-**Filled in by** P1.2. Sharing in the settings of a database (C28.9) can show the same list.
+**Filled in by** P1.2. The setting of a database shows the same list (C28.9, [Sharing one project](#sharing-one-project)).
 
 ## GitHub repositories
 
@@ -2301,11 +2301,13 @@ do.
 | `historyStart(db, userId, pageId)`, `historyStarts` for several | From when on somebody may see an item's past, in milliseconds; 0 = everything, null = nothing. For a page below an item, that of the item | C28.2, C28.6 |
 | `listComments`, `givenThread` (`comments.ts`), `threadForReader` (`routes/comments.ts`) | The comments somebody is given, and a thread as they are given it | C28.6 |
 | `listVersions(db, userId, pageId)`, `requireVersion` (`history.ts`) | The versions somebody is given. `getSnapshot` asks nothing: for the server itself | C28.6 |
-| `projectHistory`, `showEarlierHistory` (`access-columns.ts`) | From when on people with only the project see an item's past, for who may show them all of it; and doing that. C28.9 offers it after a move | C28.6 |
+| `projectHistory`, `showEarlierHistory` (`access-columns.ts`) | From when on people with only the project see an item's past, for who may show them all of it; and doing that. The web offers it after a move | C28.6, C28.9 |
 | `createPartEvents` (`part-events.ts`): `take`, `deliver`, `givenComments` | Who with a part of a database is told by a live event that it changed, and who of the readers of a page that its comments did | C28.5 |
 | `projectReaders(db, userIds, projectsId, workspaceId, restored)`, `projectsOfRows`, `sharedAmong`, `databasesWithProjects` | For several people or rows at once: who has which projects; which project each item is in; who has a page shared directly; every pair of databases | C28.5 |
 | `entranceOf(db, rowId, databaseId, start)` | The line of the record with which an item came to somebody whose past of it begins at `start`: what it was before isn't theirs | C10.1 |
-| `setAccessColumn(tx, userId, databaseId, propertyId, { earlierHistory })` | The only one that writes which column gives access. Refuses while `partialDatabases` is off | C28.1; its route in C28.9 |
+| `setAccessColumn(tx, userId, databaseId, propertyId, { earlierHistory })` | The only one that writes which column gives access. Refuses while `partialDatabases` is off. Routes go through `changeAccess`, which shows the list first | C28.1, C28.9 |
+| `assertMayGive`, `mayGive` (`share-limits.ts`) | Whether somebody may share a page with a role, by what comes along with it | C28.9 |
+| `itemsShared`, `sharedThrough`, `beforeItemMoves`, `beforePageMoves` (`project-sharing.ts`) | What the share dialog says of a project and of an item, and who can open something from now on that was moved | C28.9 |
 
 ```ts
 type DatabaseAccess =
@@ -2391,8 +2393,9 @@ type DatabaseAccess =
   json_each(?))`); joined to another table it is as slow.
 - The access column is in the table `access_columns`. An answer carries `accessPropertyId` for whole
   readers, and beside `createIn` for whoever may make rows in some projects: they fill it in.
-- The access column is a relation that takes one entry only (`holdsOne`). `setAccessColumn` asks for it, and until C28.9
-  nothing stops it from being switched off later. An item that ends up with two projects is in neither.
+- The access column is a relation that takes one entry only (`holdsOne`). `setAccessColumn` asks for it, and while
+  access follows the column it can't be changed to several entries or pointed elsewhere (`access_follows`) before access
+  is switched off. Deleting the column switches it off: the web shows first who loses the items. An item that ends up with two projects is in neither.
 - `row_scopes` holds the project of each item and since when, `row_scope_past` the earlier ones. Triggers write both, in
   the statement that changes the item, and nothing else does. A row that is inserted with its project was made there
   (`since` = 0). Whatever makes a row in several statements calls `madeInItsScope` at the end, in the same transaction.
@@ -2404,7 +2407,7 @@ type DatabaseAccess =
   two apart: what is shared itself stands in the sidebar.
 - The times of a row only go up. `since` equals the `until` before it exactly when the row went straight from one project
   to the other; after any gap it is later.
-- `partialDatabases`, a constant, stays off until C28.11. It is asked in `databaseAccess`, in `setAccessColumn`, for the names of
+- `partialDatabases`, a constant, stays off until C28.11. It is asked in `databaseAccess`, for the setting and everything about sharing a project (`canShareProjects`), for the names of
   tokens, "others have access" and the databases of somebody's projects in `permissions.ts`, for earlier history in `access-columns.ts`, and for writing
   in `row-rights.ts` and nowhere else (`access-sources.test.ts`). What only *removes* something from an answer doesn't wait for it.
 
@@ -2450,6 +2453,61 @@ access column until somebody switches it on. A backup of the instance contains t
 person typed stays in "Not sent". A device that is offline keeps its last copy until then.
 
 **Filled in by** C28.0 (repairs to sharing as it is today), C28.1 to C28.11.
+
+## Sharing one project
+
+**For.** Giving somebody a project with its items, and the setting that makes items follow their project. All of it is there only while
+`partialDatabases` is on: with it off the routes answer "not found" and nothing is offered.
+
+**The setting** is `GET` and `PUT /api/databases/:id/access-column`.
+
+- An editor of the items' database is told which column it is. Setting it takes full access to that database **and** to the one the column
+  points to; switching it off takes full access to the items alone, since it only takes away.
+- **`PUT` without `confirm` changes nothing** and answers with an `AccessPreview`: whom it concerns (every person, group and open
+  invitation, by project, with its number of items), the columns and options they will see, and a `confirm`. Only the same `confirm`
+  sent back carries it out. If the list is another one by then, it is refused with 409 `access_changed` and the new list.
+- The names are for people with full access to the projects too. Who switches it off without that gets `access: null`.
+- There is no way from one column to another in one step: off first, which says who loses what.
+- **It isn't a meaning.** Copies, imports and restored exports of a database don't have it. Duplicating a tracker answers
+  `accessOff`, and the browser says so.
+
+**Nobody gives more than they have.** Full access to a page is enough to share it. A project takes its items along, so every place that
+writes a share of a page asks `assertMayGive` first. A new one has to as well:
+
+| Who | What they may share of a project |
+| --- | --- |
+| Viewer, commenter or editor of the project | Nothing, as with any page |
+| Full access to this one project, nothing on the items' database | This project, as far as their own access to its items goes: up to editor |
+| Full access to the projects, a role on the items' database | Any project, up to that role on the items |
+| Full access to the projects, no access to the items | No project: `share_beyond_own` |
+| The same, and a share of one project that isn't full access | Not that one either: whoever shared it didn't give the right to pass its items on |
+| Guest | Nothing |
+
+- Giving somebody *less* than they have, or nothing, is always allowed. Making an editor's share "full" is giving more, though it is the
+  same on the items: with it they could share the project on.
+- **An invitation is judged when it is used**, by what its sender has then. Until then its page says nothing but the title. Afterwards the
+  answer names the page (`pageId`), and the browser goes there.
+- "Full" on a project is "editor" on its items (`roleOnItems`).
+
+**What the share dialog gets**, in the answer of `GET /api/pages/:id/shares`:
+
+- `itemsShared`, on a project, for who manages its sharing: of each database whether its items come along, how many there are, the most this
+  person may give on them, and the names that will be seen. `shown` is false where the page of the project has no table of its items: people with the
+  project alone have no other place to find them. `POST /api/pages/:id/items-section` adds one.
+- `through`, on an item or a page below it: who has it by its project, for readers of that project. `others` says to somebody with full
+  access to the item, and no way to open the projects, only that there may be people; it is the same with any project and with none.
+- `manyProjects` on a person or group with `MANY_PROJECTS` or more of them: the dialog advises to share the whole databases.
+
+**Turning `partialDatabases` off again is no way back.** It closes the lists, not the items: whoever has one project keeps opening its
+items by their address, and changing them as an editor, and finds them in the search and in comments. The setting then answers 404, so
+only taking away the shares or deleting the column ends it. So switch the setting of each database off first, or empty `access_columns`.
+Trackers that were set up before the switch goes on are offered `sharing`, with the list of who has a project already.
+
+**After a move** the answer has `readers`: the title of the project, how many people can open the item or page from now on, and whether
+there is a past they don't see. Only for editors of the whole database who can open that project. An assistant gets it as `newReaders`.
+[Many rows at once](#changing-many-rows) can't be given another project yet; once they can (C13.2), their answer has to say it too.
+
+**Filled in by** C28.9. The same on the iPad: C28.11.
 
 ## Writing with rights on a part
 

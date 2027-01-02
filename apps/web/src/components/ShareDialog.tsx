@@ -17,11 +17,14 @@ import {
   type DatabaseData,
   type PublicLinkInfo,
   type PublicLinkProtectionInput,
+  atLeast,
 } from "@nibloft/shared";
+import type { ItemsShared, SharedThrough } from "@nibloft/shared/project-sharing";
 import { dbKey, rememberedView } from "../database/hooks";
 import { LinkProtection } from "./LinkProtection";
 import { PublishedViews } from "./PublishedViews";
 import { PersonChooser, pickedGroup } from "./PersonChooser";
+import { canGive, canGiveItems, ItemsAlong, ManyProjects, ThroughProject } from "./ProjectSharing";
 import { useWorkspacePolicy } from "../lib/client-policy";
 import { api } from "../lib/api";
 import { useGroups, useUserDirectory } from "../lib/queries";
@@ -41,6 +44,12 @@ interface SharesResponse {
   groupShares: PageGroupShare[];
   /** Others have access through pages above that this person can't open. */
   othersAbove?: true;
+  /** The items that come along with this project, or don't. */
+  itemsShared?: ItemsShared[];
+  /** Who has this item by its project. */
+  through?: SharedThrough;
+  /** Some may have it by its project, and this person can't open the projects. */
+  others?: true;
   pendingGuests: PendingGuest[];
   guestsAllowed: boolean;
   team?: ShareTeam;
@@ -160,12 +169,16 @@ function ScopedShareDialog({ page, onClose, scope }: { page: PageDetail; onClose
   const sharedGroups = new Set(shareData?.groupShares.filter((g) => !g.inheritedFrom).map((g) => g.groupId));
   const groupCandidates = mergeDirectoryEntries(grant.instance ? groups.data ?? [] : [], grant.directory?.groups).filter((g) => !sharedGroups.has(g.id));
   const groupShares = shareData?.groupShares ?? [];
+  const items = shareData?.itemsShared ?? [];
+  /** The roles this person can give here, and those below one that is given already. */
+  const rolesToGive = <R extends PageRole>(roles: R[], had?: PageRole) => roles.filter((role) => canGive(items, role) || atLeast(had, role));
   const pickerReady = grant.instance || !!grant.directory;
 
   return (
     <Modal title={t("share.title")} onClose={onClose} wide>
       <section className="space-y-3">
-        {pickerReady ? <form
+        {canShare && items.length > 0 && <ItemsAlong pageId={page.id} items={items} />}
+        {!canGiveItems(items) ? null : pickerReady ? <form
           className="flex gap-2"
           onSubmit={(e) => {
             e.preventDefault();
@@ -174,7 +187,7 @@ function ScopedShareDialog({ page, onClose, scope }: { page: PageDetail; onClose
         >
           <PersonChooser key={grantScope} lookup={grant.instance ? undefined : null} candidates={candidates} groups={groupCandidates} value={newUser} onChange={setNewUser} placeholder={t("share.choosePerson")} />
           <Select value={newRole} onChange={(e) => setNewRole(e.target.value as PageRole)} aria-label={t("share.access")}>
-            {ROLES_DESC.map((r) => (
+            {rolesToGive(ROLES_DESC).map((r) => (
               <option key={r} value={r}>
                 {pageRoleLabel(r)}
               </option>
@@ -215,7 +228,7 @@ function ScopedShareDialog({ page, onClose, scope }: { page: PageDetail; onClose
                     onChange={(e) => setGroupShare.mutate({ groupId: g.groupId, role: e.target.value as PageRole })}
                     aria-label={t("share.groupAccessOf", { name: g.name })}
                   >
-                    {ROLES_DESC.map((r) => (
+                    {rolesToGive(ROLES_DESC, g.role).map((r) => (
                       <option key={r} value={r}>
                         {pageRoleLabel(r)}
                       </option>
@@ -245,7 +258,7 @@ function ScopedShareDialog({ page, onClose, scope }: { page: PageDetail; onClose
               ) : (
                 <div className="flex items-center gap-1">
                   <Select value={s.role} disabled={s.guest && guestsOff} onChange={(e) => setShare.mutate({ userId: s.userId, role: e.target.value as PageRole })} aria-label={t("share.accessOf", { name: s.name })}>
-                    {(s.guest ? GUEST_ROLES_DESC : ROLES_DESC).map((r) => (
+                    {rolesToGive(s.guest ? GUEST_ROLES_DESC : ROLES_DESC, s.role).map((r) => (
                       <option key={r} value={r}>
                         {pageRoleLabel(r)}
                       </option>
@@ -277,13 +290,16 @@ function ScopedShareDialog({ page, onClose, scope }: { page: PageDetail; onClose
               </div>
             </li>
           ))}
+          {shareData?.through && <ThroughProject through={shareData.through} badges={{ group: <GroupBadge />, guest: <GuestBadge /> }} onClose={onClose} />}
+          {shareData?.others && <li className="py-2 text-sm text-neutral-500">{t("projectShare.othersMay")}</li>}
           {shareData?.othersAbove && <li className="py-2 text-sm text-neutral-500">{t("share.othersAbove")}</li>}
-          {shares?.length === 0 && !groupShares.length && !shareData?.pendingGuests.length && !shareData?.othersAbove && <li className="py-2 text-sm text-neutral-500">{t("share.nobody")}</li>}
+          {shares?.length === 0 && !groupShares.length && !shareData?.pendingGuests.length && !shareData?.othersAbove && !shareData?.through && !shareData?.others && <li className="py-2 text-sm text-neutral-500">{t("share.nobody")}</li>}
         </ul>
-        {canShare && me?.role !== "guest" && (
+        <ManyProjects names={[...groupShares, ...(shares ?? [])].filter((s) => s.manyProjects).map((s) => s.name)} />
+        {canShare && me?.role !== "guest" && canGiveItems(items) && (
           <>
             {guestsOff && <p className="text-sm text-neutral-500">{t("policy.guestsOff")}</p>}
-            <InviteGuest pageId={page.id} blocked={guestsOff} allowed={allowed} onInvited={invalidate} />
+            <InviteGuest withItems={items.some(({ follows }) => follows)} roles={rolesToGive(GUEST_ROLES_DESC)} pageId={page.id} blocked={guestsOff} allowed={allowed} onInvited={invalidate} />
           </>
         )}
       </section>
@@ -359,8 +375,8 @@ function GuestBadge() {
   );
 }
 
-/** "Invite a guest": someone from outside, by e-mail, who will only see this page (and its subpages). */
-function InviteGuest({ pageId, blocked, allowed, onInvited }: { pageId: string; blocked: boolean; allowed: () => boolean; onInvited: () => Promise<unknown> }) {
+/** "Invite a guest": someone from outside, by e-mail, who will only see this page (and its subpages), and the items of a project. */
+function InviteGuest({ withItems, roles, pageId, blocked, allowed, onInvited }: { withItems: boolean; roles: GuestPageRole[]; pageId: string; blocked: boolean; allowed: () => boolean; onInvited: () => Promise<unknown> }) {
   const [open, setOpen] = useState(false);
   const [email, setEmail] = useState("");
   const [role, setRole] = useState<GuestPageRole>("viewer");
@@ -389,7 +405,7 @@ function InviteGuest({ pageId, blocked, allowed, onInvited }: { pageId: string; 
       <div className="flex items-center gap-2 text-sm font-medium">
         <UserPlus size={16} /> {t("guest.invite")}
       </div>
-      <p className="text-xs text-neutral-500">{t("guest.inviteHelp")}</p>
+      <p className="text-xs text-neutral-500">{t(withItems ? "guest.inviteHelpProject" : "guest.inviteHelp")}</p>
       <form
         className="flex flex-wrap items-end gap-2"
         onSubmit={(e) => {
@@ -401,7 +417,7 @@ function InviteGuest({ pageId, blocked, allowed, onInvited }: { pageId: string; 
           <Field label={t("auth.email")} type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder={t("guest.emailPlaceholder")} required autoFocus />
         </div>
         <Select value={role} onChange={(e) => setRole(e.target.value as GuestPageRole)} aria-label={t("share.access")}>
-          {GUEST_ROLES_DESC.map((r) => (
+          {roles.map((r) => (
             <option key={r} value={r}>
               {pageRoleLabel(r)}
             </option>

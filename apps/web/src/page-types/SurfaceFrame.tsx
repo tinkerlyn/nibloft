@@ -54,6 +54,7 @@ import { useCapabilities } from "../lib/capabilities";
 import { PageGlyph } from "../lib/icons";
 import { saveSoon, useEditedText } from "../lib/editedText";
 import { readMark } from "../lib/reads";
+import { useOpensSharing } from "../lib/openSharing";
 import { pageRoleLabel } from "../lib/labels";
 import { canUseOfflineOwner, keepPageEdit, parkPageEdit, sendOrQueue } from "../lib/offline";
 import { subscribeAuthorizationFence } from "../lib/offline-authorization";
@@ -108,6 +109,7 @@ export function SurfaceFrame({ page, children, toolbar, original, defaultExpande
   // Follows the stored title (changed by someone else), except over what is being typed.
   const { value: title, edit: editTitle, settled: titleSettled } = useEditedText(page.title);
   const [sharing, setSharing] = useState(false);
+  useOpensSharing(page.id, canManage, () => setSharing(true));
   const [moving, setMoving] = useState(false);
   const [menu, setMenu] = useState<HTMLElement | null>(null);
   const inference = usePageInference(page, menu, () => setMenu(null), true);

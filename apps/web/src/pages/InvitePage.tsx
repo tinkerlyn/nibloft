@@ -43,9 +43,11 @@ export function InvitePage() {
     setBusy(true);
     setError(null);
     try {
-      await api(`/invitations/${token}/accept`, { method: "POST", body: form });
+      const { pageId } = await api<{ pageId?: string }>(`/invitations/${token}/accept`, { method: "POST", body: form });
+      // Read once they are signed in, when this page is no longer there (App.tsx).
+      if (pageId) navigate(".", { replace: true, state: { from: `/page/${pageId}` } });
       await refresh();
-      navigate("/", { replace: true });
+      if (!pageId) navigate("/", { replace: true });
     } catch (err) {
       setError(err);
     } finally {

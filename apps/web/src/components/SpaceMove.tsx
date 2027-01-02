@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { createPortal } from "react-dom";
 import { t, type PageSummary, type WorkspaceSummary } from "@nibloft/shared";
-import { api } from "../lib/api";
+import { movePage } from "../database/newReaders";
 import { pageTitle } from "../lib/tree";
 import { useRefreshPages, useWorkspaces } from "../lib/queries";
 import { Button, CancelButton, Modal, Rich } from "./ui";
@@ -13,7 +13,7 @@ export const DRAG_SPACE_TYPE = "application/x-nibloft-page-space";
 
 /** Moves a page, with its subpages, to another space (under `parentId`, or at its top). */
 export function moveToSpace(pageId: string, workspaceId: string, parentId: string | null, index?: number) {
-  return api(`/pages/${pageId}/move`, { method: "POST", body: { workspaceId, parentId, ...(index === undefined ? {} : { index }) } });
+  return movePage(pageId, { workspaceId, parentId, ...(index === undefined ? {} : { index }) });
 }
 
 /** What changes for whom when a page goes to another space, said before it goes. */

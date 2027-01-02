@@ -45,6 +45,7 @@ import { offlineAccessMessage } from "../lib/offline-access-message";
 import { blockContentAction, captureContentAccess, contentLinkEvents } from "../lib/content-access";
 import { useWorkspacePolicy } from "../lib/client-policy";
 import { usePrintKey } from "../lib/print";
+import { useOpensSharing } from "../lib/openSharing";
 import { usePageGallery } from "../lib/gallery";
 import { canUseOfflineOwner, keepPageEdit, parkPageEdit, sendOrQueue } from "../lib/offline";
 import { sessionStamp } from "../lib/session-change";
@@ -167,6 +168,7 @@ function PageView({ page, opened }: { page: PageDetail; opened: number }) {
   // Follows the stored title (changed by someone else, a template applied), except over what is being typed.
   const { value: title, edit: editTitle, settled: titleSettled } = useEditedText(page.title);
   const [sharing, setSharing] = useState(false);
+  useOpensSharing(page.id, canManage, openShare);
   const [history, setHistory] = useState(false);
   const [printing, setPrinting] = useState(false);
   const [menu, setMenu] = useState<HTMLElement | null>(null);

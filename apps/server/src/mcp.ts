@@ -47,6 +47,7 @@ import {
   type Call,
   type ToolKit,
 } from "./mcp-kit.js";
+import type { NewReaders } from "@nibloft/shared/project-sharing";
 import { toolCall } from "./rate-limit.js";
 import { VIA_MCP_HEADER, VIA_MCP_VALUE } from "./usage-limits.js";
 
@@ -479,8 +480,9 @@ function buildServer(call: Call, scope: TokenScope, baseUrl: string): McpServer 
       annotations: { ...write, idempotentHint: true },
     },
     async ({ pageId, parentId }) => {
-      await call("POST", `/pages/${encodeURIComponent(pageId)}/move`, { parentId });
-      return json({ ok: true });
+      const { readers } = (await call("POST", `/pages/${encodeURIComponent(pageId)}/move`, { parentId })) as { readers?: NewReaders };
+      // Below an item of a shared project: said, as a person is told in the app.
+      return json({ ok: true, ...(readers && { newReaders: { project: readers.project, people: readers.people } }) });
     },
   );
 

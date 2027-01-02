@@ -1,6 +1,7 @@
 import type { PublicLinkInfo } from "@nibloft/shared";
 import { PRODUCT_MANAGEMENT, type TrackerDatabaseInfo, type TrackerInfo } from "@nibloft/shared/trackers";
-import type { Adoptable, AdoptComparison, ProjectAccess } from "@nibloft/shared/tracker-adopt";
+import type { ProjectAccess } from "@nibloft/shared/project-sharing";
+import type { Adoptable, AdoptComparison } from "@nibloft/shared/tracker-adopt";
 import type { PartProgress, StartSetup, TrackerSetupInfo } from "@nibloft/shared/tracker-setup";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, ApiError } from "../lib/api";

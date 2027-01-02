@@ -31,6 +31,7 @@ import {
   type PropertyType,
 } from "@nibloft/shared";
 import { canHoldOne, type SetPropertyMeaning, type SeveralEntries } from "@nibloft/shared/property-meanings";
+import type { AccessSetting } from "@nibloft/shared/project-sharing";
 import { usesOfColumn } from "@nibloft/shared/task-columns";
 import type { PRODUCT_MANAGEMENT } from "@nibloft/shared/trackers";
 import { ApiError } from "../lib/api";
@@ -47,6 +48,7 @@ import { sideBySide } from "./offers";
 import { capturePluginAccess, pluginAvailableInWorkspace, pluginFormulas, useAppPluginsVersion } from "../plugins/registry";
 import { DatabasePluginWorkspace } from "../plugins/resourceScope";
 import NumberPer from "./NumberPer";
+import { AccessDialog, AccessOfItems, useAccessSetting } from "./ItemAccess";
 import { Popover } from "./Popover";
 import { featureOnAnywhere } from "../lib/features";
 
@@ -61,6 +63,7 @@ const ColumnUse = lazyPart(
 export function ColumnMenu({ anchor, onClose, ...menu }: { anchor: HTMLElement; onClose: () => void } & ComponentProps<typeof PropertyMenu>) {
   const { data, prop, onSetMeaning } = menu;
   const tracked = featureOnAnywhere(TRACKERS_IN) || !!prop.config.meaning?.some((meaning) => meaning.startsWith("tracker."));
+  const access = useAccessSetting(data.id, prop.type === "relation" && prop.config.databaseId !== data.id);
   const [inTracker, setInTracker] = useState<string[] | undefined>(tracked ? undefined : []);
   return (
     <Popover anchor={anchor} onClose={onClose} width={menu.prop.type === "formula" ? 420 : 260}>
@@ -68,6 +71,7 @@ export function ColumnMenu({ anchor, onClose, ...menu }: { anchor: HTMLElement; 
         key={prop.id}
         {...menu}
         inTracker={inTracker}
+        access={access}
         trackerUse={tracked && <ColumnUse databaseId={data.id} prop={prop} onSetMeaning={onSetMeaning} onEnds={setInTracker} />}
       />
     </Popover>
@@ -81,6 +85,7 @@ export function PropertyMenu({
   data,
   inTracker,
   trackerUse,
+  access,
   onRename,
   onChangeType,
   onChangeConfig,
@@ -95,6 +100,8 @@ export function PropertyMenu({
   /** What ends in its tracker without the column. Undefined: not known (yet). */
   inTracker?: string[];
   trackerUse?: ReactNode;
+  /** Which column access to the rows follows, if this person is told. */
+  access?: AccessSetting;
   onRename: (name: string) => void;
   onChangeType: (type: PropertyType) => void;
   onChangeConfig: (config: ChangedConfig) => void;
@@ -108,6 +115,8 @@ export function PropertyMenu({
   // The two columns of a kind of link go together.
   const otherSide = prop.config.role && properties.find((p) => p.id !== prop.id && p.id === prop.config.twinPropertyId);
   const [numberPer, setNumberPer] = useState(false);
+  const givesAccess = access?.propertyId === prop.id;
+  const [deletingAccess, setDeletingAccess] = useState(false);
   const numbered = prop.config.numberBy;
   // Said before the relation goes that an ID column counts by.
   const pauses = properties.some((p) => p.config.numberBy?.relationPropertyId === prop.id) ? t("numberPer.ends", { name: prop.name }) : "";
@@ -246,6 +255,8 @@ export function PropertyMenu({
       {prop.type === "relation" && <RelationInfo prop={prop} />}
       {canHoldOne(prop) && <OneEntryOnly prop={prop} pauses={pauses} onSetMeaning={onSetMeaning} />}
       {trackerUse}
+      <AccessOfItems setting={access} databaseId={databaseId} prop={prop} />
+      {deletingAccess && <AccessDialog databaseId={databaseId} column={prop} change="delete" onDone={onDelete} onClose={() => setDeletingAccess(false)} />}
       {prop.type === "rollup" && <RollupSettings prop={prop} properties={properties} onChange={onChangeConfig} field={field} />}
       {prop.type === "date" && (
         <label className="flex items-center gap-2 px-1">
@@ -265,7 +276,10 @@ export function PropertyMenu({
           <button
             onClick={() => {
               const ends = otherSide ? t("linkKinds.deletedWith", { name: otherSide.name }) : pauses;
-              if (confirm(withUse(t("property.confirmDelete", { name: prop.name }), ends, limitsEnd))) onDelete();
+              if (!confirm(withUse(t("property.confirmDelete", { name: prop.name }), ends, limitsEnd, givesAccess ? t("itemAccess.ends") : ""))) return;
+              // Who that is, for whoever may know it.
+              if (givesAccess && access.columns) setDeletingAccess(true);
+              else onDelete();
             }}
             className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-red-600 hover:bg-red-50 dark:hover:bg-red-950"
           >

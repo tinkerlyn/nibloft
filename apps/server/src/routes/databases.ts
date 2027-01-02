@@ -49,7 +49,9 @@ import { prepareRowChange, writeRowChange } from "../row-edit.js";
 import { changeRows } from "../row-operations.js";
 import { placeRow } from "../row-order.js";
 import { prependInitialContent, writeInitialContent, type ProseMirrorNode } from "../collab.js";
-import { showEarlierHistory } from "../access-columns.js";
+import { accessSetting, changeAccess, showEarlierHistory } from "../access-columns.js";
+import { accessColumnInput } from "@nibloft/shared/project-sharing";
+import { beforeItemMoves } from "../project-sharing.js";
 import { recordAgentVersion } from "../history.js";
 import { withPageLinks } from "../item-links.js";
 import { markdownBody, parseMarkdown } from "../markdown-in.js";
@@ -574,10 +576,11 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
     }
     const { id: databaseId, rowId } = req.params;
     const prepared = prepareRowChange(db, { userId: user.id, databaseId, rowId }, parseBody(updateRowInput, req.body), req.body);
+    const entering = prepared.edit ? beforeItemMoves(db, user.id, databaseId, rowId, prepared.edit.values) : undefined;
     const write = () => writeRowChange(db, prepared, requestChange(req));
     const change = prepared.aloneInAnswer ? app.liveEvents.answeredTo(req, databaseId, write) : write();
     if (change && !fromAutomation(req)) await app.automations.rowChanged(change);
-    return savedRow(req, req.params.id, req.params.rowId);
+    return { ...(await savedRow(req, req.params.id, req.params.rowId)), ...entering?.() };
   });
 
   // The same values for many rows. The answer says of each what became of it: one that is refused holds up no other.
@@ -609,8 +612,18 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
   // People who have only the project of this item see its past from when it came there. From now on, all of it.
   app.put<{ Params: { id: string; rowId: string } }>("/:id/rows/:rowId/earlier-history", async (req) => {
     const user = requireUser(req);
-    db.transaction((tx) => showEarlierHistory(tx, user.id, req.params.id, req.params.rowId));
+    db.transaction((tx) => showEarlierHistory(tx, user.id, req.params.id, req.params.rowId, req));
     return { ok: true };
+  });
+
+  // Which relation access to the rows follows, so that sharing a project gives its items.
+  app.get<{ Params: { id: string } }>("/:id/access-column", async (req) => accessSetting(db, requireUser(req).id, req.params.id));
+
+  // Without `confirm` nothing changes: the answer is the list of everybody it concerns.
+  app.put<{ Params: { id: string } }>("/:id/access-column", async (req) => {
+    const user = requireUser(req);
+    const input = parseBody(accessColumnInput, req.body);
+    return db.transaction((tx) => changeAccess(tx, req, user.id, req.params.id, input), { behavior: "immediate" });
   });
 
   // Changes the manual order of the rows (used by views without a sort).

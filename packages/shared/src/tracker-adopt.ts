@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { PageRole } from "./pages.js";
+import type { ProjectAccess } from "./project-sharing.js";
 import { LINK_KINDS, type LinkKind, type LinkProblem } from "./link-kinds.js";
 import { COLUMN_MEANINGS, linkRoleSchema, STATUS_CATEGORIES, type ColumnMeaning, type LinkRole, type StatusCategory } from "./property-meanings.js";
 import { projectKeySchema } from "./row-keys.js";
@@ -223,21 +223,6 @@ export interface AdoptLinks {
   problem?: AdoptProblem;
   /** What changes with the settings of the column that is chosen, in words. */
   notes?: string[];
-}
-
-/** Who gets access to items by having a project, once access follows the project column. */
-export interface ProjectAccess {
-  projects: {
-    id: string;
-    title: string;
-    items: number;
-    people: { name: string; role: PageRole }[];
-    groups: { name: string; role: PageRole }[];
-    invitations: number;
-  }[];
-  /** What they then see besides the items: the names of all columns. */
-  columns: string[];
-  fingerprint: string;
 }
 
 export interface AdoptComparison {

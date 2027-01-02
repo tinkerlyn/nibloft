@@ -96,6 +96,8 @@ These sit beside it:
   the shares. **Who can read a page is asked of that view**, by way of `permissions.ts` wherever possible, and never of
   `page_permissions` or `effective_page_permissions`, which are the shares alone: `access-sources.test.ts` fails for a
   new use of those. `project-access.test.ts` covers the rules, `project-leaks.test.ts` lists what each place gives.
+  A project can be shared only by who has as much on its items: **whatever writes a share asks `assertMayGive`**
+  (`share-limits.ts`). `project-sharing.ts` has what the share dialog says of it.
 - **Part of a database.** Somebody may read single rows without a role on the database: one shared on its own, later the
   items of a shared project. `databaseAccess` (`permissions.ts`) is the one question for what they get of it, and
   `canReadAs` (`databases.ts`) asks it for related databases, so that relations, rollups and formulas are worked out from

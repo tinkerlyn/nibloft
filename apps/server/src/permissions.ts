@@ -608,6 +608,18 @@ function sharedProjects(db: DbLike, userId: string, databaseId: string) {
   return given;
 }
 
+const projectShareQuery = `SELECT role FROM effective_page_permissions WHERE user_id = (SELECT ?) AND page_id = (SELECT ?)`;
+/**
+ * What somebody may pass on of the items of a project by a share of it, whether or not access follows it (yet). Null: nothing.
+ * Only by a share with full access: an editor of the project who gets that on all projects, from somebody who may not even have
+ * the items, still has no more than an editor's share of these.
+ */
+export function givenByProject(db: DbLike, userId: string, projectId: string): PageRole | null {
+  const roles = kept<[string, string], PageRole>(db, projectShareQuery).pluck().all(userId, projectId) as PageRole[];
+  if (!roles.includes("full")) return null;
+  return projectsNow(new Map([[projectId, "full"]]), userId, pageRolesForReaders(db, [userId], [projectId])).get(projectId) ?? null;
+}
+
 /** The items of a project get at most `editor`, and no more than the project itself gives. */
 function projectsNow(given: ReadonlyMap<string, PageRole>, userId: string, roleOn: ReturnType<typeof pageRolesForReaders>) {
   const projects = new Map<string, PageRole>();
@@ -704,6 +716,13 @@ export const sharedFromAbove = (chain: ChainEntry[], canRead: (id: string) => bo
 /** The column by which a database's rows are read by those who have only a project of theirs. Null: it has none. */
 export const accessColumnOf = (db: DbLike, databaseId: string) =>
   kept<[string], string>(db, "SELECT property_id FROM access_columns WHERE database_id = ?").pluck().get(databaseId) ?? null;
+
+/** The databases whose rows are read by those of this one: it has the projects. */
+export const databasesFollowing = (db: DbLike, projectsId: string) =>
+  kept<[string], { databaseId: string; propertyId: string }>(
+    db,
+    "SELECT database_id AS databaseId, property_id AS propertyId FROM access_columns WHERE scope_database_id = ? ORDER BY database_id",
+  ).all(projectsId);
 
 const projectSharedQuery = `
   SELECT s.scope_row_id FROM row_scopes s WHERE s.row_id = @row AND s.scope_row_id IN (SELECT page_id FROM effective_page_permissions WHERE user_id = @user)

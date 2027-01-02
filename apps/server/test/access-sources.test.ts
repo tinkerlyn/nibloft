@@ -28,8 +28,8 @@ const uses = (names: RegExp) =>
 const shares: Record<string, [count: number, reason: string]> = {
   "src/db/schema.ts": [8, "Defines them"],
   "src/permissions.ts": [
-    18,
-    'What is shared with somebody by itself: for "Shared with me", to find their rows and projects of a database, and the databases of their projects (whose roles then come from the other view), to say from when on they see the past of a row, and in which spaces they have something (keys are looked for there, and search refreshes the text of cells there). Also by which project somebody reads a row, which is told to their iPad; and whose projects those are that a live event is about. And says which view to use',
+    19,
+    'What is shared with somebody by itself: for "Shared with me", to find their rows and projects of a database, and the databases of their projects (whose roles then come from the other view), to say from when on they see the past of a row, and in which spaces they have something (keys are looked for there, and search refreshes the text of cells there). Also by which project somebody reads a row, which is told to their iPad; and whose projects those are that a live event is about; and what a share of a project gives on its items, for whoever shares it on. And says which view to use',
   ],
   "src/routes/pages.ts": [31, "Shares pages, and lists the shares"],
   "src/routes/admin.ts": [6, "Lists the shares of guests for administrators"],
@@ -41,6 +41,10 @@ const shares: Record<string, [count: number, reason: string]> = {
     "Tells who gains or loses a share; who has one at all, and on which pages, before the role on what changed is asked; and who has one in a space where a feature was switched, to ask again (somebody who reads by an access column holds one: of the project, in that space)",
   ],
   "src/project-access.ts": [10, "Lists who a project itself is shared with, for an owner, before access to the items follows their project"],
+  "src/project-sharing.ts": [
+    13,
+    "Lists for an item who its project is shared with; finds who of them sees an item that comes into the project, whose rights are then asked of the other view; and counts the projects somebody has one by one",
+  ],
   "src/guest-policy-sql.ts": [2, "In which spaces guests have something: a project and its items are in one"],
   "src/machine/team-access.ts": [4, "Removes the shares of somebody who leaves a team"],
   "src/mobile/catalog/projection.ts": [2, "In which order the iPad's sidebar lists what is shared"],
@@ -94,8 +98,8 @@ it("writes an access column in one place, and what follows from it nowhere", () 
     "src/collab.ts": 2,
     // Whether a change is to a database of which somebody may have a part, or to one with its projects; and that a database became one, or no more.
     "src/part-events.ts": 8,
-    // Reads which database the projects of one are in (`databaseAccess`), the other way round (`databasesOfProjectsQuery`), and which column it is (`accessColumnOf`); and all pairs, for live events.
-    "src/permissions.ts": 4,
+    // Reads which database the projects of one are in (`databaseAccess`), the other way round (`databasesOfProjectsQuery`), with the column for whoever shares one (`databasesFollowing`), and which column it is (`accessColumnOf`); and all pairs, for live events.
+    "src/permissions.ts": 5,
     // Asks whether the rows of a database are projects that give access.
     "src/row-rights.ts": 1,
   });
@@ -116,6 +120,8 @@ it("writes an access column in one place, and what follows from it nowhere", () 
     "src/part-events.ts",
     // The rows of somebody's projects (`databaseAccess`), and since when they are in them (`historyStart`).
     "src/permissions.ts",
+    // Whether an item that came into a project has a past its people aren't shown.
+    "src/project-sharing.ts",
   ]);
 });
 
@@ -123,8 +129,8 @@ it("leaves access to a part of a database switched off, but for the tests that a
   // The value in the code: this file never turns it on.
   expect(partialDatabases).toEqual({ on: false });
   expect(uses(/partialDatabases/g)).toEqual({
-    // Setting the column, whether it can be set (for the setup of a tracker), and showing the past of an item to those who came to it later.
-    "src/access-columns.ts": 5,
+    // Setting the column, reading the setting and asking who it concerns, whether it can be set (for the setup of a tracker), whether a copy lacks it, and showing the past of an item to those who came to it later.
+    "src/access-columns.ts": 8,
     // Also the names of tokens, and that others have access from above: what is told of a page shared by itself stays as it is; and of which databases somebody has a part.
     "src/permissions.ts": 7,
     // Whether a row in the iPad's list names a database that isn't in it.

@@ -5,6 +5,7 @@ import { hashPassword } from "../auth/password.js";
 import { hashToken } from "../auth/tokens.js";
 import { invitations, pages, users } from "../db/schema.js";
 import { guestInvitationStatus } from "../guests.js";
+import { invitedTo } from "../project-sharing.js";
 import { HttpError, parseBody } from "../http.js";
 import { requestLocale } from "../i18n.js";
 import { invitationAcceptanceStatus, openInvitation, redeemInvitation } from "../invitations.js";
@@ -53,7 +54,7 @@ export const invitationRoutes: FastifyPluginAsync = async (app) => {
       if (!user) throw invalid();
       startSession(app, reply, user.id);
       audit(app.db, req, { action: "account.created", actor: user, details: { via: "invitation", role: inv.role } });
-      return { user: toPublicUser(user) };
+      return { user: toPublicUser(user), ...invitedTo(app.db, inv) };
     },
   );
 };
