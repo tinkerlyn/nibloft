@@ -21,7 +21,7 @@ import { assertUnlocked } from "./locks.js";
 import { columnsForNewRow, columnsToWrite } from "./narrowing.js";
 import { assertChoosablePeople } from "./person-cells.js";
 import { nextPosition } from "./pages.js";
-import { requirePageRole } from "./permissions.js";
+import { kept, requirePageRole } from "./permissions.js";
 import { requirePluginRequestPage } from "./plugin-policy.js";
 import { placeRow, unknownPlace } from "./row-order.js";
 import { assertProjectKeys, checkLinks, idsSent, linkRules, movableRows, needsProject, projectIn, requireRowMaker, type RowMaker } from "./row-rights.js";
@@ -266,8 +266,16 @@ export function insertRowTemplate(tx: DbLike, userId: string, databaseId: string
 
 /**
  * `together`: a column whose other side the caller writes for many rows at once (`syncTwinsOfNewRows`), not here for each of them.
+ * `stays`: rows that don't follow the dates of this one, as the same operation gives them their own.
  */
-export function writeRowEdit(tx: DbLike, userId: string, databaseId: string, rowId: string, edit: ReturnType<typeof prepareRowEdit>, together?: string) {
+export function writeRowEdit(
+  tx: DbLike,
+  userId: string,
+  databaseId: string,
+  rowId: string,
+  edit: ReturnType<typeof prepareRowEdit>,
+  { together, stays }: { together?: string; stays?: ReadonlySet<string> } = {},
+) {
   const { properties, values, title } = edit;
   const current = tx.select({ props: pages.props }).from(pages).where(eq(pages.id, rowId)).get()!;
   const before = { ...(current.props ?? {}) } as Record<string, CellValue>;
@@ -276,20 +284,19 @@ export function writeRowEdit(tx: DbLike, userId: string, databaseId: string, row
     if (v === null) delete props[k];
     else props[k] = v;
   }
-  tx.update(pages)
-    .set({
-      props,
-      updatedAt: new Date(),
-      updatedBy: userId,
-      ...(title !== undefined ? { title } : {}),
-    })
-    .where(eq(pages.id, rowId))
-    .run();
+  // Kept, as all the triggers on `pages` are prepared with it: that takes longer than the change.
+  const editQuery = "UPDATE pages SET props = ?, updated_at = ?, updated_by = ?";
+  const cells = [JSON.stringify(props), Date.now(), userId] as const;
+  if (title === undefined) kept<[string, number, string, string], never>(tx, `${editQuery} WHERE id = ?`).run(...cells, rowId);
+  else kept<[string, number, string, string, string], never>(tx, `${editQuery}, title = ? WHERE id = ?`).run(...cells, title, rowId);
   for (const p of properties) {
     if (p.type === "relation" && p.id in values && p.id !== together)
       syncTwin(tx, p, rowId, (before[p.id] as string[] | null) ?? [], (props[p.id] as string[] | null) ?? []);
   }
   // Rows waiting on this one follow its dates, when the database asks for it.
-  shiftDependents(tx, databaseId, properties, rowId, before, props, () => movableRows(tx, userId, databaseId));
+  shiftDependents(tx, databaseId, properties, rowId, before, props, () => {
+    const mayMove = movableRows(tx, userId, databaseId);
+    return stays ? (id) => !stays.has(id) && (!mayMove || mayMove(id)) : mayMove;
+  });
   settleKeys(tx, databaseId, [rowId]);
 }

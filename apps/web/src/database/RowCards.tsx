@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
 import { ArrowDownUp, Plus } from "lucide-react";
 import { canMoveBetweenGroups, categoryOfGroup, moveInputs, newRowValues, t, type RowGroup, type DatabaseData, type DatabaseProperty, type DatabaseRow, type DatabaseViewInfo, type NewRowValues, type ViewColumn, type ViewContext } from "@nibloft/shared";
@@ -14,6 +14,7 @@ import { NewRowControl } from "./NewRowControl";
 import { countGroupRows, limitGroups, ShowMoreRows, useShownRows } from "./progressive";
 import { toastError } from "../components/Toasts";
 import { orderSteps, sortedBy, SortedNote } from "./ordering";
+import { SelectBox, type RowSelection } from "./selection";
 
 
 /**
@@ -32,6 +33,8 @@ export function RowCards({
   editable,
   rowHref,
   fileUrl,
+  selection,
+  bar,
 }: {
   data: DatabaseData;
   actions?: ReturnType<typeof useDatabaseActions>;
@@ -44,6 +47,10 @@ export function RowCards({
   editable: boolean;
   rowHref: (row: DatabaseRow) => string;
   fileUrl?: (id: string) => string;
+  /** Of the table these cards are. */
+  selection: RowSelection;
+  /** What can be done with the rows selected. */
+  bar: ReactNode;
 }) {
   const navigate = useNavigate();
   // Cards come a batch at a time, so that a phone stays smooth with thousands of rows.
@@ -79,7 +86,7 @@ export function RowCards({
         }}
         aria-label={row.title || t("common.untitled")}
         data-prefetch={rowHref(row)}
-        className="relative cursor-pointer rounded-lg border border-neutral-200 bg-white px-3 py-2 active:bg-neutral-50 dark:border-neutral-800 dark:bg-neutral-900 dark:active:bg-neutral-800"
+        className={`group/card relative cursor-pointer rounded-lg border ${selection.ids.has(row.id) ? "border-blue-500" : "border-neutral-200 dark:border-neutral-800"} bg-white px-3 py-2 active:bg-neutral-50 dark:bg-neutral-900 dark:active:bg-neutral-800`}
       >
         {moves(row, group) && (
           <button
@@ -88,12 +95,21 @@ export function RowCards({
             aria-label={t("board.moveCard", { name: row.title || t("common.untitled") })}
             aria-haspopup="menu"
             onClick={(e) => setMoving({ row, group, anchor: e.currentTarget })}
-            className="absolute top-0.5 right-0.5 rounded p-2.5 text-neutral-500 active:bg-neutral-100 dark:active:bg-neutral-800"
+            className="absolute top-0.5 right-9 rounded p-2.5 text-neutral-500 active:bg-neutral-100 dark:active:bg-neutral-800"
           >
             <ArrowDownUp size={16} />
           </button>
         )}
-        <div className={`font-medium ${editable || moves(row, group) ? "pr-8" : ""}`}>
+        {!!actions && mayChange(data, row) && (
+          <SelectBox
+            title={row.title}
+            checked={selection.ids.has(row.id)}
+            onPick={(range) => selection.pick({ id: row.id, group: group?.key }, range)}
+            onClear={selection.clear}
+            className="absolute top-0.5 right-0.5 h-9 w-9"
+          />
+        )}
+        <div className={`font-medium ${moves(row, group) ? "pr-16" : editable || mayChange(data, row) ? "pr-8" : ""}`}>
           <BlockedMark rowId={row.id} className="mr-1 align-[-2px]" />
           <RowTitle row={row} />
         </div>
@@ -133,7 +149,7 @@ export function RowCards({
   );
 
   return (
-    <div className="pt-2 text-sm">
+    <div className="pt-2 text-sm" data-selectable>
       {editable && groups && view && <SortedNote sorts={sorts} view={view} actions={actions} viewEditable={!data.locked} />}
       {groups ? (
         limitGroups(groups, limit).map(({ group: g, rows: shownRows }) => (
@@ -161,6 +177,7 @@ export function RowCards({
       <div className="px-1 pt-1 text-xs text-neutral-400">
         {rows.length !== data.rows.length ? t("table.countOf", { count: rows.length, total: data.rows.length }) : t("table.count", { count: rows.length })}
       </div>
+      {bar}
       {moving && (
         <MoveCard
           anchor={moving.anchor}

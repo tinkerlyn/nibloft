@@ -813,6 +813,13 @@
       "when": 1798831891910,
       "tag": "0117_github_projects",
       "breakpoints": true
+    },
+    {
+      "idx": 118,
+      "version": "6",
+      "when": 1798860820421,
+      "tag": "0118_row_operations",
+      "breakpoints": true
     }
   ]
 }

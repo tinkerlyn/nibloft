@@ -6,6 +6,7 @@ import { isTypedBody, pageIcon, TypeGlyph } from "../lib/icons";
 import { Cell, type CellProps } from "./Cell";
 import { BlockedMark } from "./blocked";
 import { offeredIn, type ChangeOptions } from "./offers";
+import { SelectBox } from "./selection";
 
 export interface ShownColumn {
   prop: DatabaseProperty;
@@ -25,7 +26,9 @@ export interface RowHandlers {
   /** `group`: the key of the group the row is shown in; with several values, a row is in several. */
   openMenu: (e: MouseEvent, rowId: string, group?: string) => void;
   addBelow: (row: DatabaseRow) => void;
-  toggleSelected: (rowId: string) => void;
+  /** `range`: with all from the one picked before. */
+  pick: (rowId: string, group: string | undefined, range: boolean) => void;
+  clearSelection: () => void;
   toggleFold: (rowId: string) => void;
   /** The row being dragged, or null at the end. */
   drag: (rowId: string | null, group?: string, handle?: HTMLElement) => void;
@@ -183,12 +186,12 @@ export const TableRow = memo(function TableRow(props: RowProps) {
       )}
       <div className={`${gutterClass(props.gutter)} flex items-center justify-center`}>
         {editable && (
-          <input
-            type="checkbox"
-            aria-label={t("table.selectRow")}
-            className={`h-3.5 w-3.5 accent-blue-600 ${selected ? "" : "opacity-0 group-hover:opacity-60"}`}
+          <SelectBox
+            title={row.title}
             checked={selected}
-            onChange={() => on.current.toggleSelected(row.id)}
+            onPick={(range) => on.current.pick(row.id, group, range)}
+            onClear={() => on.current.clearSelection()}
+            className="h-full w-full"
           />
         )}
       </div>

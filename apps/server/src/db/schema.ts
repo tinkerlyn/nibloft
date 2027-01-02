@@ -750,6 +750,52 @@ export const pageCreationKeys = sqliteTable(
   (table) => [primaryKey({ columns: [table.userId, table.key] }), index("page_creation_keys_created_idx").on(table.createdAt)],
 );
 
+/**
+ * A change of many rows at once (row-operations.ts), so that sending it again changes nothing twice. `id` is the operation of its lines
+ * in the change record. Written with the first row that it decides about.
+ */
+export const rowOperations = sqliteTable(
+  "row_operations",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    /** The id that the sender gave it. */
+    key: text("key").notNull(),
+    /** Not a reference: deleting pages would have to look for it here. */
+    databaseId: text("database_id").notNull(),
+    /** Of the database and the values: the same id can't stand for another change. */
+    fingerprint: text("fingerprint").notNull(),
+    createdAt: createdAt(),
+  },
+  (table) => [uniqueIndex("row_operations_key").on(table.userId, table.key), index("row_operations_created").on(table.createdAt)],
+);
+
+/** What it did to each row. One that wasn't found has no line: the next try looks for it again. */
+export const rowOperationRows = sqliteTable(
+  "row_operation_rows",
+  {
+    operationId: text("operation_id")
+      .notNull()
+      .references(() => rowOperations.id, { onDelete: "cascade" }),
+    /** Not a reference, as above. */
+    rowId: text("row_id").notNull(),
+    /** Its line in the change record, which can be gone before this is. Null: nothing changed. */
+    changeId: integer("change_id"),
+    /** Why it was refused: the code of the error. */
+    refused: text("refused"),
+    /** What the person was told then. */
+    message: text("message"),
+    /** The automations that the change set off, as they were, until they ran: a stop of the server loses none. */
+    automations: text("automations", { mode: "json" }).$type<{ id: string; configuration: string }[]>(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.operationId, table.rowId] }),
+    index("row_operation_rows_automations").on(table.operationId).where(sql`${table.automations} IS NOT NULL`),
+  ],
+);
+
 export const databaseProperties = sqliteTable(
   "database_properties",
   {

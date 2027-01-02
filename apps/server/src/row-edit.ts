@@ -57,9 +57,9 @@ export type PreparedChange = ReturnType<typeof prepareRowChange>;
 
 /**
  * Writes what was prepared, in the same turn. Gives the change for the automations; null if there is none for them: the row only
- * has another place.
+ * has another place. `stays`: see `writeRowEdit`.
  */
-export function writeRowChange(db: DbLike, { target, place, edit }: PreparedChange, change: ChangeContext): RowChange | null {
+export function writeRowChange(db: DbLike, { target, place, edit }: PreparedChange, change: ChangeContext, stays?: ReadonlySet<string>): RowChange | null {
   const { userId, databaseId, rowId } = target;
   if (!edit) {
     if (place) db.transaction((tx) => placeRow(tx, databaseId, rowId, place));
@@ -67,7 +67,7 @@ export function writeRowChange(db: DbLike, { target, place, edit }: PreparedChan
   }
   const before = rowSnapshot(db, databaseId, rowId);
   recordChanges(db, change, () => {
-    writeRowEdit(db, userId, databaseId, rowId, edit);
+    writeRowEdit(db, userId, databaseId, rowId, edit, { stays });
     if (place) placeRow(db, databaseId, rowId, place);
   });
   const after = rowSnapshot(db, databaseId, rowId);

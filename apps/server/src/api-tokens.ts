@@ -204,6 +204,7 @@ const ACTIONS: Record<string, AgentAction> = {
   "POST /api/databases": "database.create",
   "POST /api/databases/:id/rows": "row.create",
   "PATCH /api/databases/:id/rows/:rowId": "row.update",
+  "POST /api/databases/:id/rows/bulk": "row.update",
   "POST /api/databases/:id/rows/delete": "row.trash",
 };
 

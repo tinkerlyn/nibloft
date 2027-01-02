@@ -536,7 +536,7 @@ const timePart = (v: string) => (v.length > 10 ? v.slice(11, 16) : "");
 const join = (day: string, time: string, withTime: boolean) => (withTime && time ? `${day}T${time}` : day);
 
 /** Date picker with a start date, an optional end date and optional times. */
-function DateEditor({ prop, value, onChange }: CellProps) {
+export function DateEditor({ prop, value, onChange, clearable = true }: Pick<CellProps, "prop" | "value" | "onChange"> & { clearable?: boolean }) {
   const current = value as DateValue | null;
   const [start, setStart] = useState(current?.start ? dayPart(current.start) : "");
   const [startTime, setStartTime] = useState(current?.start ? timePart(current.start) : "");
@@ -631,20 +631,22 @@ function DateEditor({ prop, value, onChange }: CellProps) {
           setWithTime(!withTime);
           update({ withTime: !withTime });
         })}
-        <button
-          type="button"
-          onClick={() => {
-            setStart("");
-            setStartTime("");
-            setEnd("");
-            setEndTime("");
-            setHasEnd(false);
-            onChange(null);
-          }}
-          className="w-full rounded px-1 py-1 text-left text-sm text-neutral-500 hover:bg-neutral-100 dark:hover:bg-neutral-800"
-        >
-          {t("cell.clearDate")}
-        </button>
+        {clearable && (
+          <button
+            type="button"
+            onClick={() => {
+              setStart("");
+              setStartTime("");
+              setEnd("");
+              setEndTime("");
+              setHasEnd(false);
+              onChange(null);
+            }}
+            className="w-full rounded px-1 py-1 text-left text-sm text-neutral-500 hover:bg-neutral-100 dark:hover:bg-neutral-800"
+          >
+            {t("cell.clearDate")}
+          </button>
+        )}
       </div>
     </div>
   );
@@ -679,7 +681,7 @@ function PersonPicker({
   databaseId?: string;
   rowId: string;
   selected: string[];
-  /** Picking someone replaces the person there. */ one: boolean;
+  one: boolean;
   onChange: (ids: string[]) => void;
 }) {
   // Where only somebody who can read the row can be put in, the others aren't offered.
@@ -690,11 +692,26 @@ function PersonPicker({
     queryFn: async () => (await api<{ people: { id: string; name: string }[] }>(`/databases/${databaseId}/rows/${rowId}/people`)).people,
     enabled: ofRow,
   });
+  return <PeopleList people={ofRow ? readers.data : everybody.data} selected={selected} one={one} onChange={onChange} />;
+}
+
+export function PeopleList({
+  people,
+  selected,
+  one,
+  onChange,
+}: {
+  people?: readonly { id: string; name: string }[];
+  selected: string[];
+  /** Picking someone replaces the person there. */ one: boolean;
+  onChange: (ids: string[]) => void;
+}) {
   return (
     <div className="max-h-64 overflow-y-auto">
-      {(ofRow ? readers.data : everybody.data)?.map((u) => (
+      {people?.map((u) => (
         <button
           key={u.id}
+          type="button"
           onClick={() => onChange(selected.includes(u.id) ? selected.filter((s) => s !== u.id) : one ? [u.id] : [...selected, u.id])}
           className="flex w-full items-center justify-between rounded px-2 py-1.5 hover:bg-neutral-100 dark:hover:bg-neutral-800"
         >

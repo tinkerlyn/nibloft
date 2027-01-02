@@ -471,7 +471,8 @@ A renamed repository stays connected. 30 repositories at most can be connected w
   [**Notifications**](#the-inbox) in the sidebar. An import tells you once how many items it gave you.
 - **Watching.** The bell of a page or item turns watching on and off and shows who else watches. You are told about comments, and
   in a task list about changes of the status, the assignee and the due date. Several quick changes by one person are one
-  notification, which comes five minutes after the first of them; your own never tell you anything.
+  notification, which comes five minutes after the first of them; your own never tell you anything. Many items changed at once
+  are one notification, too.
 - **Reactions.** The author of a [comment](EDITOR.md#comments) is told of the reactions to it, also without watching the page.
   All of them are one notification until it is read.
 - **Watching a view.** The bell beside the names of the views watches the one that is open. You are told when an item comes into it:
@@ -875,6 +876,27 @@ the place is dropped.
 
 Sub-items in a table are ordered under their parent. A parent that a filter hides, and that is shown for its sub-items, is
 where the first of them is, and can't be moved in that view.
+
+## Changing many rows at once
+
+Select rows in a table, a list or on a board, and a bar at the lower edge of the view says what can be done with them.
+
+- **Selecting.** Each row, line and card has a box; on a board it shows when you point at the card, and always on a touch screen. **Shift** with
+  a click takes all between the last one and this one. **Select all … shown** takes every row of the view, also those further
+  down, but not those in a group or under a parent that is folded. Only rows that you may change can be selected.
+- **With the keyboard:** go to the box of a row, **Space** selects it, **Shift** and **Space** all up to it, **Enter** goes to the bar and
+  **Escape** ends the selection and goes back to the box.
+- **Status**, **Assignee** and **Other property** give all of them one value, or empty the cells. That works for properties with one value: text,
+  numbers, dates, select, status, checkbox, web address, e-mail, phone, and people if the property takes one person. Nothing changes
+  before you press the button that says how many rows it is for.
+- **The result** says how many rows changed, and names those that were left as they were and why, such as a locked one.
+- **If the connection breaks**, **Try again** does the rest. What was done already isn't done twice.
+- **Automations** run for each row that changes, also if the server is restarted meanwhile. With more than 100 rows, this is said
+  before you start.
+- Everybody concerned gets **one notification** for all of it, not one for each item. Each item has its own line in the activity.
+- **Duplicate** and **Move to trash** are in the same bar.
+
+If some of the rows are in a project that doesn't offer the option you choose, the panel says how many.
 
 ## Database evaluation
 

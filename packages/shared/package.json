@@ -28,7 +28,8 @@
     "./activity": "./src/activity.ts",
     "./comment-format": "./src/comment-format.ts",
     "./comment-document": "./src/comment-document.ts",
-    "./new-item": "./src/new-item.ts"
+    "./new-item": "./src/new-item.ts",
+    "./bulk-edit": "./src/bulk-edit.ts"
   },
   "scripts": {
     "test": "node --import tsx --test test/*.test.ts",

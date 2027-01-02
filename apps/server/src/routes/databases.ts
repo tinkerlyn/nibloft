@@ -26,6 +26,7 @@ import {
   type DatabaseProperty,
   type ViewOwner,
 } from "@nibloft/shared";
+import { bulkEditInput } from "@nibloft/shared/bulk-edit";
 import { presentationInput, presentationPreviewInput, type PresentationState } from "@nibloft/shared/presentation";
 import { setStructureInput } from "@nibloft/shared/link-kinds";
 import { numberBySchema, setPropertyMeaningInput } from "@nibloft/shared/property-meanings";
@@ -45,6 +46,7 @@ import { recheckRequest } from "../request-credentials.js";
 import { commitFileCellUploads, isFileCellCommit, prepareFileCellUpload } from "../file-cell-uploads.js";
 import { duplicateRow } from "../row-duplication.js";
 import { prepareRowChange, writeRowChange } from "../row-edit.js";
+import { changeRows } from "../row-operations.js";
 import { placeRow } from "../row-order.js";
 import { prependInitialContent, writeInitialContent, type ProseMirrorNode } from "../collab.js";
 import { showEarlierHistory } from "../access-columns.js";
@@ -576,6 +578,12 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
     const change = prepared.aloneInAnswer ? app.liveEvents.answeredTo(req, databaseId, write) : write();
     if (change && !fromAutomation(req)) await app.automations.rowChanged(change);
     return savedRow(req, req.params.id, req.params.rowId);
+  });
+
+  // The same values for many rows. The answer says of each what became of it: one that is refused holds up no other.
+  app.post<{ Params: { id: string } }>("/:id/rows/bulk", async (req) => {
+    requireUser(req);
+    return changeRows(app, req, req.params.id, parseBody(bulkEditInput, req.body));
   });
 
   // Copies a row (cells, content, subpages, files) right after the original.

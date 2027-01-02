@@ -4,7 +4,7 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import { atLeast, REACTION_SIGNS, t, WATCH_NOTICE_KINDS, type DateValue, type Locale, type ReactionSign, type WatchNoticeKind } from "@nibloft/shared";
 import { CHANGE_SOURCES, type CellChange } from "@nibloft/shared/row-events";
 import { taskColumns } from "@nibloft/shared/task-columns";
-import { and, eq, gte, isNotNull, isNull, lt, sql } from "drizzle-orm";
+import { and, eq, gte, isNotNull, isNull, lt, ne, sql } from "drizzle-orm";
 import { canReadAs, listProperties } from "./databases.js";
 import { listComments } from "./comments.js";
 import type { Db, DbLike } from "./db/index.js";
@@ -12,7 +12,8 @@ import { commentReactions, notifications, pages, users } from "./db/schema.js";
 import { announceEvent, type EventHandler, type OtherOffer, type RowOffer, type Wish } from "./event-handlers.js";
 import type { PersonalEvent } from "./event-readers.js";
 import { getPageRole, historyStart, kept } from "./permissions.js";
-import { kindNumber, operationBytes, sourceNumber } from "./row-changes.js";
+import { kindNumber, operationBytes, operationText, sourceNumber } from "./row-changes.js";
+import { isOfManyRows } from "./row-operations.js";
 import { broughtInto, viewsEntered, viewsShowing, viewsWatched, type WatchersOfView } from "./view-watching.js";
 import { isWatching, watchByItself, watcherIds } from "./watching.js";
 
@@ -61,6 +62,12 @@ export interface NoticeContent {
   imported?: { operation: string; from: number; items?: number; row?: string };
   /** An import made them responsible, but they are told of each item. Those with the same text here make one e-mail. */
   batch?: string;
+  /**
+   * Many rows were changed at once (row-operations.ts), and this is the one notice of it. `items`: how many it says so of, `more`:
+   * how many others were changed that they watch. Its page is the database, or for somebody who has a part of it the first item.
+   * `varies`: the items don't all have the same value now.
+   */
+  many?: { items: number; more: number; varies?: true };
   /** An automation or a schedule did it. */
   automatic?: true;
   /** Of a feature for spaces: which kind, and what it says. Nothing else is in such a notice. */
@@ -99,6 +106,8 @@ interface RowDecision {
   imported?: { databaseId: string; operation: string; from: number };
   /** An import did it, to a new row or to an old one. */
   batch?: string;
+  /** The operation, if it changed many rows at once: or if what an automation did now came of that. */
+  many?: string;
   /** Views that the row may have come into: whether it did depends on what each watcher may see. */
   views?: { databaseId: string; of: WatchersOfView[]; made: boolean; importing?: { operation: string; from: number } };
 }
@@ -116,19 +125,20 @@ const MADE_BY_HAND = new Set<string>(["web", "ipad", "api", "agent", "button", "
 /** What the server tidies up because a column changed is nobody's news. */
 const SILENT = new Set<string>(["column", "repair", "unknown"]);
 
-const causeQuery = "SELECT actor_id AS actorId, source, depth, cause FROM row_changes WHERE id = ?";
-/** Who did it. Of an automation, the person whose change set it off: nobody when a time came. */
-function doerOf(tx: DbLike, change: RowOffer): string | null {
-  if (!isAutomatic(change)) return change.actorId;
+const causeQuery = "SELECT actor_id AS actorId, operation, source, depth, cause FROM row_changes WHERE id = ?";
+/** What a person did that this is or came of: of an automation, the change that set it off. Null when a time came. */
+function beginningOf(tx: DbLike, change: RowOffer): { actorId: string | null; operationId: string } | null {
+  if (!isAutomatic(change)) return change;
   let cause = change.causeId;
   for (let step = 0; cause !== null && step < 10; step++) {
-    const line = kept<[number], { actorId: string | null; source: number; depth: number; cause: number | null }>(tx, causeQuery).get(cause);
+    const line = kept<[number], { actorId: string | null; operation: Buffer; source: number; depth: number; cause: number | null }>(tx, causeQuery).get(cause);
     if (!line) return null;
-    if (!isAutomatic({ source: CHANGE_SOURCES[line.source]!, depth: line.depth })) return line.actorId;
+    if (!isAutomatic({ source: CHANGE_SOURCES[line.source]!, depth: line.depth })) return { actorId: line.actorId, operationId: operationText(line.operation) };
     cause = line.cause;
   }
   return null;
 }
+const doerOf = (tx: DbLike, change: RowOffer): string | null => beginningOf(tx, change)?.actorId ?? null;
 
 const ids = (value: unknown): string[] => (Array.isArray(value) ? value.filter((id): id is string => typeof id === "string") : []);
 /** The people added to a person cell and removed from it. */
@@ -167,6 +177,13 @@ function aboutRows(tx: DbLike) {
         (isNew = !kept<[{ databaseId: string; changeId: number; at: number }], unknown>(tx, earlierQuery).get({ databaseId, changeId, at })),
       );
     return isNew;
+  };
+
+  const ofMany = new Map<string, boolean>();
+  const manyOf = (change: RowOffer): string | undefined => {
+    const id = beginningOf(tx, change)?.operationId;
+    if (id !== undefined && !ofMany.has(id)) ofMany.set(id, isOfManyRows(tx, id));
+    return id !== undefined && ofMany.get(id) ? id : undefined;
   };
 
   const firstLines = new Map<string, number>();
@@ -231,6 +248,8 @@ function aboutRows(tx: DbLike) {
       if (made && assignee) snapshot.push(assignee);
     }
     if (!decision.assigned.length && !decision.watchers.length && !decision.views) return null;
+    const many = manyOf(change);
+    if (many) decision.many = many;
     return { decision, snapshot: [...new Set(snapshot)] };
   };
 }
@@ -321,7 +340,7 @@ function note(tx: DbLike, theirs: PersonalEvent, decision: Decision) {
   // Whoever has only a part of the database is told of each item: how many there are in all isn't for them.
   if (imported && readsWhole(tx, userId, imported.databaseId)) return noteImport(tx, theirs, actorId, content, imported);
   if (content.assigned && "batch" in decision && decision.batch) content.batch = decision.batch;
-  addToLine(tx, { ...theirs, actorId }, content);
+  addToLine(tx, { ...theirs, actorId }, content, "assigned" in decision ? decision.many : undefined);
 }
 
 type AboutPage = Pick<PersonalEvent, "userId" | "pageId" | "actorId" | "at">;
@@ -381,11 +400,21 @@ export function noteFeature(tx: DbLike, { userId, pageId, actorId, at }: AboutPa
     .run();
 }
 
-/** Adds to the line that waits for more of the same, or begins one. */
-function addToLine(tx: DbLike, { userId, pageId, actorId, at }: AboutPage, content: NoticeContent) {
+/** The lines of one person about the rows of one operation have keys that begin with this. They wait side by side, and are given as one (`giveMany`). */
+const MANY = "many ";
+/** With the id of the operation. */
+const MANY_LENGTH = MANY.length + 36;
+
+/** Adds to the line that waits for more of the same, or begins one. `many`: the operation, if it changed many rows. */
+function addToLine(tx: DbLike, { userId, pageId, actorId, at }: AboutPage, content: NoticeContent, many?: string) {
   const kind = strongest(content)!;
   // Comments and changes apart: a notice is about one or the other.
-  const groupKey = [pageId, content.automatic ? "automatic" : (actorId ?? "nobody"), content.comments ? "comments" : "changes"].join(" ");
+  const groupKey = [
+    ...(many ? [`${MANY}${many}`] : []),
+    pageId,
+    content.automatic ? "automatic" : (actorId ?? "nobody"),
+    content.comments ? "comments" : "changes",
+  ].join(" ");
   const waiting = tx
     .select({ id: notifications.id, content: notifications.content, createdAt: notifications.createdAt })
     .from(notifications)
@@ -630,22 +659,94 @@ function give(tx: DbLike, line: typeof notifications.$inferSelect, now: number, 
       .set({ ...left, kind, deliveredAt: new Date(now) })
       .where(own)
       .run();
-  const { userId, pageId, content } = line;
-  const announce = (given: { noticeId: string } | { batch: string }, about: GivenNotice["about"]) =>
-    // A mail that can't be sent mustn't hold up those of others, nor those about something else.
-    announceEvent(tx, {
-      kind: NOTICE_GIVEN,
-      pageId: "batch" in given ? null : (left?.pageId ?? pageId),
-      order: `notice ${line.id}`,
-      content: { ...given, userId, about, ...(content.feature && { feature: content.feature.key }) },
-    });
-  if (kind && !left.content.batch) announce({ noticeId: line.id }, aboutWhat(left.content));
+  const { userId, content } = line;
+  const pageId = left?.pageId ?? line.pageId;
+  const feature = content.feature && { feature: content.feature.key };
+  if (kind && !left.content.batch) announceGiven(tx, line.id, pageId, { noticeId: line.id, userId, about: aboutWhat(left.content), ...feature });
   // The last one speaks for all of them, whether it is given itself or not.
   if (
     content.batch &&
     !tx.get(sql`SELECT 1 FROM notifications WHERE user_id = ${userId} AND delivered_at IS NULL AND content ->> '$.batch' = ${content.batch} LIMIT 1`)
   )
-    announce({ batch: content.batch }, ["assigned"]);
+    announceGiven(tx, line.id, null, { batch: content.batch, userId, about: ["assigned"], ...feature });
+}
+
+const announceGiven = (tx: DbLike, lineId: string, pageId: string | null, given: GivenNotice) =>
+  // A mail that can't be sent mustn't hold up those of others, nor those about something else.
+  announceEvent(tx, { kind: NOTICE_GIVEN, pageId, order: `notice ${lineId}`, content: given });
+
+/**
+ * A person and an operation that changed many rows, whose lines have all waited long enough: also for what automations did because of
+ * it. Not while some of its rows are still on their way.
+ */
+const dueManyQuery = `
+  SELECT user_id AS userId, substr(group_key, 1, ${MANY_LENGTH}) AS key FROM notifications
+  WHERE delivered_at IS NULL AND group_key >= '${MANY}' AND group_key < 'many!'
+  GROUP BY 1, 2
+  HAVING (max(ready_at) <= @now OR min(ready_at) > @now + ${NOTICE_WAIT})
+    AND NOT EXISTS (SELECT 1 FROM event_deliveries d JOIN events e ON e.id = d.event_id
+      WHERE d.handler = 'notices' AND d.state = 'waiting' AND d.next_at <= @now + 60000
+        AND e.content ->> '$.operationId' = substr(key, ${MANY.length + 1}))
+  LIMIT 1`;
+type DueMany = { userId: string; key: string };
+const linesOfMany = ({ userId, key }: DueMany) =>
+  and(eq(notifications.userId, userId), isNull(notifications.deliveredAt), gte(notifications.groupKey, `${key} `), lt(notifications.groupKey, `${key}!`));
+
+/**
+ * Of the lines about the rows of one operation makes one notice. Each is looked at first like any other, so nothing is counted that
+ * this person may not know of, doesn't watch any more, or that was undone. What is left of a single item is told as always.
+ */
+function giveMany(tx: DbLike, due: DueMany, now: number, wanted: FeatureWanted) {
+  const lines = tx
+    .select()
+    .from(notifications)
+    .where(linesOfMany(due))
+    .orderBy(notifications.createdAt, sql`rowid`)
+    .all();
+  const left = lines.flatMap((line) => {
+    const found = leftToTell(tx, line, wanted);
+    const kind = found && strongest(found.content);
+    return kind ? [{ ...found, kind, line }] : [];
+  });
+  const items = new Set(left.map(({ pageId }) => pageId));
+  if (items.size < 2) {
+    for (const line of lines) give(tx, line, now, wanted);
+    return;
+  }
+  const kind = WATCH_NOTICE_KINDS.find((one) => left.some((line) => line.kind === one))!;
+  const told = left.filter((line) => line.kind === kind);
+  const [first] = told as [(typeof told)[number]];
+  const count = new Set(told.map(({ pageId }) => pageId)).size;
+  const { assigned, status, due: date, assignee } = first.content;
+  const varies = told.some(({ content }) => !same(content.status?.after, status?.after) || !same(content.due?.after, date?.after));
+  const content: NoticeContent = {
+    many: { items: count, more: items.size - count, ...(varies && { varies }) },
+    ...(kind === "assigned" && { assigned }),
+    ...(kind === "entered" && { entered: [...new Set(told.flatMap((line) => line.content.entered ?? []))] }),
+    // What each was before is its own.
+    ...(kind === "status" && { status: { ...status!, before: null } }),
+    ...(kind === "due" && { due: { ...date!, before: null } }),
+    ...(kind === "assignee" && { assignee }),
+    ...(left.every((line) => line.content.automatic) && { automatic: true as const }),
+  };
+  const databases = tx
+    .selectDistinct({ id: pages.parentId })
+    .from(pages)
+    .where(sql`${pages.id} IN (SELECT value FROM json_each(${JSON.stringify([...items])}))`)
+    .all();
+  const databaseId = databases.length === 1 ? databases[0]!.id : null;
+  const pageId = databaseId && readsWhole(tx, due.userId, databaseId) ? databaseId : first.pageId;
+  const actorId = left.find((line) => !line.content.automatic)?.line.actorId ?? null;
+  const { id } = first.line;
+  tx.delete(notifications)
+    .where(and(linesOfMany(due), ne(notifications.id, id)))
+    .run();
+  tx.update(notifications)
+    .set({ content, kind, pageId, actorId, deliveredAt: new Date(now) })
+    .where(eq(notifications.id, id))
+    .run();
+  const about = new Set(left.flatMap((line) => aboutWhat(line.content)));
+  announceGiven(tx, id, pageId, { noticeId: id, userId: due.userId, about: (["assigned", "watched"] as const).filter((one) => about.has(one)) });
 }
 
 /** Which of the kinds that people choose from (`ACCOUNT_EMAIL_KINDS`) a notice belongs to: both, if it tells of both. That of a feature to none. */
@@ -657,12 +758,26 @@ export function aboutWhat({ assigned, feature: _, ...others }: NoticeContent): G
 function giveDue(db: Db, now: number, log: Log, wanted: FeatureWanted): boolean {
   return db.transaction(
     (tx) => {
+      const many = kept<[{ now: number }], DueMany>(tx, dueManyQuery).get({ now });
+      if (many) {
+        try {
+          tx.transaction((step) => giveMany(step, many, now, wanted));
+        } catch (err) {
+          log.error({ err }, "Couldn't give the notice of a change of many rows");
+          tx.update(notifications)
+            .set({ readyAt: new Date(now + NOTICE_WAIT) })
+            .where(linesOfMany(many))
+            .run();
+        }
+        return true;
+      }
       const due = tx
         .select()
         .from(notifications)
         .where(
           and(
             isNull(notifications.deliveredAt),
+            sql`NOT (${notifications.groupKey} >= ${MANY} AND ${notifications.groupKey} < 'many!')`,
             // The second: the clock was ahead when it was written.
             sql`(${notifications.readyAt} <= ${now} OR ${notifications.readyAt} > ${now + NOTICE_WAIT})`,
             // After a stop, what was done in the same minutes may still be on its way, and joins the line first. Not for one

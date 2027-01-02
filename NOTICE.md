@@ -333,3 +333,6 @@ Newest last. Keep this list up to date with each significant change.
   "Link item" offers the last pull requests, and the menu of an item copies a name for its branch.
 - 2027-01-01: Product management can also use databases that are there. It shows what the columns would mean and what would be added
   before anything is written, renames and deletes nothing and keeps every value. Items can keep the numbers they have as their ID.
+- 2027-01-02: many rows of a database can be selected in a table, a list or on a board, also with the keyboard, and get a status, a person or
+  another value in one step. Rows that couldn't be changed are named with the reason. A try that broke off can be repeated without
+  changing anything twice, and each person is told once.

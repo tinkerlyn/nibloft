@@ -314,7 +314,7 @@ async function assignProject(work: Work): Promise<Answers | void> {
         const rows = without.filter(({ id, locked }) => !locked && !tried.has(id)).slice(0, PORTION);
         const props = { [column.id]: [project] };
         const write = () => {
-          for (const { id } of rows) writeRowEdit(tx, userId, items, id, prepareRowEdit(tx, userId, items, id, { values: props }), column.id);
+          for (const { id } of rows) writeRowEdit(tx, userId, items, id, prepareRowEdit(tx, userId, items, id, { values: props }), { together: column.id });
           syncTwinsOfNewRows(
             tx,
             items,

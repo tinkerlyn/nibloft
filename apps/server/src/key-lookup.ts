@@ -77,11 +77,13 @@ interface Column {
 function idColumns(db: DbLike, userId: string, spaces: string[], databaseId: string | undefined): Column[] {
   const anything = JSON.stringify([...spaces, ...sharedSpaces(db, userId)]);
   return db
-    .all<{ id: string; databaseId: string; config: string; workspaceId: string }>(sql`
+    .all<{ id: string; databaseId: string; config: string; workspaceId: string }>(
+      sql`
       SELECT c.id, c.database_id AS databaseId, c.config, d.workspace_id AS workspaceId
         FROM pages d CROSS JOIN database_properties c ON c.database_id = d.id AND c.type = 'unique_id'
        WHERE d.kind IN ('page', 'database') AND d.kind = 'database' ${databaseId ? sql`AND d.id = ${databaseId}` : sql.empty()}
-         AND d.workspace_id IN (SELECT value FROM json_each(${anything}))`)
+         AND d.workspace_id IN (SELECT value FROM json_each(${anything}))`,
+    )
     .filter(({ workspaceId }) => scopeAllows(workspaceId))
     .map(({ id, databaseId, config }) => ({ id, databaseId, config: JSON.parse(config) as Column["config"] }));
 }
@@ -295,9 +297,12 @@ export function rowIdOfKey(db: DbLike, userId: string, databaseId: string, key: 
   return theOne(findByKey(db, userId, key, { databaseId }));
 }
 
-/** The one item each of these keys names for this person, in all they can read. A key of none or of several is left out. */
-export function itemsOfKeys(db: DbLike, userId: string, keys: string[]): Map<string, string> {
-  const found = findByKeys(db, userId, keys, {});
+/**
+ * The one item each of these keys names for this person, in all they can read or in one database. A key of none or of several is
+ * left out. For many keys ask this, not `rowIdOfKey` for each: what the person can reach is looked up once.
+ */
+export function itemsOfKeys(db: DbLike, userId: string, keys: string[], where: Pick<KeyLookup, "databaseId"> = {}): Map<string, string> {
+  const found = findByKeys(db, userId, keys, where);
   return new Map(
     keys.flatMap((key, i) => {
       const id = theOne(found[i]!);

@@ -2875,6 +2875,7 @@ describe.each([
         "GET /api/databases/:id/rows/:rowId",
         "GET /api/databases/:id/rows/:rowId/people",
         "PATCH /api/databases/:id/rows/:rowId",
+        "POST /api/databases/:id/rows/bulk",
         "POST /api/databases/:id/rows/delete",
         "GET /api/databases/:id/rows/search",
         "GET /api/databases/:id/groups",
