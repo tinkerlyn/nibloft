@@ -4,6 +4,7 @@ import type { DbLike } from "./db/index.js";
 import { invitations, pagePermissions, users } from "./db/schema.js";
 import { HttpError } from "./http.js";
 import { getChain, isTrashed, roleFromChain } from "./permissions.js";
+import { mayGive } from "./share-limits.js";
 import { featureAllowed } from "./sharing-policy.js";
 import { getInstanceSettings } from "./settings.js";
 import type { UserRow } from "./users.js";
@@ -64,6 +65,8 @@ export function guestInvitationStatus(db: DbLike, inv: Invitation): "usable" | "
   if (!chain.length) return "unavailable";
   const inviter = db.select({ role: users.role, disabled: users.disabled }).from(users).where(eq(users.id, inv.createdBy)).get();
   if (!inviter || inviter.disabled || isGuest(inviter) || roleFromChain(db, inv.createdBy, chain) !== "full") return "inviter_lost_access";
+  // A project takes its items along: whoever invited somebody to it has to have as much on them, now.
+  if (!mayGive(db, inv.createdBy, chain[0]!, inv.pageRole ?? "viewer")) return "inviter_lost_access";
   return guestsAllowedIn(db, chain[0]!.workspaceId) && !isTrashed(chain) ? "usable" : "unavailable";
 }
 

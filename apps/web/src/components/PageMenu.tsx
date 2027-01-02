@@ -11,6 +11,7 @@ import { api } from "../lib/api";
 import { usePageActions } from "../lib/pageActions";
 import { useRefreshPages, useWorkspacePages, useWorkspaces } from "../lib/queries";
 import { pageTitle } from "../lib/tree";
+import { movePage } from "../database/newReaders";
 import { Popover } from "../database/Popover";
 import { Modal, Select } from "./ui";
 import { canOrganise, moveToSpace, SpaceMoveConfirm } from "./SpaceMove";
@@ -204,7 +205,7 @@ export function MoveDialog({ page, all, onClose }: { page: PageSummary; all: Pag
   async function move(parentId: string | null) {
     if (crossing) return setConfirming({ parentId });
     try {
-      await api(`/pages/${page.id}/move`, { method: "POST", body: { parentId } });
+      await movePage(page.id, { parentId });
       await refresh();
       onClose();
     } catch (e) {

@@ -325,8 +325,8 @@ describe("the list of people", () => {
         .values({ id, tokenHash: id, role: "guest", createdBy, pageId: shop, pageRole: "viewer", expiresAt: later, ...more })
         .run();
     expect((await listOf()).map(({ id: _id, ...shown }) => shown)).toEqual([
-      { title: "Website", items: 0, people: [], groups: [{ name: "Helpers", role: "editor" }], invitations: 0 },
-      { title: "Shop", items: 0, people: [], groups: [], invitations: 1 },
+      { title: "Website", items: 0, people: [], groups: [{ name: "Helpers", role: "editor" }], invitations: [] },
+      { title: "Shop", items: 0, people: [], groups: [], invitations: [{ email: "", role: "viewer" }] },
     ]);
   });
 

@@ -1,6 +1,7 @@
 import { useNavigate } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
-import type { PageSummary } from "@nibloft/shared";
+import { t, type PageSummary } from "@nibloft/shared";
+import { toast } from "../components/Toasts";
 import { api } from "./api";
 import { copyText } from "./browser";
 import { captureContentAccess } from "./content-access";
@@ -29,10 +30,12 @@ export function usePageActions(page: PageSummary) {
     },
     async duplicate() {
       if (!allowed()) return;
-      const { page: copy } = await api<{ page: PageSummary }>(`/pages/${page.id}/duplicate`, { method: "POST" });
+      const { page: copy, accessOff } = await api<{ page: PageSummary; accessOff?: true }>(`/pages/${page.id}/duplicate`, { method: "POST" });
       if (!allowed()) return;
       await refresh();
       navigate(`/page/${copy.id}`);
+      // A right of the original isn't copied: who had items by a project has none of the copy.
+      if (accessOff) toast({ text: t("projectShare.copyOff") });
     },
     /** `tab`: the one that is open, on a page with several. */
     copyLink: (tab?: string) => copyText(`${location.origin}/page/${page.id}${tab ? `?${new URLSearchParams({ tab })}` : ""}`, allowed),

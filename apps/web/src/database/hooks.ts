@@ -39,6 +39,8 @@ import type { PresentationState } from "@nibloft/shared/presentation";
 import { api, apiIfChanged, apiWithSource, createRow, jsonRowType } from "../lib/api";
 import { isQueuedAccessRefusal, observeQueuedPageAccess, sendOrQueue, useOfflineQueue, withQueuedChanges } from "../lib/offline";
 import { hasPageAccessLoss } from "../lib/offline-authorization";
+import type { NewReaders } from "@nibloft/shared/project-sharing";
+import { sayNewReaders } from "./newReaders";
 import { toastError } from "../components/Toasts";
 import { useChangePolling } from "../lib/live-stream";
 import { noteRead, readMark, readSince } from "../lib/reads";
@@ -71,6 +73,8 @@ interface RowResponse {
   people: Record<string, string>;
   /** Where a kind of link is switched on: the rows in its link columns. */
   links?: RowLinks;
+  /** The item came into a project that others have. */
+  readers?: NewReaders;
 }
 
 /** A row as an answer to a change has it, with what only a copy of its database says of it: the role on it. */
@@ -291,6 +295,7 @@ export const cellMutation = (qc: QueryClient, id: string) =>
     onSuccess: (res, edit, { since, before }) => {
       if (!res) return;
       const { row, related, people, links } = res;
+      if (res.readers) sayNewReaders(id, row.id, res.readers);
       const later = answeredLater(cellMutations(qc, id), edit);
       // Answered meanwhile, and not taken before this one by the server's clock: this answer may lack their cell; of two
       // edits of the same cell, nothing else tells which one it took last.

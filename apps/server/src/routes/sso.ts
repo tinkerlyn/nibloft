@@ -17,6 +17,7 @@ import { insertUser, type UserRow } from "../users.js";
 import { stepUpSsoStart } from "../mobile/parity/account-admin/step-up.js";
 import { startSession } from "./session-cookie.js";
 import { audit, changedKeys, settingsTarget } from "../audit.js";
+import { invitedTo } from "../project-sharing.js";
 import { registerSsoLinkRoutes } from "./sso-link.js";
 import { registerSsoMailboxRoutes } from "./sso-mailbox.js";
 
@@ -167,6 +168,7 @@ export const ssoLoginRoutes: FastifyPluginAsync = async (app) => {
         const result = account(tx, provider, who, invite, req);
         return typeof result === "string" || "input" in result ? result : signIn(result, provider);
       }, { behavior: "immediate" });
+      let landsOn: string | undefined;
       if (typeof found !== "string" && "input" in found) {
         const { input, invitationId, role } = found;
         // Hash outside the transaction, then recheck the account and redeem the same invitation under the write lock.
@@ -182,6 +184,7 @@ export const ssoLoginRoutes: FastifyPluginAsync = async (app) => {
             : insertUser(tx, { ...input, passwordHash, role });
           if (!user) return "no_account";
           bindIdentity(tx, user.id, who);
+          if (invitationId) landsOn = invitedTo(tx, tx.select().from(invitations).where(eq(invitations.id, invitationId)).get()!).pageId;
           audit(tx, req, { action: "account.created", actor: user, details: { via: "sso", role: user.role, invited: !!invitationId } });
           return signIn(user, provider);
         }, { behavior: "immediate" });
@@ -190,7 +193,7 @@ export const ssoLoginRoutes: FastifyPluginAsync = async (app) => {
         audit(db, req, { action: "auth.login_failed", actor: null, details: { email: who.email, method: "sso", reason: found } });
         return back(reply, found);
       }
-      return reply.redirect(next);
+      return reply.redirect(next === "/" && landsOn ? `/page/${landsOn}` : next);
     },
   );
 

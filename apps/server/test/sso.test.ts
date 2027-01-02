@@ -4,7 +4,7 @@ import { eq } from "drizzle-orm";
 import { ssoSettingsInput } from "@nibloft/shared";
 import * as passwords from "../src/auth/password.js";
 import { invitations, pagePermissions, ssoIdentities, teams, users } from "../src/db/schema.js";
-import { ADMIN, Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
+import { ADMIN, Client, inviteUser, makeApp, setupAdmin, usePartialDatabases } from "./helpers.js";
 import { bearer, signInDevice } from "./mobile-session-helpers.js";
 import { pauseAfter } from "./mobile-sharing-fixtures.js";
 import { startFakeOidc, type FakeOidc } from "./oidc-fake.js";
@@ -442,6 +442,18 @@ describe("single sign-on", () => {
     const page = await boris.createPage(ws, "Dossier partagé");
     const link = (await boris.post(`/api/pages/${page}/guests`, { email: "gina@dehors.fr", role: "commenter" })).json().url.split("/invite/")[1];
     const gina = await ssoLogin({ sub: "s-gina", email: "gina@dehors.fr", email_verified: true, name: "Gina" }, `?invite=${link}`);
+    expect(gina.location).toBe("/");
+    usePartialDatabases();
+    for (const [email, next, lands] of [
+      ["gil@dehors.fr", "", `/page/${page}`],
+      ["gus@dehors.fr", "&next=/account", "/account"],
+    ]) {
+      const invited = (await boris.post(`/api/pages/${page}/guests`, { email, role: "viewer" })).json().url.split("/invite/")[1];
+      expect((await ssoLogin({ sub: email, email, email_verified: true }, `?invite=${invited}${next}`)).location).toBe(lands);
+      // Only the first time.
+      expect((await ssoLogin({ sub: email })).location).toBe("/");
+    }
+    usePartialDatabases(false);
     expect((await gina.client.get("/api/auth/me")).json().user.role).toBe("guest");
     expect((await gina.client.get(`/api/pages/${page}`)).json().page.role).toBe("commenter");
     expect((await gina.client.get("/api/workspaces")).json().workspaces).toEqual([]);

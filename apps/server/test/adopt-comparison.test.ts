@@ -344,7 +344,7 @@ describe("access through projects", () => {
     const hub = await prepareShares();
     const seen = await comparisonOf(draftOf(hub));
     expect(seen.sharing.access!.projects).toEqual([
-      { id: hub.kiosk, title: "Kiosk", items: 3, people: [{ name: "Cleo", role: "viewer" }], groups: [], invitations: 0 },
+      { id: hub.kiosk, title: "Kiosk", items: 3, people: [{ name: "Cleo", role: "viewer" }], groups: [], invitations: [] },
     ]);
     expect(seen.answers.share).toBeNull();
     notFound(await cleo.get(`/api/pages/${hub.rows["Order the wood"]}`));

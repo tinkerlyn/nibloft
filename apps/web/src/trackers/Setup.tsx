@@ -379,18 +379,12 @@ function Offer({ setup, workspaceId }: { setup: TrackerSetupInfo; workspaceId: s
       <p>{t("trackerSetup.offer", { name: setup.name })}</p>
       {goOn.data?.failed && <ErrorText error={goOn.data.failed.message} />}
       <ErrorText error={goOn.error} />
-      {setup.kind === "adopt" ? (
-        <WithList setup={setup} goOn={goOn} />
-      ) : (
-        <Button type="button" variant="ghost" disabled={goOn.isPending} onClick={() => goOn.mutate({ id: setup.id })}>
-          {t("trackerSetup.offerAccept")}
-        </Button>
-      )}
+      <WithList setup={setup} goOn={goOn} />
     </div>
   );
 }
 
-/** Databases that were there may have projects that people have: they are named first. */
+/** Some projects may be shared with people already: they are named first. */
 function WithList({ setup: { id }, goOn }: { setup: TrackerSetupInfo; goOn: ReturnType<typeof useSetup>["goOn"] }) {
   const { data: access, isFetching, error } = useSetupAccess(id);
   return (

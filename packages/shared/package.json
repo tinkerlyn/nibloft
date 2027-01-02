@@ -16,6 +16,7 @@
     "./narrow-database": "./src/narrow-database.ts",
     "./filter-tree": "./src/filter-tree.ts",
     "./property-meanings": "./src/property-meanings.ts",
+    "./project-sharing": "./src/project-sharing.ts",
     "./link-kinds": "./src/link-kinds.ts",
     "./task-columns": "./src/task-columns.ts",
     "./trackers": "./src/trackers.ts",

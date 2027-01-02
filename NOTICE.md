@@ -338,3 +338,5 @@ Newest last. Keep this list up to date with each significant change.
   changing anything twice, and each person is told once.
 - 2027-01-01: on the iPad, an item and an ordinary page take web links and links to other pages under "Links", also without a
   connection, and show what was read of them last with its date.
+- 2027-01-02: prepared and switched off: a project of a tracker can be shared with its items, with a person, a group or a guest. Whoever turns that
+  on for a database sees first who gets what, and nobody can give more than they have.

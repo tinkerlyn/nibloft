@@ -30,6 +30,7 @@ import { insertPage, requireNewPageDestination } from "./page-creation.js";
 import { getPageMeta, nextPosition } from "./pages.js";
 import { accessColumnOf, getChain, getPageRole, isTrashed } from "./permissions.js";
 import { savePresentation } from "./presentations.js";
+import { projectAccess } from "./project-access.js";
 import { setPropertyMeaning, setTaskColumns } from "./property-meanings.js";
 import { isPublicWithSubpages } from "./public-views.js";
 import { insertRow, insertRowTemplate, prepareRowEdit, writeRowEdit } from "./row-creation.js";
@@ -796,6 +797,14 @@ const write = (
   },
 });
 
+/** Who would get items by that: nobody in a tracker that was made just now, but perhaps in one that is offered it later. */
+function accessOf(db: DbLike, { answers, id, userId }: Pick<Work, "answers" | "id" | "userId">) {
+  const project = whatIsLeft(db, { answers, id }).column("items", "project");
+  return project && holdsOne(project) && project.config.databaseId
+    ? projectAccess(db, userId, id("items"), { id: project.id, databaseId: project.config.databaseId })
+    : undefined;
+}
+
 /** Lets access follow the project of an item, unless somebody chose another column for that. */
 function shareProjects(tx: DbLike, { userId, id }: Work) {
   if (!accessColumnOf(tx, id("items"))) setAccessColumn(tx, userId, id("items"), id("items.project"));
@@ -824,7 +833,14 @@ export const newTracker: SetupPlan<NewTrackerAnswers> = {
         const project = canShareProjects() ? whatIsLeft(db, work).column("items", "project") : undefined;
         return !!project && holdsOne(project);
       },
+      // Where somebody has a project already, never without the list of them.
+      agreed: (db, work, seen) => {
+        if (accessColumnOf(db, work.id("items"))) return true;
+        const access = accessOf(db, work);
+        return !access?.projects.length || access.fingerprint === seen;
+      },
     },
   ],
+  access: accessOf,
   opens: ({ id }) => id("items"),
 };

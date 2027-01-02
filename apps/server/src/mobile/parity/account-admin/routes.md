@@ -102,6 +102,8 @@ The owning area names the device contract, where one exists. For outside routes,
 | `HEAD` | `/api/databases/` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |
 | `HEAD` | `/api/databases/:id` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |
 | `GET` | `/api/databases/:id` | Outside device scope | Legacy route policy | — | Legacy browser and API handler outside device scope. |
+| `HEAD` | `/api/databases/:id/access-column` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |
+| `GET`, `PUT` | `/api/databases/:id/access-column` | Outside device scope | Legacy route policy | — | Legacy content sharing handler. |
 | `HEAD` | `/api/databases/:id/automations` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |
 | `GET`, `POST` | `/api/databases/:id/automations` | Outside device scope | Legacy route policy | — | Legacy browser and API handler outside device scope. |
 | `PUT` | `/api/databases/:id/default-template` | Outside device scope | Legacy route policy | — | Legacy browser and API handler outside device scope. |
@@ -229,6 +231,7 @@ The owning area names the device contract, where one exists. For outside routes,
 | `DELETE` | `/api/pages/:id/guests/:invitationId` | Outside device scope | Legacy route policy | — | Legacy content sharing handler. |
 | `HEAD` | `/api/pages/:id/history` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |
 | `GET` | `/api/pages/:id/history` | Outside device scope | Legacy route policy | — | Legacy browser and API handler outside device scope. |
+| `POST` | `/api/pages/:id/items-section` | Outside device scope | Legacy route policy | — | Legacy content sharing handler. |
 | `HEAD` | `/api/pages/:id/history/:versionId` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |
 | `GET` | `/api/pages/:id/history/:versionId` | Outside device scope | Legacy route policy | — | Legacy browser and API handler outside device scope. |
 | `POST` | `/api/pages/:id/history/:versionId/restore` | Outside device scope | Legacy route policy | — | Legacy browser and API handler outside device scope. |

@@ -80,6 +80,7 @@ vi.mock("react", async (importOriginal) => {
     useMemo,
     useEffect,
     useLayoutEffect: useEffect,
+    useEffectEvent: (run: unknown) => run,
     useId: () => "id",
     useContext: (context: { _currentValue: unknown }) => context._currentValue,
     useSyncExternalStore: (_subscribe: unknown, read: () => unknown) => read(),

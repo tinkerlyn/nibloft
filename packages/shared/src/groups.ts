@@ -53,6 +53,8 @@ export interface PageGroupShare {
   role: PageRole;
   /** Set when the share comes from an ancestor page. */
   inheritedFrom: { id: string; title: string } | null;
+  /** So many projects are shared one by one here that sharing all of them is better. Only for who may do that. */
+  manyProjects?: true;
 }
 
 export const groupNameSchema = z.string().trim().min(1).max(100);

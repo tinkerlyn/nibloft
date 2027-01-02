@@ -12,6 +12,7 @@ import {
 } from "@nibloft/shared/property-meanings";
 import { TASK_PARTS, type SetTaskColumns } from "@nibloft/shared/task-columns";
 import { and, eq, sql } from "drizzle-orm";
+import { assertKeepsOne } from "./access-columns.js";
 import { columnAsSent, columnsAsSent, listProperties, liveRowOf } from "./databases.js";
 import type { DbLike } from "./db/index.js";
 import { databaseProperties, pages } from "./db/schema.js";
@@ -61,6 +62,7 @@ export function setPropertyMeaning(
   const meaning = input.meaning ?? had;
   if (meaning.includes("number.key") !== had.includes("number.key")) throw unfit();
   if (input.single && !canHoldOne(prop)) throw unfit();
+  if (input.single === false && prop.config.single) assertKeepsOne(db, databaseId, prop);
 
   const next: DatabaseProperty = { ...prop, config: setMeaning(prop.config, input) };
   const cleared: DatabaseProperty[] = [];

@@ -3,6 +3,7 @@ import { Link, useNavigate } from "react-router-dom";
 import { MAX_LINKED_ROWS, t } from "@nibloft/shared";
 import { LINK_COLUMN_NAMES } from "@nibloft/shared/link-kinds";
 import { STATUS_CATEGORIES, type ColumnMeaning, type StatusCategory } from "@nibloft/shared/property-meanings";
+import type { ProjectAccess } from "@nibloft/shared/project-sharing";
 import { projectKeySchema } from "@nibloft/shared/row-keys";
 import type { TrackerSetupInfo } from "@nibloft/shared/tracker-setup";
 import {
@@ -20,10 +21,10 @@ import {
   type AdoptPart,
   type AdoptProblem,
   type AdoptStatus,
-  type ProjectAccess,
 } from "@nibloft/shared/tracker-adopt";
 import { Button, CancelButton, ErrorText, Field, Select, useModalClose } from "../components/ui";
 import { ApiError } from "../lib/api";
+import { AccessList } from "../database/AccessList";
 import { pageTitle } from "../lib/tree";
 import { useAdoptable, useComparison, useSetup } from "./api";
 import { Check, HELP, Items, LABEL, Left, Stopped } from "./Setup";
@@ -302,7 +303,7 @@ function Comparison({ isCurrent, ...shown }: Shown & { isCurrent: boolean }) {
         ) : (
           <>
             {access.projects.length > 0 && <p>{t("adopt.shareNow")}</p>}
-            <AccessList access={access} />
+            <AccessList access={access} adding />
             <Check label={t("adopt.share")} checked={isShared} onChange={(on) => change({ share: on ? access.fingerprint : null })} />
             <p className={HELP}>{t("adopt.shareHelp")}</p>
             <div role="status">{draft.share && !isShared && <p className={NOTICE}>{t("adopt.shareChanged")}</p>}</div>
@@ -700,33 +701,11 @@ export function AgreeToAccess({ access, isChanged, disabled, onAgree }: { access
   return (
     <>
       {access.projects.length > 0 && <p>{t("adopt.shareNow")}</p>}
-      <AccessList access={access} later />
+      <AccessList access={access} />
       <div role="status">{isChanged && <p>{t("adopt.shareChanged")}</p>}</div>
       <Button type="button" variant="ghost" disabled={disabled} onClick={onAgree}>
         {t("trackerSetup.offerAccept")}
       </Button>
     </>
-  );
-}
-
-/** Who would get access to items through which project. */
-function AccessList({ access: { projects, columns }, later = false }: { access: ProjectAccess; later?: boolean }) {
-  if (!projects.length) return <p className="text-neutral-500">{t("adopt.shareNobody")}</p>;
-  return (
-    <div className="space-y-2" data-access-list>
-      <ul className="space-y-1">
-        {projects.map(({ id, title, items, people, groups, invitations }) => (
-          <li key={id}>
-            <span className="font-medium">{pageTitle(title)}</span> <span className="text-neutral-500">({t("adopt.shareItems", { count: items })})</span>:{" "}
-            {names([
-              ...people.map(({ name, role }) => `${name} (${t(`role.page.${role}`)})`),
-              ...groups.map(({ name, role }) => `${t("adopt.shareGroup", { name })} (${t(`role.page.${role}`)})`),
-              ...(invitations ? [t("adopt.shareInvited", { count: invitations })] : []),
-            ])}
-          </li>
-        ))}
-      </ul>
-      <p className={HELP}>{t(later ? "adopt.shareColumnsOnly" : "adopt.shareColumns", { names: names(columns) })}</p>
-    </div>
   );
 }

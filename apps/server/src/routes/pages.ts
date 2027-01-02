@@ -42,7 +42,9 @@ import { readFileBody } from "../file-pages.js";
 import { recordVisit } from "../home.js";
 import { copyTree } from "../templates.js";
 import { syncReminders } from "../reminders.js";
-import { projectHistory } from "../access-columns.js";
+import { copyLosesAccess, projectHistory } from "../access-columns.js";
+import { beforePageMoves, itemsShared, sharedThrough, showItems, withManyProjects } from "../project-sharing.js";
+import { itemsSectionInput } from "@nibloft/shared/project-sharing";
 import { activityQuery, listActivity } from "../activity.js";
 import { listBacklinks } from "../backlinks.js";
 import {
@@ -95,6 +97,7 @@ import {
 } from "../sidebar-actions.js";
 import { contentBudget } from "../mobile/parity/content-admin/requests.js";
 import { mobilePageTemplateReceipt, mobileTemplateApplication } from "../mobile/parity/content-admin/templates.js";
+import { assertMayGive } from "../share-limits.js";
 import { expectSharingRole, sharingAudit, sharingLookupAndInviteLimit, sharingReceipt, sharingWrite } from "../mobile/parity/sharing/write.js";
 import { activeTeamRole, grantRestrictedTeam, groupScopeForWorkspace, requireTeamPageShareRecipient } from "../team-workspaces.js";
 import { copying, requestChange } from "../change-context.js";
@@ -250,7 +253,7 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
     });
     const copy = getPageMeta(db, id)!;
     if (page.parentId) await linkDuplicate(db, app.collab, page.parentId, page.id, id);
-    return { page: toSummary(copy) };
+    return { page: toSummary(copy), ...(copyLosesAccess(db, page) && { accessOff: true }) };
   });
 
   app.get<{ Params: { id: string } }>("/:id/backlinks", async (req) => {
@@ -369,6 +372,7 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
     assertPageTypeUnspecified(req.body);
     const plan = checkPageMove(db, user.id, current, input);
     const { page, crossing, ids } = plan;
+    const entering = input.parentId !== page.parentId ? beforePageMoves(db, user.id, page.id, input.parentId) : undefined;
     recordChanges(db, requestChange(req), () => writePageMove(db, plan, input));
     // Its link moves from the old parent to the end of the new parent's content.
     if (input.parentId !== page.parentId) {
@@ -378,7 +382,7 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
     // Its open editors (and its subpages') are checked again: members of the old space, and people it was shared with
     // through its old parents (shares are inherited), who lost access are cut off.
     if (crossing || input.parentId !== page.parentId) app.collab.closePages([page.id]);
-    return { page: toSummary(getPageMeta(db, page.id)!), moved: crossing ? ids.length : 0 };
+    return { page: toSummary(getPageMeta(db, page.id)!), moved: crossing ? ids.length : 0, ...entering?.() };
   });
 
   // Moves the page (and its subpages) to the trash.
@@ -521,7 +525,31 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
       : undefined;
     // Whoever manages the sharing is told that others have access, not who, nor by which page.
     const othersAbove = role === "full" && sharedFromAbove(ancestry, canRead);
-    return { shares, groupShares: isGuest(user) ? [] : groupShares, pendingGuests, guestsAllowed: guestsAllowedIn(db, page.workspaceId), ...(team && { team }), ...(othersAbove && { othersAbove }) };
+    // A project takes its items along, and an item is shared with whoever has its project.
+    const items = role === "full" && !isGuest(user) ? itemsShared(db, user.id, page) : [];
+    if (items.some(({ follows }) => follows) && getPageRole(db, user.id, page.parentId!) === "full") {
+      const many = withManyProjects(db, page.parentId!);
+      for (const share of shares) if (!share.inheritedFrom && many.people.has(share.userId)) share.manyProjects = true;
+      for (const share of groupShares) if (!share.inheritedFrom && many.groups.has(share.groupId)) share.manyProjects = true;
+    }
+    return {
+      shares,
+      groupShares: isGuest(user) ? [] : groupShares,
+      pendingGuests,
+      guestsAllowed: guestsAllowedIn(db, page.workspaceId),
+      ...(team && { team }),
+      ...(othersAbove && { othersAbove }),
+      ...(items.length && { itemsShared: items }),
+      ...sharedThrough(db, user, ancestry, role),
+    };
+  });
+
+  // Puts the items of a project on its page, where whoever has only the project looks for them.
+  app.post<{ Params: { id: string } }>("/:id/items-section", async (req) => {
+    const user = requireUser(req);
+    const { databaseId } = parseBody(itemsSectionInput, req.body);
+    db.transaction((tx) => showItems(tx, user.id, req.params.id, databaseId), { behavior: "immediate" });
+    return { ok: true };
   });
 
   // Shares the page (and its subpages) with a group, or changes its access.
@@ -533,6 +561,7 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
       const group = requireGrantGroup(db, page.workspaceId, input.groupId);
       const was = directGroupShareRole(db, page.id, input.groupId);
       expectSharingRole(req, () => was);
+      assertMayGive(db, user.id, page, input.role, was);
       if (was !== input.role)
         sharingAudit(db, req, { action: "page.shared", target: pageTarget(page), details: { group: group.name, role: input.role, ...(was && { from: was }) } });
       db.insert(pageGroupPermissions)
@@ -572,7 +601,9 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
       if (isGuest(target) && input.role === "full") throw new HttpError(400, "guest_role", t("error.guestRole"));
       // A guest's access is the owner's to switch off: no new shares with guests where they did.
       if (isGuest(target) && !guestsAllowedIn(db, page.workspaceId)) throw guestsOff();
-      expectSharingRole(req, () => directShareRole(db, page.id, input.userId));
+      const was = directShareRole(db, page.id, input.userId);
+      expectSharingRole(req, () => was);
+      assertMayGive(db, user.id, page, input.role, was);
       db.insert(pagePermissions)
         .values({ pageId: req.params.id, userId: input.userId, role: input.role, grantedBy: user.id })
         .onConflictDoUpdate({ target: [pagePermissions.pageId, pagePermissions.userId], set: { role: input.role, grantedBy: user.id } })
@@ -634,7 +665,9 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
       if (existing) {
         if (existing.disabled || !existing.emailVerified) throw new HttpError(404, "user_not_found", t("error.userNotFound"));
         requireTeamPageShareRecipient(db, page.workspaceId, existing);
-        expectSharingRole(req, () => directShareRole(db, page.id, existing.id));
+        const was = directShareRole(db, page.id, existing.id);
+        expectSharingRole(req, () => was);
+        assertMayGive(db, user.id, page, input.role, was);
         db.insert(pagePermissions)
           .values({ pageId: page.id, userId: existing.id, role: input.role, grantedBy: user.id })
           .onConflictDoUpdate({ target: [pagePermissions.pageId, pagePermissions.userId], set: { role: input.role, grantedBy: user.id } })
@@ -643,6 +676,7 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
         return { shared: true };
       }
       expectSharingRole(req, () => undefined);
+      assertMayGive(db, user.id, page, input.role);
       // One invitation per address and page: inviting again sends a new link.
       db.delete(invitations)
         .where(and(eq(invitations.pageId, page.id), eq(invitations.email, input.email), isNull(invitations.usedAt)))

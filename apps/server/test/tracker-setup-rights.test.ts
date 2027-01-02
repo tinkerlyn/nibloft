@@ -147,6 +147,27 @@ describe("sharing single projects", () => {
     expect(app.db.select().from(accessColumns).all()).toMatchObject([{ databaseId: web.opens }]);
   });
 
+  it("a tracker from before names who has a project already, and waits until that list was seen", async () => {
+    const setup = await setUp();
+    const { projects } = await databasesOf(setup);
+    const [project] = (await database(projects!)).rows;
+    const [item] = (await database(setup.opens)).rows;
+    const share = async (who: typeof cleo) => ok(await anna.put(`/api/pages/${project!.id}/shares`, { userId: await who.id(), role: "viewer" }));
+    await share(cleo);
+    usePartialDatabases();
+    const list = async () => ok(await anna.get(`${FEATURE}/setups/${setup.id}/access`)).access;
+    const goOnWith = async (seen?: string) => ok(await anna.post(`${FEATURE}/setups/${setup.id}/continue`, { ...(seen && { seen }) })).setup;
+    const first = await list();
+    expect(first.projects).toMatchObject([{ id: project!.id, people: [{ name: "Cleo", role: "viewer" }] }]);
+    expect((await goOnWith()).offers).toEqual(["sharing"]);
+    await share(await person("Dora"));
+    expect((await goOnWith(first.fingerprint)).offers).toEqual(["sharing"]);
+    notFound(await cleo.get(`/api/pages/${item!.id}`));
+    expect(app.db.select().from(accessColumns).all()).toEqual([]);
+    expect((await goOnWith((await list()).fingerprint)).offers).toEqual([]);
+    ok(await cleo.get(`/api/pages/${item!.id}`));
+  });
+
   it("a new one can share a project at once: its page shows its items, and nothing of the others", async () => {
     usePartialDatabases();
     const setup = await setUp();

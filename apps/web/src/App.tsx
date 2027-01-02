@@ -160,6 +160,8 @@ function useScreen(): ReactNode {
         <Routes key={authorizationGeneration()}>
           {/* Signed in while the login page was open: go where the visitor was headed (a consent page, a shared link). */}
           <Route path="/login" element={<Navigate to={returnAfterLogin(location.state)} replace />} />
+          {/* The same after an invitation was used: to the page it was for. */}
+          <Route path="/invite/:token" element={<Navigate to={returnAfterLogin(location.state)} replace />} />
           <Route path="/oauth/authorize" element={<OauthAuthorizePage />} />
           {/* The setup assistant takes the whole screen, without the sidebar. */}
           {user.role === "admin" && <Route path="/admin/setup" element={<SetupAssistantPage />} />}

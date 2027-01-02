@@ -12,6 +12,8 @@ export interface ToastInput {
   tone?: "info" | "error";
   /** A link of the app shown after the text ("Open"). */
   link?: { label: string; to: string; onClick?: (e: React.MouseEvent) => void };
+  /** Something to do about it, as a button after the text. */
+  action?: { label: string; run: () => void };
   /** Stays until `dismissToast`, for something that is going on. */
   lasts?: boolean;
 }
@@ -59,10 +61,10 @@ function ToastItem({ item }: { item: Toast }) {
   useEffect(() => {
     if (item.lasts) return;
     // A long text stays longer.
-    const time = Math.max(item.tone === "error" ? 7000 : 4500, item.text.length * 70);
+    const time = Math.max(item.action ? 10_000 : item.tone === "error" ? 7000 : 4500, item.text.length * 70);
     const timer = window.setTimeout(() => dismissToast(item.id), time);
     return () => window.clearTimeout(timer);
-  }, [item.id, item.tone, item.text, item.lasts]);
+  }, [item.id, item.tone, item.text, item.lasts, item.action]);
   return (
     <div
       className={`nt-pop-up pointer-events-auto flex max-w-md items-center gap-3 rounded-lg border px-3 py-2 text-sm shadow-lg ${
@@ -85,6 +87,18 @@ function ToastItem({ item }: { item: Toast }) {
         >
           {item.link.label}
         </Link>
+      )}
+      {item.action && (
+        <button
+          type="button"
+          onClick={() => {
+            dismissToast(item.id);
+            item.action!.run();
+          }}
+          className="shrink-0 font-medium text-blue-600 hover:underline touch:min-h-11 dark:text-blue-400"
+        >
+          {item.action.label}
+        </button>
       )}
       <button
         type="button"

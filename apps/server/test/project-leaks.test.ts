@@ -2845,6 +2845,8 @@ describe.each([
         "PUT /api/databases/:id/rows/:rowId/earlier-history": [`${at}/rows/${row}/earlier-history`, {}],
         "POST /api/databases/:id/templates": [`${at}/templates`, {}],
         "PUT /api/databases/:id/default-template": [`${at}/default-template`, { templateId: null }],
+        "GET /api/databases/:id/access-column": [`${at}/access-column`],
+        "PUT /api/databases/:id/access-column": [`${at}/access-column`, { propertyId: null }],
         "GET /api/databases/:id/presentation": [`${at}/presentation`],
         "PUT /api/databases/:id/presentation": [`${at}/presentation`, { baseVersion: 0, document: null }],
         "POST /api/databases/:id/presentation/preview": [`${at}/presentation/preview`, { document: { format: 1, layouts: [], properties: {} } }],
@@ -2966,8 +2968,8 @@ describe.each([
       const meaning = { numberBy: { relationPropertyId: project, keyPropertyId: numberBy.keyPropertyId } };
       ok(await client.O.put(`/api/databases/${made.id}/properties/${counted}/meaning`, meaning));
       for (const [route, [url, body]] of Object.entries(routes(made.id, row, property, counted))) {
-        // One that comes with the switch.
-        if (route.endsWith("/earlier-history")) usePartialDatabases();
+        // Those that come with the switch.
+        if (/\/(earlier-history|access-column)$/.test(route)) usePartialDatabases();
         const answer = await client.O.request(route.split(" ")[0]!, url.replace("/views/any", `/views/${made.views[0]!.id}`), body);
         usePartialDatabases(on);
         // The last view of a database can't be deleted; anything but "not found" will do.

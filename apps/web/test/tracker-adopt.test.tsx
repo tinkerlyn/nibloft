@@ -1,6 +1,7 @@
 // "Use existing databases" in the browser: what the dialog asks the server, what it shows of the answer, and what it starts.
 import { t } from "@nibloft/shared";
-import type { AdoptComparison, AdoptDraftInput, ProjectAccess } from "@nibloft/shared/tracker-adopt";
+import type { ProjectAccess } from "@nibloft/shared/project-sharing";
+import type { AdoptComparison, AdoptDraftInput } from "@nibloft/shared/tracker-adopt";
 import type { TrackerSetupInfo } from "@nibloft/shared/tracker-setup";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type ReactNode } from "react";
@@ -73,8 +74,10 @@ const setup = (more: Partial<TrackerSetupInfo> = {}): TrackerSetupInfo => ({
   ...more,
 });
 const access = (fingerprint: string, person: string): ProjectAccess => ({
-  projects: [{ id: "kiosk", title: "Kiosk", items: 3, people: [{ name: person, role: "viewer" }], groups: [], invitations: 0 }],
+  projects: [{ id: "kiosk", title: "Kiosk", items: 3, people: [{ name: person, role: "viewer" }], groups: [], invitations: [] }],
   columns: ["Name", "Status"],
+  options: [],
+  outside: 0,
   fingerprint,
 });
 
@@ -372,7 +375,7 @@ it("what a server can do only later is offered with the list, and done with the 
   await draw();
   expect(shown.textContent).toContain(`Cleo (${t("role.page.viewer")})`);
   // Nothing is added by then: the columns are all there.
-  expect(shown.textContent).toContain(t("adopt.shareColumnsOnly", { names: "Name, Status" }));
+  expect(shown.textContent).toContain(t("adopt.shareColumnsOnly", { names: "Name and Status" }));
   await press(t("trackerSetup.offerAccept"));
   expect(asked).toContainEqual([`POST ${ROUTE}/setups/s/continue`, { seen: "one" }]);
   expect(shown.textContent).toContain(t("adopt.shareChanged"));
