@@ -20,6 +20,7 @@ export type PersonalState = {
   savedSearches?: boolean;
   /** The frames hold every kind of notice (`notice`), and no `notification`. */
   notices?: boolean;
+  spaceFeatures?: boolean;
 };
 export type CommentHead = {
   page_id: string;
@@ -38,9 +39,9 @@ const outbox = { table: "sync_outbox" };
 export function* readPersonalState(tx: ReadTransaction): Task<PersonalState | undefined> {
   const [row] = yield* tx.all<{ session: string; cursor: string; limited: string }>("SELECT session, cursor, limited FROM personal_sync");
   if (row) {
-    const { fetchedAt, tasksTruncated, savedSearches, notices, ...cursor } = JSON.parse(row.cursor) as PersonalState["cursor"] &
-      Pick<PersonalState, "fetchedAt" | "tasksTruncated" | "savedSearches" | "notices">;
-    return { session: row.session, cursor, limited: JSON.parse(row.limited), fetchedAt, tasksTruncated, savedSearches, notices };
+    const { fetchedAt, tasksTruncated, savedSearches, notices, spaceFeatures, ...cursor } = JSON.parse(row.cursor) as PersonalState["cursor"] &
+      Pick<PersonalState, "fetchedAt" | "tasksTruncated" | "savedSearches" | "notices" | "spaceFeatures">;
+    return { session: row.session, cursor, limited: JSON.parse(row.limited), fetchedAt, tasksTruncated, savedSearches, notices, spaceFeatures };
   }
 }
 
@@ -80,6 +81,7 @@ export function* writePersonalBatch(
     state.tasksTruncated !== previous.tasksTruncated ||
     state.savedSearches !== previous.savedSearches ||
     state.notices !== previous.notices ||
+    state.spaceFeatures !== previous.spaceFeatures ||
     JSON.stringify(state.limited) !== JSON.stringify(previous.limited)
   ) {
     yield* tx.run(sync, "INSERT OR REPLACE INTO personal_sync VALUES (1, ?, ?, ?)", [
@@ -90,6 +92,7 @@ export function* writePersonalBatch(
         tasksTruncated: state.tasksTruncated,
         savedSearches: state.savedSearches,
         notices: state.notices,
+        spaceFeatures: state.spaceFeatures,
       }),
       JSON.stringify(state.limited),
     ]);

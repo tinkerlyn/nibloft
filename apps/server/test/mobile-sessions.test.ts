@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { MOBILE_CLIENT_ID } from "@nibloft/shared";
 import { purgeOldAuditEvents } from "../src/audit.js";
+import { featureCompatibility } from "../src/mobile/parity/features/inventory.js";
 import { createSession, purgeExpiredSessions } from "../src/auth/sessions.js";
 import { currentStep, totpCode } from "../src/auth/totp.js";
 import { hashToken, newToken } from "../src/auth/tokens.js";
@@ -700,6 +701,7 @@ describe("device principal and session revocation", () => {
       ...admittedSharing.map(({ key }) => key),
       ...admittedContent,
       ...spaceAdminInventory.filter(({ mode }) => mode === "Device").map(({ key }) => key),
+      ...featureCompatibility.keys(),
     ]);
     const routes = new Map(registeredRoutes.map((entry) => [`${entry.method} ${entry.url}`, entry]));
     expect(routes.size).toBeGreaterThan(200);

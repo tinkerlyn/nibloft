@@ -379,3 +379,26 @@ describe("sidebar model", () => {
     expect(sidebarUpdate(first, withStatus)?.order).toMatchObject({ ids: ["status"], start: 0, remove: 0 });
   });
 });
+
+describe("places of features", () => {
+  const other: SpaceFrame = { ...space, id: "o", name: "Other" };
+  const two: PageTree = { ...tree([node("doc", null)]), spaces: [{ space, roots: [node("doc", null)] }, { space: other, roots: [] }] };
+  const on = (id: string, feature = "product_management") => ({ supported: true, members: new Set(["s", "o"]), spaces: new Map([[id, { id, features: [{ id: feature, name: "" }] }]]) });
+  const ids = (more: Partial<SidebarOptions>) => buildSidebar({ ...options(two), ...more }).rows.flatMap(({ id }) => (/^(space|page|place):/.test(id) ? [id] : []));
+
+  it("stand first under the space where the feature is on", () => {
+    expect(ids({ features: on("s") })).toEqual(["space:s", "place:s/trackers", "page:doc", "space:o", "space:o:empty"]);
+    expect(ids({ features: on("o") })).toEqual(["space:s", "page:doc", "space:o", "place:o/trackers", "space:o:empty"]);
+    const row = buildSidebar({ ...options(two), features: on("s") }).rows.find(({ id }) => id.startsWith("place:"))!;
+    expect(row).toMatchObject({ kind: "destination", title: "Trackers", parentRow: "space:s", target: { type: "destination", id: "place:s/trackers" } });
+    // Nothing that is done to pages is offered for it.
+    expect(row.actions.map(({ id }) => id)).toEqual(["open", "newTab", "side"]);
+  });
+
+  it("aren't there where it is off, for a feature this app doesn't know, or in a folded space", () => {
+    const without = ids({});
+    expect(without.some((id) => id.startsWith("place:"))).toBe(false);
+    expect(ids({ features: on("s", "something_new") })).toEqual(without);
+    expect(ids({ features: on("s"), closed: new Set(["space:s"]) })).toEqual(["space:s", "space:o", "space:o:empty"]);
+  });
+});

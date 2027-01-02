@@ -15,6 +15,8 @@ Enable the routes under their `operations.spaceAdmin` discovery flags. Signed-in
 | GET | `/api/groups` | Device | `membership` or `sharing.grants` |
 | PUT | `/api/workspaces/:id/groups` | Device | `membership` |
 | DELETE | `/api/workspaces/:id/groups/:groupId` | Device | `membership` |
+| GET | `/api/workspaces/:id/features` | Device | `features` |
+| PATCH | `/api/workspaces/:id/features/:feature` | Device | `features` |
 | GET | `/api/onboarding` | Device | `tour` |
 | POST | `/api/onboarding/tour/done` | Device | `tour` |
 | GET, HEAD | `/api/setup` | Public | `bootstrap` |
@@ -27,6 +29,8 @@ Space creation takes `{ name }` and returns `{ workspace }`. Send `{ name?, icon
 A shared space owner with a device session can use `?email=…` on member lookup. It returns one `{ user: { id, name, email, avatarUrl } }` or `404 unknown_person`. Browser cookies and API tokens receive `401 unauthorized`. As in the browser picker, an active account qualifies if the picker directory shows it to the caller or if its exact address is verified. Guest accounts cannot become workspace members. The space lookup and `GET /api/users/lookup` share a limit of 20 exact-address lookups per minute per IP. The user lookup also counts requests from valid device sessions that are later refused by role checks.
 
 Send `{ userId, role }` or `{ groupId, role }` to set the corresponding grant. Group roles are viewer, commenter and editor. Supply `expectedRole` on grant changes or in a JSON body on grant deletion. Omit it to write against the current state, or pass null to expect no direct grant. A mismatch returns `409 sharing_role_conflict` with `currentRole`. Leaving removes your direct membership. Any remaining group access stays in effect.
+
+A space's owners read its features with `GET …/features` and switch one with `PATCH …/features/:feature`, `{ enabled?, values? }`; both answer `{ features }`, and anybody else gets the `404 not_found` of a space that doesn't exist. A switch says what it is to be, so sending it again changes nothing more: it takes no `Idempotency-Key` and leaves no receipt. Which features are on comes to every member with the personal stream ([`spaceFeatures`](../../personal/README.md)).
 
 ## Device writes
 

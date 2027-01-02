@@ -8,6 +8,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { s256 } from "../src/oauth.js";
 import { ADMIN, Client, makeApp, offerSpaceFeatures } from "./helpers.js";
 import { bearer, signInDevice, VERIFIER } from "./mobile-session-helpers.js";
+import { featureCompatibility } from "../src/mobile/parity/features/inventory.js";
 import { sharingCompatibility, sharingPublicRoutes } from "../src/mobile/parity/sharing/inventory.js";
 import { newSurfaceRoutes } from "./fixtures/mobile-surfaces.js";
 import { spaceAdminInventory } from "./mobile-space-admin-inventory.js";
@@ -190,6 +191,7 @@ it("checks device admission alongside the legacy compatibility table", async () 
   for (const key of sharingCompatibility.keys()) allowed.set(key, sharingPublicRoutes.has(key) ? "anonymous" : "device");
   for (const key of admittedContent) allowed.set(key, "device");
   for (const { key, mode } of spaceAdminInventory) if (mode === "Device") allowed.set(key, "device");
+  for (const key of featureCompatibility.keys()) allowed.set(key, "device");
   for (const [label, columns] of Object.entries(table)) {
     const expected = allowed.get(label) ?? (label.startsWith("HEAD ") ? "403" : "403:mobile_route_not_allowed");
     for (const credential of ["device", "deviceCookie"]) expect(columns.split(" "), label).toContain(`${credential}=${expected}`);

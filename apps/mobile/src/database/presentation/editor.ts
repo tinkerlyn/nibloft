@@ -40,6 +40,7 @@ import {
   type ViewSection,
 } from "../../reuse/presentation";
 import type { Translate } from "../../sidebar/model";
+import { featureOf } from "../../features/places";
 import { drawn } from "../page/contents";
 import { optionName } from "../schema/options";
 import type { Arrangement } from "./arrangement";
@@ -219,7 +220,10 @@ export const kindName = (kind: SingleKind, t: Translate) => t(KINDS[kind]);
 export function sectionTitle(section: ListedSection | null, t: Translate, databases: Names["databases"] = {}): string {
   if (!section) return t("arrange.more");
   if (isPropertiesSection(section)) return section.title || t("row.properties");
-  if (section.kind === "plugin") return section.title || (section as PluginSection).pluginId;
+  if (section.kind === "plugin") {
+    const feature = featureOf(section as PluginSection);
+    return section.title || (feature ? t(feature.title) : (section as PluginSection).pluginId);
+  }
   if (section.kind === "view") return section.title || databases[(section as ViewSection).databaseId] || t("arrange.view");
   return kindName(section.kind, t);
 }

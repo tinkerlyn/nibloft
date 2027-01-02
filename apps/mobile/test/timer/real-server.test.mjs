@@ -288,7 +288,7 @@ it("opts into the Timer stream and follows browser and iPad pause/resume across 
   const running = await f.setState(web.start({ ...web.initialState(), mode: "stopwatch" }, Date.now() - 3_000));
   let d = await f.open();
   await d.sync();
-  expect(f.stream[0]).toEqual({ includeTimer: true, includeSavedSearches: true, includeNotices: true });
+  expect(f.stream[0]).toEqual({ includeTimer: true, includeSavedSearches: true, includeNotices: true, includeSpaceFeatures: true });
   expect((await d.engine.personal.readFrames("timer"))[0].value.state).toEqual(running);
   const observed = d.timer.getSnapshot().sync.clock;
   expect(observed.serverMs).toBeLessThan(observed.wallMs - 6 * 3_600_000);

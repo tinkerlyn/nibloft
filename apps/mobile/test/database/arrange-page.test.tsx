@@ -1075,9 +1075,10 @@ it("completes a layout that was saved for the properties alone, as the web's edi
   expect(others!.tabs[0]!.main.map(({ kind }) => kind)).toEqual(["properties", "links", "text", "backlinks", "activity"]);
 });
 
-it("keeps what it can't draw as it is and says so, and all other layouts", async () => {
+it("keeps what it doesn't know as it is, and all other layouts, and lists what a feature or a plugin draws", async () => {
   const later = [
     { id: "items", kind: "view", title: "Items", folded: false, databaseId: "elsewhere", viewId: "view", within: "relation" },
+    { id: "progress", kind: "plugin", title: "", folded: false, pluginId: "product_management", name: "progress", fallback: "" },
     { id: "calls", kind: "plugin", title: "", folded: false, pluginId: "calls", name: "calls", fallback: "Calls" },
     { id: "someday", kind: "of-a-later-version", title: "", folded: false, anything: 1 },
   ];
@@ -1101,14 +1102,13 @@ it("keeps what it can't draw as it is and says so, and all other layouts", async
   // The item is a bug, and so is what is arranged first.
   expect(f.behind().slice(0, 3)).toEqual(["# Report", "steps", "kind"]);
   await f.open();
-  expect(f.outline().filter((line) => line.startsWith("#"))).toEqual(["# Report", "# items"]);
+  expect(f.outline().filter((line) => line.startsWith("#"))).toEqual(["# Report", "# items", "# progress", "# calls"]);
   expect(f.columns()).toEqual([
     ["Report", "text", "backlinks", "activity"],
-    ["items", "calls"],
+    ["items", "progress", "calls"],
   ]);
-  const line = f.inSheet().find(({ props }) => props.testID === "fixed:calls")!;
-  expect(line.props.accessibilityLabel).toBe(`${t("arrange.section")}, calls, ${t("mobileArrange.webOnly")}`);
-  expect(f.inSheet().some(({ props }) => props.testID === "handle:calls")).toBe(false);
+  for (const name of [t("trackerSetup.progress"), "calls"])
+    expect(f.inSheet().some(({ props }) => props.accessibilityLabel === `${t("arrange.section")}, ${name}`), name).toBe(true);
   await f.act("steps", "down");
   await f.press(`${t("arrange.layouts")}, bugs`);
   // One whose column is gone stays, and is said to be never used.

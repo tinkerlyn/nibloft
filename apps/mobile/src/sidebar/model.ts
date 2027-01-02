@@ -1,6 +1,8 @@
 import { pendingFileRows } from "../file/sidebar";
 import { writableParent } from "../file/create";
 import { lifecycleMenu } from "../page-actions/model";
+import { noFeatures, type Features } from "../features/context";
+import { placesIn } from "../features/places";
 import type { SearchLocator } from "../search/query";
 import { canReadShares } from "../sharing/model";
 import { MOBILE_COMMAND_REORDER_IDS_MAX } from "../reuse/contracts";
@@ -133,6 +135,8 @@ export type SidebarOptions = {
   rowTypes?: readonly string[];
   hidden?: readonly string[];
   shortcutOrder?: readonly ShortcutId[];
+  /** Those that are on in a space have their places under its name. */
+  features?: Features;
   importActions?: { spaces: ReadonlyMap<string, RowAction[]>; pages: ReadonlyMap<string, RowAction[]> };
 };
 
@@ -280,6 +284,10 @@ export function buildSidebar(options: SidebarOptions): SidebarModel {
       actions.push({ id: "spaceNew", title: t("page.new"), reason: options.commands ? undefined : t("mobileSidebar.commandUnavailable") });
     actions.push(...(options.importActions?.spaces.get(space.id) ?? []));
     if (!section(id, space.name, "person.2", { icon: displayIcon(space.icon), actions, workspaceId: space.id, drop: editable })) continue;
+    for (const place of placesIn(options.features ?? noFeatures, space.id)) {
+      const target: Target = { type: "destination", id: place.id };
+      append({ id: place.id, kind: "destination", title: t(place.title), symbol: place.symbol, target, parentRow: id, actions: navigationActions(t) });
+    }
     appendFiles(id, 0);
     if (roots.length) forest(roots, "space", id, editable);
     else if (!hasFiles(id)) append({ id: id + ":empty", kind: "empty", title: t("tree.empty"), parentRow: id });

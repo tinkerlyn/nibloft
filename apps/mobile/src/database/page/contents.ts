@@ -10,6 +10,7 @@ import {
   type PresentationSection,
   type ViewSection,
 } from "../../reuse/presentation";
+import type { PluginSection } from "../../features/places";
 import type { KnownTab } from "../presentation/lastTab";
 import type { SectionFolds } from "../presentation/folds";
 import type { RowSection } from "../rowSections";
@@ -23,7 +24,7 @@ import type { RowSection } from "../rowSections";
  * The kinds of sections that the page draws besides properties and links. A tab with nothing else isn't offered, and a section
  * of any other kind is skipped. A new kind gets its place here, in `ItemPart` and in `draw` of `DatabaseRowPage`.
  */
-export type DrawnKind = "text" | "comments" | "backlinks" | "files" | "activity" | "view";
+export type DrawnKind = "text" | "comments" | "backlinks" | "files" | "activity" | "view" | "plugin";
 
 /** The section that stands for all properties, on a page whose database has no arrangement. */
 export const ALL_PROPERTIES = "properties";
@@ -56,7 +57,9 @@ export type ItemPart =
   | { kind: "properties"; key: string; sections: RowSection[]; rest: boolean }
   | { kind: "links"; key: string }
   | { kind: "comments" | "backlinks" | "files" | "activity"; key: string; title: string; folded: boolean }
-  | { kind: "view"; key: string; section: ViewSection; folded: boolean };
+  | { kind: "view"; key: string; section: ViewSection; folded: boolean }
+  /** Of a feature of the space, or of a plugin. */
+  | { kind: "plugin"; key: string; section: PluginSection; folded: boolean };
 
 type ContentsInput = {
   layout: PresentationLayout;
@@ -66,7 +69,7 @@ type ContentsInput = {
   hidden: number;
   /** The section of links has something to show, or somebody may add to it. */
   links: boolean;
-  draws: (kind: DrawnKind) => boolean;
+  draws: (kind: DrawnKind, section: PresentationSection) => boolean;
   folds: SectionFolds;
   /** The section that had "More" and the hidden ones, while somebody edits: they stay where they are. */
   kept?: string;
@@ -75,14 +78,14 @@ type ContentsInput = {
 };
 
 /** Also those that "Customise page" lets somebody change here (`presentation/editor.ts`). */
-export const drawn: readonly string[] = ["text", "comments", "backlinks", "files", "activity", "view"] satisfies DrawnKind[];
+export const drawn: readonly string[] = ["text", "comments", "backlinks", "files", "activity", "view", "plugin"] satisfies DrawnKind[];
 
 export function itemContents({ layout, sections, hidden, links, draws, folds, kept, edited }: ContentsInput) {
   const lists = layoutSections(layout).filter(isPropertiesSection);
   const more = sections.some(({ key }) => key === "more");
   const has = (section: PresentationSection): boolean => {
     if (section.kind === "links") return links;
-    if (!isPropertiesSection(section)) return drawn.includes(section.kind) && draws(section.kind as DrawnKind);
+    if (!isPropertiesSection(section)) return drawn.includes(section.kind) && draws(section.kind as DrawnKind, section);
     return sections.some(({ key }) => key === section.id) || (more && section === lists.at(-1));
   };
   // The hidden ones alone don't keep a tab: they go to the last section on one that has something else.
@@ -109,6 +112,7 @@ export function itemContents({ layout, sections, hidden, links, draws, folds, ke
       const { id, title, folded: starts } = section as { id: string; title: string; folded: boolean };
       const isFolded = folds[id] ?? (starts || folded);
       if (section.kind === "view") return [{ kind: "view", key: id, section: section as ViewSection, folded: isFolded }];
+      if (section.kind === "plugin") return [{ kind: "plugin", key: id, section: section as PluginSection, folded: isFolded }];
       return [{ kind: section.kind as "comments" | "backlinks" | "files" | "activity", key: id, title, folded: isFolded }];
     });
   return { rest, shows, parts };

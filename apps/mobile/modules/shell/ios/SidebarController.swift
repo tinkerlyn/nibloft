@@ -320,7 +320,9 @@ private final class SidebarRowView: UIView, UITextFieldDelegate {
     let m = config.metrics
     let minimum = m["rowHeight"] ?? 44
     let section = row.kind == "section"
-    let page = row.kind == "page" || row.kind == "favorite" || row.kind == "empty"
+    // A feature's place stands under its space, in line with the pages.
+    let place = row.kind == "destination" && row.parentRow != nil
+    let page = row.kind == "page" || row.kind == "favorite" || row.kind == "empty" || place
     let inset = section || page ? 0 : m["inset"] ?? 0
     directionalLayoutMargins = NSDirectionalEdgeInsets(top: 0, leading: inset, bottom: 0, trailing: inset)
     body.spacing = m["gap"] ?? 0

@@ -29,6 +29,7 @@ vi.mock("react", async (original) => ({
   useCallback: (callback: unknown) => callback,
   useSyncExternalStore: (_subscribe: unknown, get: () => unknown) => get(),
   useLayoutEffect: () => undefined,
+  useContext: (context: { _currentValue: unknown }) => context._currentValue,
   useEffect: () => undefined,
 }));
 vi.mock("react-native", () => ({

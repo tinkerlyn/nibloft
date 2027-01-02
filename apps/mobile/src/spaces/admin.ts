@@ -42,6 +42,7 @@ export function spaceAdminCapabilities(operations: Operations | undefined) {
     readMembers: admin?.membership === true,
     writeMembers: admin?.membership === true && admin.writeReceipts === true && admin.expectedRoles === true,
     lookup: admin?.memberLookup === true,
+    features: admin?.features === true,
   };
 }
 

@@ -5753,6 +5753,13 @@ export const it: Catalogue = {
   "mobileAccount.unknownValue": "Impostato su un altro dispositivo. Questa versione non supporta quel valore.",
   "mobileAccount.updateNeeded": "Questo server deve essere aggiornato per sincronizzare le impostazioni.",
 
+  "mobileFeatures.trackersInBrowser": "Per ora i tracker si configurano e si collegano a GitHub nel browser.",
+  "mobileFeatures.noTracker": "Qui non c’è ancora nessun tracker. Per ora lo configuri nel browser.",
+  "mobileFeatures.progressNeedsConnection": "L’avanzamento comparirà qui appena ci sarà una connessione.",
+  "mobileFeatures.progressFailed": "Impossibile caricare l’avanzamento.",
+  "mobileFeatures.switchNeedsConnection": "Connettiti al server per attivare o disattivare una funzione.",
+  "mobileFeatures.loadFailed": "Impossibile caricare le funzioni di questo spazio.",
+  "mobileFeatures.settingsInBrowser": "Per ora le sue impostazioni sono nel browser.",
   "mobileSpaces.changed": "L’accesso o l’ordine degli spazi è cambiato. Controlla l’elenco attuale e riprova.",
   "mobileSpaces.checkOrder": "Controlla l’ordine attuale",
   "mobileSpaces.guest": "Ospite",

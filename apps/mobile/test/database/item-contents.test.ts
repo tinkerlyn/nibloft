@@ -22,7 +22,7 @@ function page(tabs: object[] | null, { values = {}, view = "all", links = true, 
   const absent = stored ? layoutSections(stored).filter((section) => !isPropertiesSection(section) && !sectionApplies(section, columns, values)) : [];
   const layout = itemLayout(stored, absent.map(({ id }) => id));
   const { sections, hidden } = rowSections({ document, layout: stored, folds, properties: columns, values, view });
-  return { layout, contents: itemContents({ layout, sections, hidden: hidden.length, links, draws: (kind) => draws.includes(kind), folds, kept, edited }) };
+  return { layout, contents: itemContents({ layout, sections, hidden: hidden.length, links, draws: (kind, section) => draws.includes(kind) && section.title !== "not here", folds, kept, edited }) };
 }
 /** What a part is, in a word or two. */
 const names = (parts: ItemPart[]) =>
@@ -56,6 +56,15 @@ describe("the tabs of an item's page", () => {
   it("skip a section of a kind this app can't draw without a trace", () => {
     const f = page([tab("a", [plain("something-new"), fields("Plan", ["kind", "budget", "steps", "who"]), plain("text"), plain("view", { databaseId: "x", viewId: "y" }), plain("comments")], [plain("activity")])]);
     expect(drawn(f, "a", { fills: false, wide: true })).toEqual([["Plan: kind budget steps who", "hidden"], ["comments"], []]);
+  });
+
+  it("have one for a section of a feature or a plugin alone, where somebody draws it or says who does", () => {
+    const section = { pluginId: "product_management", name: "progress", fallback: "" };
+    const tabs = (title: string) => [tab("a", [plain("text")]), tab("b", [plain("plugin", { ...section, title, folded: true })])];
+    const f = page(tabs(""), { draws: ["text", "plugin"] });
+    expect(offered(f)).toEqual(["a", "b"]);
+    expect(f.contents.parts(f.layout.tabs[1]!.main)).toEqual([{ kind: "plugin", key: "plugin", section: expect.objectContaining(section), folded: true }]);
+    expect(offered(page(tabs("not here"), { draws: ["text", "plugin"] }))).toEqual(["a"]);
   });
 
   it("don't have one for the hidden properties alone, which stand on another then", () => {

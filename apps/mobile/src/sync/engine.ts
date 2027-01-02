@@ -13,6 +13,7 @@ import { FilePageQueue } from "../file/queue";
 import { assertCoverImage, canRetryCoverPreparation, coverFailure, coverRetryDelay, coverRoom, deferCover, keepCoverDraft, latestCover, nextCoverRetry, uploadCoverDraft, type CoverPreparation, type StagedCover } from "../page-actions/covers";
 import { coverAssetLimit, type CoverImage } from "../connection/assets";
 import type { SearchFilters } from "../reuse/search";
+import { FeatureSpaces } from "../features/replica";
 import { SavedSearches } from "../library/savedSearches";
 import { LibraryLinkSync } from "../library/links";
 import type { PresentationDraft } from "../database/presentation/command";
@@ -252,6 +253,7 @@ export class SyncEngine {
   readonly discovery: DiscoveryReplica;
   readonly libraryLinks?: LibraryLinkSync;
   readonly savedSearches: SavedSearches;
+  readonly featureSpaces: FeatureSpaces;
   private readonly unsentSearch: UnsentSearch;
   private readonly policies?: DevicePolicies;
   private policyAlarm?: ReturnType<typeof setTimeout>;
@@ -287,6 +289,7 @@ export class SyncEngine {
       this.libraryLinks?.retry,
     );
     this.savedSearches = new SavedSearches(replica, services, this.personalDataAvailable, this.subscribeStatus);
+    this.featureSpaces = new FeatureSpaces(replica, services, this.personalDataAvailable, this.subscribeStatus);
     this.unsentSearch = new UnsentSearch(replica, () => !this.frozen);
     this.filePages = new FilePageQueue(replica, this.personalDataAvailable, this.now, () => this.policies?.invalidate(false));
     this.capture = new CaptureQueue(replica, () => !this.frozen, this.now);

@@ -208,6 +208,29 @@ export function trackerInfo(db: DbLike, userId: string, tracker: Tracker): Track
   };
 }
 
+/**
+ * The trackers of a space for its members, who can read all of it, with the databases that can be opened and nothing else of them.
+ * Without their columns, because a device asks for it at each sync.
+ */
+export function trackerLists(db: DbLike, workspaceId: string): { id: string; databases: Partial<Record<TrackerPart, string>> }[] {
+  const lines = db
+    .select({ id: trackers.id, part: trackerDatabases.part, databaseId: trackerDatabases.databaseId })
+    .from(trackers)
+    .leftJoin(trackerDatabases, eq(trackerDatabases.trackerId, trackers.id))
+    .where(eq(trackers.workspaceId, workspaceId))
+    .orderBy(trackers.createdAt, trackers.id)
+    .all();
+  const found = new Map<string, Partial<Record<TrackerPart, string>>>();
+  for (const { id, part, databaseId } of lines) {
+    const databases = found.get(id) ?? {};
+    found.set(id, databases);
+    if (!part || !databaseId) continue;
+    const chain = getChain(db, databaseId);
+    if (chain[0]?.workspaceId === workspaceId && !isTrashed(chain)) databases[part] = databaseId;
+  }
+  return [...found].map(([id, databases]) => ({ id, databases }));
+}
+
 /** What a database is for in its tracker, for its own settings. Of the others, only the name of the work items, for who can read them. */
 export function trackerDatabaseInfo(db: DbLike, userId: string, databaseId: string): TrackerDatabaseInfo | null {
   const { tracker, part } = trackerOf(db, databaseId) ?? {};

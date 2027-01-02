@@ -126,6 +126,7 @@ it("agrees with legacy discovery and revalidates changes to branding and instanc
           bootstrap: true,
           writeReceipts: true,
           expectedRoles: true,
+          features: true,
         },
         sharing: { grants: true, publicLinks: true, forms: true, writeReceipts: true, expectedRoles: true, emailLookup: true },
         sessions: { signIn: true, refresh: true, revoke: true, password: true },
@@ -166,6 +167,7 @@ it("agrees with legacy discovery and revalidates changes to branding and instanc
           timerLogReuseNotice: true,
           timerLogDestination: true,
           reminderBadge: true,
+          spaceFeatures: true,
         },
         contentAdmin: { history: true, templates: true, import: true, export: true },
         actions: {

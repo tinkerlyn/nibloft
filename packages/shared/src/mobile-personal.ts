@@ -12,7 +12,8 @@ import { mobileTimerPreferences, mobileTimerState, type MobileTimerPreferences, 
 export const MOBILE_PERSONAL_PAGE_MAX = 200;
 /** Of a person's notices, the latest that a device keeps: those that are open or put off, and those that are done. */
 export const DEVICE_NOTICES = { live: 300, done: 50 } as const;
-export const MOBILE_PERSONAL_FRAME_MAX = 16_301 + DEVICE_NOTICES.live + DEVICE_NOTICES.done;
+/** 1 of them is for the features of spaces. */
+export const MOBILE_PERSONAL_FRAME_MAX = 16_302 + DEVICE_NOTICES.live + DEVICE_NOTICES.done;
 export const MOBILE_PERSONAL_BASELINE_MAX = Math.ceil((MOBILE_PERSONAL_FRAME_MAX * 32 * 4) / 3);
 
 export const mobilePersonalCursor = z.strictObject({
@@ -26,14 +27,25 @@ const includeTimer = z.literal(true).optional();
 const includeSavedSearches = z.literal(true).optional();
 /** Sends every kind of notice as `notice`, and no `notification`. */
 const includeNotices = z.literal(true).optional();
+/** Sends which features are on in the person's spaces, as one frame `spaceFeatures`. */
+const includeSpaceFeatures = z.literal(true).optional();
 const reminderBadge = z.literal(true).optional();
-export const mobilePersonalSnapshot = z.strictObject({ cursor: mobilePersonalCursor.optional(), limit, includeTimer, includeSavedSearches, includeNotices, reminderBadge });
+export const mobilePersonalSnapshot = z.strictObject({
+  cursor: mobilePersonalCursor.optional(),
+  limit,
+  includeTimer,
+  includeSavedSearches,
+  includeNotices,
+  includeSpaceFeatures,
+  reminderBadge,
+});
 export const mobilePersonalChanges = z.strictObject({
   cursor: mobilePersonalCursor,
   limit,
   includeTimer,
   includeSavedSearches,
   includeNotices,
+  includeSpaceFeatures,
   reminderBadge,
   baseline: z
     .string()
@@ -114,7 +126,23 @@ export type MobilePersonalTimer = {
   target: MobileCommandTarget;
 };
 export type MobileSavedSearch = SavedSearch & { order: number; revision: string };
+
+/**
+ * A space where features are on, for its members. `trackers` are those of "Product management": only the ids of their databases,
+ * by what each is for. Names and icons are in the catalog.
+ */
+const featureSpace = z.object({
+  id: z.string().min(1).max(128),
+  /** `name`: what people know it by, in the language of the account. */
+  features: z.array(z.object({ id: z.string().min(1).max(64), name: z.string() })),
+  trackers: z.array(z.object({ id: z.string().min(1).max(128), databases: z.partialRecord(z.string(), z.string().min(1).max(128)) })).optional(),
+});
+export type MobileFeatureSpace = z.infer<typeof featureSpace>;
+/** There is one at most, and none for somebody in no space with a feature: why there is nothing is never said. */
+type SpaceFeaturesItem = { kind: "spaceFeatures"; id: "spaceFeatures"; pageId: null; value: { spaces: MobileFeatureSpace[] } };
+
 export type MobilePersonalItem =
+  | SpaceFeaturesItem
   | { kind: "savedSearch"; id: string; pageId: null; value: MobileSavedSearch }
   | (Item<"task", TaskEntry> & Editable & { assignees?: MobileTaskAssignees; order?: { updatedAt: number; position: number } })
   /** `laterUntil`, `databaseId`, `source` (as in `DeviceNoticePage`): with `includeNotices`, of a reminder that has them. */
@@ -231,6 +259,7 @@ const notice = z.looseObject({
 });
 
 const personalFrame = z.discriminatedUnion("kind", [
+  z.object({ ...frame, kind: z.literal("spaceFeatures"), id: z.literal("spaceFeatures"), pageId: z.null(), value: z.object({ spaces: z.array(featureSpace) }) }),
   z.object({ ...frame, kind: z.literal("notice"), value: notice }),
   z.object({
     ...frame,

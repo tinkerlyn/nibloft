@@ -5766,6 +5766,13 @@ export const de: Catalogue = {
   "mobileAccount.unknownValue": "Auf einem anderen Gerät eingestellt. Diese Version unterstützt den Wert nicht.",
   "mobileAccount.updateNeeded": "Dieser Server muss aktualisiert werden, damit Einstellungen synchronisiert werden können.",
 
+  "mobileFeatures.trackersInBrowser": "Tracker werden vorerst im Browser eingerichtet und mit GitHub verbunden.",
+  "mobileFeatures.noTracker": "Hier gibt es noch keinen Tracker. Vorerst richtest du ihn im Browser ein.",
+  "mobileFeatures.progressNeedsConnection": "Der Fortschritt erscheint hier, sobald eine Verbindung besteht.",
+  "mobileFeatures.progressFailed": "Der Fortschritt konnte nicht geladen werden.",
+  "mobileFeatures.switchNeedsConnection": "Verbinde dich mit dem Server, um eine Funktion ein- oder auszuschalten.",
+  "mobileFeatures.loadFailed": "Die Funktionen dieses Bereichs konnten nicht geladen werden.",
+  "mobileFeatures.settingsInBrowser": "Die Einstellungen dazu gibt es vorerst im Browser.",
   "mobileSpaces.changed": "Zugriff oder Reihenfolge haben sich geändert. Prüfe die aktuelle Liste und versuche es erneut.",
   "mobileSpaces.checkOrder": "Aktuelle Reihenfolge prüfen",
   "mobileSpaces.guest": "Gast",

@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
+import { featureCompatibility } from "../src/mobile/parity/features/inventory.js";
 import { devicePolicy, type RegisteredMobileScope } from "../src/mobile/access/registry.js";
 import { guestRefused } from "../src/guests.js";
 import { admittedAccountAdmin, inventory, supplementalInventory } from "./account-admin-inventory.js";
@@ -136,17 +137,19 @@ it("accounts for every registered route with a device owner or a legacy reason",
       online: "Yes",
       reason: "Account-scoped Library reads",
     }));
-    const spaceFeatureInventory = ["GET", "HEAD", "PATCH"].map((method) => ({
-      key: `${method} /api/workspaces/:id/features${method === "PATCH" ? "/:feature" : ""}`,
-      owner: "Outside device scope",
-      role: "Legacy route policy",
-      online: "—",
-      reason: "Features of a space are switched on in the browser",
-    }));
+    const spaceFeatureInventory = [
+      {
+        key: "HEAD /api/workspaces/:id/features",
+        owner: "Outside device scope",
+        role: "Legacy route policy",
+        online: "—",
+        reason: "A device reads the list with GET",
+      },
+    ];
     const featureInventory = app.spaceFeatures.all.flatMap(({ id, routes: own = [] }) =>
       own.flatMap(({ method, path: rest }) => (method === "GET" ? ["GET", "HEAD"] : [method]).map((m) => `${m} /api/features/${id}${rest}`)),
     );
-    for (const key of new Set(featureInventory))
+    for (const key of new Set(featureInventory.filter((route) => !featureCompatibility.has(route))))
       spaceFeatureInventory.push({
         key,
         owner: "Outside device scope",
@@ -176,7 +179,10 @@ it("accounts for every registered route with a device owner or a legacy reason",
       const entry = app.mobileScopes.get(key);
       const account = exact.get(key) ?? anyMethod.get(url);
       const other = supplemental.get(key);
-      if (admittedContent.has(key)) {
+      if (featureCompatibility.has(key)) {
+        expect(other ?? account, key).toBeUndefined();
+        expect(devicePolicy(entry), key).toMatchObject({ kind: "account", target: "self", methods: ["GET"], minimum: "viewer" });
+      } else if (admittedContent.has(key)) {
         expect(account, key).toBeUndefined();
         expect(devicePolicy(entry), key).toBeDefined();
       } else if (spaceAdmin.has(key)) {

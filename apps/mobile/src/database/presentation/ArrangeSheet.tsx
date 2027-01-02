@@ -5,6 +5,7 @@ import { useAccountPresentation } from "../../account/preferences/AccountProvide
 import { Choices } from "../../account/preferences/SettingsUI";
 import { Sheet } from "../../design/Sheet";
 import { breakpoints, colors, space } from "../../design/tokens";
+import { featureOf } from "../../features/places";
 import type { DatabaseProperty, RelatedRow } from "../../reuse/database";
 import {
   addLayout,
@@ -55,6 +56,7 @@ import {
   type ShowWhen,
   type SingleKind,
   type Step,
+  type PluginSection,
   type ViewSection,
 } from "../../reuse/presentation";
 import type { MessageKey } from "../../reuse/i18n";
@@ -878,6 +880,7 @@ function SectionDetails({
         </SettingsGroup>
       )}
       {section.kind === "view" && view(section as ViewSection)}
+      {section.kind === "plugin" && !featureOf(section as PluginSection) && <Note>{t("arrange.pluginHelp", { name: (section as PluginSection).pluginId })}</Note>}
       {place}
       {steps}
       {condition}

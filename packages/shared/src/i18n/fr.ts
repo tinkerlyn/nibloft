@@ -5764,6 +5764,13 @@ export const fr: Messages = {
   "mobileAccount.unknownValue": "Réglé sur un autre appareil. Cette version ne prend pas en charge cette valeur.",
   "mobileAccount.updateNeeded": "Ce serveur doit être mis à jour pour synchroniser les réglages.",
 
+  "mobileFeatures.trackersInBrowser": "Pour l’instant, les suivis se créent et se relient à GitHub dans le navigateur.",
+  "mobileFeatures.noTracker": "Il n’y a pas encore de suivi ici. Pour l’instant, vous en créez un dans le navigateur.",
+  "mobileFeatures.progressNeedsConnection": "L’avancement s’affichera ici dès qu’il y aura une connexion.",
+  "mobileFeatures.progressFailed": "Impossible de charger l’avancement.",
+  "mobileFeatures.switchNeedsConnection": "Connectez-vous au serveur pour activer ou désactiver une fonction.",
+  "mobileFeatures.loadFailed": "Impossible de charger les fonctions de cet espace.",
+  "mobileFeatures.settingsInBrowser": "Pour l’instant, ses paramètres se trouvent dans le navigateur.",
   "mobileSpaces.changed": "L’accès ou l’ordre des espaces a changé. Vérifiez la liste actuelle et réessayez.",
   "mobileSpaces.checkOrder": "Vérifier l’ordre actuel",
   "mobileSpaces.guest": "Invité",

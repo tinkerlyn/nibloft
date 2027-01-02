@@ -14,6 +14,7 @@ export const mobileArea: MobileArea = {
         bootstrap: deviceBootstrapAvailable(app.config) && deviceNeedsSetup(app.db) && browserNeedsSetup(app.db),
         writeReceipts: true,
         expectedRoles: true,
+        features: true,
       },
     },
   }),

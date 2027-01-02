@@ -60,7 +60,7 @@ it("enforces guest and non-owner restrictions before a write", async () => {
 });
 
 it("requires the server's discovery flags for native writes and expected roles", () => {
-  expect(spaceAdminCapabilities(undefined)).toEqual({ spaces: false, readMembers: false, writeMembers: false, lookup: false });
+  expect(spaceAdminCapabilities(undefined)).toEqual({ spaces: false, readMembers: false, writeMembers: false, lookup: false, features: false });
   expect(spaceAdminCapabilities({ spaceAdmin: { ...operations.spaceAdmin, expectedRoles: false } })).toMatchObject({
     spaces: true,
     readMembers: true,

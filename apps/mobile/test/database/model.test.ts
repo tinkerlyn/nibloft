@@ -84,6 +84,37 @@ it("recomputes the related rows affected by a local edit across followed databas
   expect(view.lastWork.evaluatedRows).toBe(4);
 });
 
+it("tells of changed items of one database, once the server has them, and not of their titles and texts", async () => {
+  const frames = dataset(2, 5);
+  const server = fakeProjection(frames);
+  const { model } = await open(server.transport);
+  await follow(model);
+  const [own, other] = [vi.fn(), vi.fn()];
+  const stops = [model.subscribeItems(selection.databaseId, own), model.subscribeItems("another", other)];
+  await model.setCells(selection, "row-0", { amount: 900 });
+  expect(own).not.toHaveBeenCalled();
+  const changed = frames.find((frame) => frame.type === "row")!;
+  server.nextFrames([{ ...changed, row: { ...changed.row, values: { ...changed.row.values, amount: 900 } } }]);
+  expect(await model.refresh(selection)).toBe("current");
+  expect(own).toHaveBeenCalledTimes(1);
+  // Somebody types in the title or the text of an item: with each save, the server sends its row again.
+  const value = { ...changed.row, values: { ...changed.row.values, amount: 900 } };
+  for (const typed of [{ title: "Typed" }, { title: "Typed", updatedAt: "2026-04-01T00:00:00.000Z" }]) {
+    server.nextFrames([{ ...changed, row: { ...value, ...typed } }]);
+    expect(await model.refresh(selection)).toBe("current");
+  }
+  expect(own).toHaveBeenCalledTimes(1);
+  // Another category for an option counts, and so does an item that goes.
+  server.nextFrames([{ ...frames.find((frame) => frame.type === "schema")!, role: "editor" }]);
+  expect(await model.refresh(selection)).toBe("current");
+  expect(own).toHaveBeenCalledTimes(2);
+  server.next([{ op: "remove", key: mobileDatabaseFrameKey(frames.findLast((frame) => frame.type === "row")!) }]);
+  expect(await model.refresh(selection)).toBe("current");
+  expect(own).toHaveBeenCalledTimes(3);
+  expect(other).not.toHaveBeenCalled();
+  for (const stop of stops) stop();
+});
+
 it("notifies source rows when their related row changes in a delta", async () => {
   const frames = dataset(1, 5);
   const related = frames.find((frame) => frame.type === "relatedRow")!;

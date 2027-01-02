@@ -8,6 +8,7 @@ import { Sheet } from "../../src/design/Sheet";
 import { SpaceIdentityForm } from "../../src/spaces/SpaceIdentityForm";
 import { IconPickerAnchor } from "../../src/icons/IconPicker";
 import { YourStorage } from "../../src/policy/YourStorage";
+import { FeatureSettings } from "../../src/features/FeatureSettings";
 import type { GrantDraft } from "../../src/spaces/GrantForm";
 import {
   openNotificationTarget,
@@ -159,6 +160,7 @@ function serverProfile(advertised: boolean): ServerProfile {
             tour: true,
             writeReceipts: true,
             expectedRoles: true,
+            features: true,
           },
         }),
       },
@@ -236,6 +238,7 @@ function render(overrides: Partial<Props> = {}) {
     type: (type: string) => tree.find((node) => node.type === type)?.props,
     picker: () => tree.find((node) => node.type === IconPickerAnchor)?.props as unknown as Parameters<typeof IconPickerAnchor>[0] | undefined,
     storage: () => tree.find((node) => node.type === YourStorage)?.props as unknown as Parameters<typeof YourStorage>[0] | undefined,
+    features: () => tree.find((node) => node.type === FeatureSettings)?.props as unknown as Parameters<typeof FeatureSettings>[0] | undefined,
     control: (label: string) => tree.find(({ props }) => props.label === label || props.accessibilityLabel === label)?.props,
     text: (value: string) => tree.some(({ props }) => props.children === value),
   };
@@ -272,6 +275,16 @@ it("shows the person's own storage for the selected space only, never to guests 
   expect(render({ guest: true }).storage()).toBeUndefined();
   state.clear();
   expect(render({ initialSpace: undefined }).storage()).toBeUndefined();
+});
+
+it("has the features of a space for its owners only, from a server that lets a device switch them", () => {
+  expect(render().features()).toMatchObject({ spaceId: "team", online: true });
+  const server = serverProfile(true);
+  delete server.descriptor.operations.spaceAdmin!.features;
+  expect(render({ server }).features()).toBeUndefined();
+  expect(render({ guest: true }).features()).toBeUndefined();
+  render().type("Choices")!.onChange("other");
+  expect(render().features()).toBeUndefined();
 });
 
 it("keeps personal creation as the default and requires an explicit eligible team destination", () => {

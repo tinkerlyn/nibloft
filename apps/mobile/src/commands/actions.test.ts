@@ -1,5 +1,6 @@
 import { appPalette, documentPalette, splitPalette, surfacePalette, t, type PageRole } from "../reuse/palette";
 import { describe, expect, it } from "vitest";
+import { noFeatures } from "../features/context";
 import { availableCommands, nativeCommands, paletteSupport, visiblePageAction, type WorkspaceActions } from "./actions";
 
 const ids = <T extends { id: string; when?: () => boolean }>(actions: readonly T[]) => actions.filter(({ when }) => when?.() ?? true).map(({ id }) => id);
@@ -24,6 +25,7 @@ const inputs = (role: PageRole = "full"): WorkspaceActions => ({
   canBack: false,
   canForward: true,
   split: { canOpen: true, shown: false },
+  features: noFeatures,
 });
 
 describe("workspace command availability", () => {
@@ -135,4 +137,17 @@ describe("workspace command availability", () => {
     expect(ids(actions)).toContain("tab:new");
     expect(nativeCommands(actions)).toContainEqual(expect.objectContaining({ id: "command:tab:new", input: "t" }));
   });
+});
+
+it("goes to the places of features in the spaces where they are on, and to no others", () => {
+  const places = (spaces: string[]) => {
+    const on = { features: [{ id: "product_management", name: "" }], trackers: [] };
+    const features = { supported: true, members: new Set(["my", "shared"]), spaces: new Map(spaces.map((id) => [id, { id, ...on }])) };
+    const none = { duplicate: false, trash: false, favorite: false, trashSupported: false, tasksSupported: false, allowDiscovery: false };
+    const supports = paletteSupport({ ...none, sharing: false, comments: false, move: false, editable: false, creatable: [], theme: false, language: false });
+    return availableCommands(t, { ...inputs(), features }, supports).flatMap(({ id, title }) => (id.includes("place") ? [[id, title()]] : []));
+  };
+  expect(places(["shared"])).toEqual([["go:place:shared/trackers", "Go to: Trackers · Study"]]);
+  expect(places(["shared", "my"])).toHaveLength(2);
+  expect(places([])).toEqual([]);
 });

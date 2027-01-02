@@ -8,6 +8,7 @@ import { NativeShellSymbol } from "../../modules/shell";
 import { SettingsList, SettingsRow, SettingsSection } from "../design/SettingsList";
 import { Sheet } from "../design/Sheet";
 import { colors, hitTarget, space as spacing } from "../design/tokens";
+import { FeatureSettings } from "../features/FeatureSettings";
 import type { NavigationGuard } from "../notifications/navigation";
 import { dateTimeFormat, intlLocale, type MessageKey } from "../reuse/i18n";
 import { useDestructiveConfirmation } from "../security/SecurityUI";
@@ -496,6 +497,9 @@ function AccountSpaceSettingsSheet({
               />
             ) : (
               <SettingsText kind="detail">{t("mobileSpaces.membersUnavailable")}</SettingsText>
+            )}
+            {management.rename && admin.features && engine && (
+              <FeatureSettings key={selectedSpace.id} identity={identity} spaceId={selectedSpace.id} engine={engine} online={online} />
             )}
             {management.delete && admin.spaces && (
               <SettingsSection scheme={scheme} footer={t("mobileSpaces.deleteHelp")}>

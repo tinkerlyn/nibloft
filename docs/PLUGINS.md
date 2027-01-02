@@ -358,7 +358,24 @@ featureWidgets.push({ feature: "product_management", name: "week", part: code(()
 - *A part in the settings of a space* is not in these lists: `PARTS`, above.
 - *Tests.* `apps/web/test/featurePlaces.test.tsx` and `space-features.test.tsx` do each kind with a feature that exists only there.
 
-The iPad app has none of these places yet.
+#### Places in the iPad app
+
+The iPad app has `featurePlaces` and `featureSections` with the same shape, in
+[`apps/mobile/src/features/places.ts`](../apps/mobile/src/features/places.ts): a row under the space in the sidebar, a command
+in the palette, tabs and panes, and the section in the page of an item. It has no marks on cards, no groups in Tasks and no widgets
+on Home yet: add the list to that file with the first feature that has one there.
+
+- *Which are on* comes with the sync (`operations.personal.spaceFeatures`, one frame `spaceFeatures` of the personal stream), so the
+  places are there offline and go with the next sync after the switch, without a restart. `isOn` in `context.ts` is the one
+  question. A feature never asks the server by itself whether it is on.
+- *A feature's routes* are closed to devices until they are named in `apps/server/src/mobile/parity/features/inventory.ts`. Ask them
+  only for what somebody looks at, never in a sync, and say so when there is no connection.
+- *The settings of a space* have the switch of each feature for its owners (`FeatureSettings.tsx`). Switching needs a connection.
+  The settings of a feature and what is in `PARTS` are in the browser: the iPad says so in the sentence of `inBrowser`, with a
+  button that opens them. A feature that gets screens of its own there goes below its switch and out of `inBrowser`.
+- *An older server* doesn't say which are on. Then there are no places, no switch and no sections of features, and nothing is asked.
+- *A section of a plugin* shows its name, the layout's `fallback` sentence and a button that opens the page in the browser. The app
+  never loads a plugin's code.
 
 ### What a feature does by itself
 
@@ -642,8 +659,9 @@ nibloft.registerPageSection("issues", {
 
 It is drawn where the plugin is on and allowed by the policy of who owns the space; elsewhere the layout's `fallback` sentence
 stands there. `title` is asked only where the section is drawn: elsewhere the heading is the layout's title or your plugin's id, and
-so it is when `title` fails. Public pages and row templates never have it, and neither does the iPad app. This is the only place
-of the app a plugin shares with [features for spaces](#places-in-the-web-app).
+so it is when `title` fails. Public pages and row templates never have it. The iPad app shows its heading with the
+`fallback` sentence and opens the page in the browser. This is the only place of the app a plugin shares with
+[features for spaces](#places-in-the-web-app).
 
 ### Database column types
 
