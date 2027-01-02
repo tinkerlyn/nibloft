@@ -1,5 +1,5 @@
 import { useContext, useEffect, useMemo, useRef, useState } from "react";
-import { ChevronDown, ChevronRight, Plus, Trash2 } from "lucide-react";
+import { ChevronDown, ChevronRight, Plus } from "lucide-react";
 import { isLost } from "../lib/busy-read";
 import { ReadState } from "./ReadState";
 import {
@@ -36,7 +36,7 @@ import {
   type PropertyType,
   type ViewColumn,
 } from "@nibloft/shared";
-import { ColumnMenu } from "../components/LateDialogs";
+import { ColumnMenu, SelectionBar } from "../components/LateDialogs";
 import { PropertyIcon } from "./icons";
 import { Popover } from "./Popover";
 import { formatCalc, numberFormatOf, typeLabel } from "./format";
@@ -63,10 +63,11 @@ import { RowMenu } from "./RowMenu";
 import type { MenuAnchor } from "../components/PageMenu";
 import { countGroupRows, limitGroups, ShowMoreRows, useShownRows } from "./progressive";
 import { useFoldedRows } from "./subItems";
-import { cantRestore, CellLimitsContext, inProject, mayChange, mayMakeRows, placed, projectOf } from "./rowRights";
+import { CellLimitsContext, inProject, mayChange, mayMakeRows, placed, projectOf } from "./rowRights";
 import { BlockersContext, blockersOf } from "./blocked";
 import { GroupDropLine, GroupGrip, saveGroupOrder, useGroupDrag } from "./grouping";
 
+import { useRowSelection, type Spot } from "./selection";
 import { orderSteps, saySorted, scrollWhileDragging, sortedBy, SortedNote, type OrderSteps } from "./ordering";
 
 const rowPage = (row: DatabaseRow) => `/page/${row.id}`;
@@ -211,7 +212,6 @@ export function TableView({
   const columns = useMemo(() => orderedColumns(data.properties, view?.config.columns), [data.properties, view?.config.columns]);
   const visible = useMemo(() => columns.filter((c) => !c.col.hidden), [columns]);
   const hidden = columns.filter((c) => c.col.hidden);
-  const [selected, setSelected] = useState<Set<string>>(new Set());
   const [menu, setMenu] = useState<{ propId: string; anchor: HTMLElement } | null>(null);
   const [adding, setAdding] = useState<HTMLElement | null>(null);
   const pluginTypes = usePluginPropertyTypes(useContext(DatabasePluginWorkspace), data.id);
@@ -246,6 +246,20 @@ export function TableView({
       }),
     [tree, limit, data.properties, data.rows, folded],
   );
+
+  const foldedGroups = [...collapsed].join("\n");
+  /** The rows that can be selected, in the order they are shown, also those further down; not those folded away or there only for others. */
+  const spots = useMemo((): Spot[] => {
+    const folded = new Set(foldedGroups.split("\n"));
+    const can = ({ id }: DatabaseRow) => changeable.has(id);
+    // The cards of a phone are in no tree, and their groups don't fold.
+    if (groups) return groups.flatMap((g) => (!mobile && foldedGroups && folded.has(g.key) ? [] : g.rows.filter(can).map(({ id }) => ({ id, group: g.key }))));
+    return (tree && !mobile ? tree.flatMap(({ row, context }) => (context ? [] : [row])) : rows).filter(can).map(({ id }) => ({ id }));
+  }, [groups, tree, rows, changeable, foldedGroups, mobile]);
+  // One that is only there for its sub-items is selected by hand.
+  const shownRows = useMemo(() => (tree?.some(({ context }) => context) ? [...new Set([...rows, ...tree.map(({ row }) => row)])] : rows), [tree, rows]);
+  const selection = useRowSelection(`${data.id}|${view?.id}`, shownRows, (row) => changeable.has(row.id), () => spots);
+  const selected = selection.ids;
 
   /** The rows a menu acts on: the selection when the row is part of it, else the row alone. */
   const menuRows = (rowId: string) => (selected.has(rowId) && selected.size > 1 ? data.rows.filter((r) => selected.has(r.id)) : data.rows.filter((r) => r.id === rowId));
@@ -364,8 +378,7 @@ export function TableView({
     actions!.updateProperty.mutateAsync({ propId: prop.id, ...changeOf(prop, { ...prop.config, options: change(prop.config.options ?? []) }) });
 
   const menuProp = menu && data.properties.find((p) => p.id === menu.propId);
-  const selectable = rows.filter((r) => changeable.has(r.id));
-  const allSelected = selectable.length > 0 && selectable.every((r) => selected.has(r.id));
+  const allSelected = spots.length > 0 && spots.every(({ id }) => selected.has(id));
   const gutter = gutterClass(changesRows);
 
   const inTopHalf = (e: React.DragEvent) => {
@@ -376,13 +389,8 @@ export function TableView({
   on.current = {
     openMenu: openRowMenu,
     addBelow: addRowBelow,
-    toggleSelected: (rowId) =>
-      setSelected((s) => {
-        const n = new Set(s);
-        if (n.has(rowId)) n.delete(rowId);
-        else n.add(rowId);
-        return n;
-      }),
+    pick: (id, group, range) => selection.pick({ id, group }, range),
+    clearSelection: selection.clear,
     toggleFold,
     drag: (rowId, group, handle) => {
       rowDrag.current = rowId ? { rowId, group } : null;
@@ -473,6 +481,8 @@ export function TableView({
             </div>
           );
 
+  const bar = actions && (selected.size > 0 || selection.held) && <SelectionBar data={data} actions={actions} selection={selection} rowHref={rowHref} onClose={selection.clear} />;
+
   if (mobile) {
     return (
       <RowCards
@@ -487,29 +497,15 @@ export function TableView({
         editable={editable}
         rowHref={rowHref}
         fileUrl={fileUrl}
+        selection={selection}
+        bar={bar}
       />
     );
   }
 
   return (
-    <div className="text-sm">
+    <div className="text-sm" data-selectable>
       {editable && groups && view && <SortedNote sorts={sorts} view={view} actions={actions} viewEditable={structure} />}
-      {changesRows && selected.size > 0 && (
-        <div className="mb-1 flex items-center gap-2 text-neutral-600 dark:text-neutral-300">
-          <span>{t("table.selected", { count: selected.size })}</span>
-          <button
-            onClick={() => {
-              const gone = cantRestore(data, data.rows.filter((r) => selected.has(r.id)));
-              if (!confirm(t(gone ? "table.confirmTrashForGood" : "table.confirmTrash", { count: selected.size }))) return;
-              actions!.deleteRows.mutate([...selected]);
-              setSelected(new Set());
-            }}
-            className="flex items-center gap-1 rounded px-2 py-0.5 text-red-600 hover:bg-red-50 dark:hover:bg-red-950"
-          >
-            <Trash2 size={14} /> {t("common.delete")}
-          </button>
-        </div>
-      )}
       {/* The rows' + and ⋮⋮ buttons sit in the left margin. */}
       <div className={`thin-scroll overflow-x-auto ${actions ? "-ml-12 pl-12" : ""} ${compact ? "" : "pb-2"}`}>
         <div role="grid" aria-label={data.title || t("common.database")} className="inline-block min-w-full align-top print:block">
@@ -521,9 +517,9 @@ export function TableView({
                   type="checkbox"
                   aria-label={t("table.selectAll")}
                   data-print-hide
-                  className="h-3.5 w-3.5 accent-blue-600 opacity-40 hover:opacity-100 checked:opacity-100"
+                  className="h-3.5 w-3.5 accent-blue-600 opacity-40 hover:opacity-100 focus-visible:opacity-100 checked:opacity-100"
                   checked={allSelected}
-                  onChange={() => setSelected(allSelected ? new Set() : new Set(selectable.map((r) => r.id)))}
+                  onChange={allSelected ? selection.clear : selection.all}
                 />
               )}
             </div>
@@ -649,6 +645,7 @@ export function TableView({
       <div className="px-2 pt-1 text-xs text-neutral-400">
         {rows.length !== data.rows.length ? t("table.countOf", { count: rows.length, total: data.rows.length }) : t("table.count", { count: rows.length })}
       </div>
+      {bar}
 
       {rowMenu && actions && menuRows(rowMenu.rowId).length > 0 && (
         <RowMenu
@@ -660,7 +657,7 @@ export function TableView({
           steps={stepsOf(rowMenu)}
           rowHref={rowHref}
           onClose={() => setRowMenu(null)}
-          onDone={() => setSelected(new Set())}
+          onDone={selection.clear}
           onSubItem={(rowId, parentId) => {
             if (tree && folded.has(parentId)) toggleFold(parentId);
             setNaming(rowId);

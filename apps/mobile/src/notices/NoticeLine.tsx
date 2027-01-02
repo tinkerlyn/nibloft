@@ -6,7 +6,7 @@ import { colors, hitTarget, optionChip, space, typography } from "../design/toke
 import { formatReminderDate, formatInboxInstant } from "../reminders/model";
 import { formatDate } from "../reuse/database";
 import { intlLocale } from "../reuse/i18n";
-import { COMMENT_REACTIONS, noticeSentence, noticeState, watchedNotice, type NoticeKind, type NoticeOption } from "../reuse/notices";
+import { COMMENT_REACTIONS, moreOfMany, noticeSentence, noticeState, watchedNotice, type NoticeKind, type NoticeOption } from "../reuse/notices";
 import type { InboxGroup } from "./model";
 
 const SYMBOLS: Record<NoticeKind, string> = {
@@ -47,27 +47,33 @@ export function NoticeLine({ item, fresh, now, open }: { item: InboxGroup["items
   };
   const sentence = noticeSentence(notice, t, (day) => formatReminderDate(day, locale, dateOrder));
   const text = comment?.excerpt ?? excerpt;
-  const change = (before: string, after: string, shown: ReactNode = `${before} → ${after}`) => ({ spoken: `${before}, ${after}`, shown });
+  // Of several items only what all of them have now.
+  const change = (before: string | undefined, after: string, shown: ReactNode = before === undefined ? after : `${before} → ${after}`) => ({
+    spoken: before === undefined ? after : `${before}, ${after}`,
+    shown,
+  });
   const details: { spoken: string; shown: ReactNode }[] = [
     ...(views ? [t("notices.view", { count: views.length, names: views.map(({ name }) => name).join(", ") })] : []).map((said) => ({ spoken: said, shown: said })),
     ...(status
       ? [
           change(
-            named(status.before),
+            status.before === undefined ? undefined : named(status.before),
             named(status.after),
             <>
-              {chip(status.before)} → {chip(status.after)}
+              {status.before !== undefined && <>{chip(status.before)} → </>}
+              {chip(status.after)}
             </>,
           ),
         ]
       : []),
-    ...(due ? [change(date(due.before), date(due.after))] : []),
+    ...(due ? [change(due.before === undefined ? undefined : date(due.before), date(due.after))] : []),
     // That one was added oneself is what the sentence says.
     ...(assignees ? [...(kind === "assigned" ? [] : people("added")), ...people("removed")] : []).map((said) => ({ spoken: said, shown: said })),
     ...(reactions?.signs.map(({ sign, names }) => ({
       spoken: t("comments.reactedWith", { reaction: t(`comments.reaction.${sign}`), names: names.join(", ") }),
       shown: `${COMMENT_REACTIONS[sign]} ${names.join(", ")}`,
     })) ?? []),
+    ...moreOfMany(notice, notice.page.kind, t).map((said) => ({ spoken: said, shown: said })),
   ];
   const later = noticeState(kind, notice, now).list === "later";
   const about = [

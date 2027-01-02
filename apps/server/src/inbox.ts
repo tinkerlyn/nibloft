@@ -139,7 +139,8 @@ function watchNotices(db: DbLike, userId: string, locale: Locale) {
       .where(and(eq(pages.id, rowId), eq(pages.kind, "row")))
       .get();
     const databaseId = row?.databaseId;
-    if (!databaseId) return [];
+    // Of many items at once: the page is their database.
+    if (!databaseId) return canRead.grants(rowId) === true ? columnsOfAll(rowId) : [];
     if (canRead.grants(databaseId) !== true) {
       const role = pageRolesForReaders(db, [userId], [rowId])(userId, rowId);
       return role ? narrowedToRow(db, userId, databaseId, rowId, role, { canRead }).properties : [];
@@ -229,6 +230,11 @@ function watchNotices(db: DbLike, userId: string, locale: Locale) {
       const found = columns.get(status!.column)?.config.options?.find((one) => one.id === id);
       return { name: found?.name ?? null, color: found?.color ?? "gray" };
     };
+    const { many } = content;
+    if (many) {
+      const after = many.varies ? {} : { ...(status && { status: { after: option(status.after) } }), ...(due && { due: { after: due.after } }) };
+      return { kind, actorName: by, automatic, many: { items: many.items, more: many.more }, ...(entered.length ? { views: entered } : {}), ...after };
+    }
     const named = (ids: string[]) => {
       const list = names(ids);
       return { names: list, others: ids.length - list.length };

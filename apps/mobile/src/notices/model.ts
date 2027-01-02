@@ -36,13 +36,13 @@ export const emptyInbox: Inbox = { items: [], limited: false, complete: true };
 /** Whether this version of the app knows what a notice is about. A newer server may send another kind: it is kept, and shown by the version that knows it. */
 export const knownKind = ({ value: { kind } }: NoticeFrame) => NOTICE_KINDS.includes(kind);
 
-const known = (option: NoticeOption | null): NoticeOption | null => option && { ...option, color: Object.hasOwn(optionChip, option.color) ? option.color : "gray" };
+const known = <T extends NoticeOption | null | undefined>(option: T): T => option && { ...option, color: Object.hasOwn(optionChip, option.color) ? option.color : "gray" };
 /** With the colours of options and the signs of reactions that this version knows. What is kept stays as it came. */
 function knownParts(notice: DeviceNotice): DeviceNotice {
   const { status, reactions } = notice;
   return {
     ...notice,
-    ...(status && { status: { before: known(status.before), after: known(status.after) } }),
+    ...(status && { status: { ...(status.before !== undefined && { before: known(status.before) }), after: known(status.after) } }),
     ...(reactions && { reactions: { ...reactions, signs: reactions.signs.filter(({ sign }) => Object.hasOwn(COMMENT_REACTIONS, sign)) } }),
   };
 }

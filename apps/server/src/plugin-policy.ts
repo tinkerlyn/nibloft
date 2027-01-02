@@ -95,6 +95,7 @@ const scopedPluginRoutes = new Map([
   ["/api/databases/:id/properties/:propId", ["PATCH", "DELETE"]],
   ["/api/databases/:id/rows", ["POST"]],
   ["/api/databases/:id/rows/:rowId", ["GET", "PATCH"]],
+  ["/api/databases/:id/rows/bulk", ["POST"]],
   ["/api/databases/:id/rows/delete", ["POST"]],
   ["/api/databases/:id/views", ["POST"]],
   ["/api/databases/:id/views/:viewId", ["PATCH", "DELETE"]],

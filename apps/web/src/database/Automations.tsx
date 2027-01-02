@@ -9,6 +9,10 @@ import { recurrenceText, ScheduleFields } from "../components/RecurrenceDialog";
 import { toastError } from "../components/Toasts";
 
 const automationsKey = (databaseId: string) => ["automations", databaseId] as const;
+export const automationsQuery = (databaseId: string) => ({
+  queryKey: automationsKey(databaseId),
+  queryFn: async () => (await api<{ automations: Automation[] }>(`/databases/${databaseId}/automations`)).automations,
+});
 
 /** Columns whose change can set an automation off: the ones people (or steps) fill in. */
 const watchable = (p: DatabaseProperty) => !COMPUTED_TYPES.includes(p.type);
@@ -25,10 +29,7 @@ function triggerText(trigger: AutomationTrigger, properties: DatabaseProperty[])
 /** The database's automations: what they watch, whether they are on, how their last run went. */
 export function AutomationsDialog({ data, onClose }: { data: DatabaseData; onClose: () => void }) {
   const qc = useQueryClient();
-  const list = useQuery({
-    queryKey: automationsKey(data.id),
-    queryFn: async () => (await api<{ automations: Automation[] }>(`/databases/${data.id}/automations`)).automations,
-  });
+  const list = useQuery(automationsQuery(data.id));
   const [editing, setEditing] = useState<Automation | "new" | null>(null);
   const refresh = () => qc.invalidateQueries({ queryKey: automationsKey(data.id) });
 

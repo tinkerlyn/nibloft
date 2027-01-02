@@ -103,8 +103,9 @@ export interface Notice {
   actorName: string | null;
   /** An automation or a schedule did it. */
   automatic: boolean;
-  status?: { before: NoticeOption | null; after: NoticeOption | null };
-  due?: { before: DateValue | null; after: DateValue | null };
+  /** `before` absent: of several items, each with its own. */
+  status?: { before?: NoticeOption | null; after: NoticeOption | null };
+  due?: { before?: DateValue | null; after: DateValue | null };
   /** Who was added as responsible and who isn't any more. `others`: how many of them the reader doesn't know. */
   assignees?: Record<"added" | "removed", { names: string[]; others: number }>;
   /** The latest of the comments it tells of, and how many there are. Of reactions: the reader's comment that has them. */
@@ -117,6 +118,11 @@ export interface Notice {
   views?: { id: string; name: string }[];
   /** Of an import: how many items were assigned to them, or came into the view. Two or more, and the page is then the database. */
   items?: number;
+  /**
+   * Several items were changed at once: how many of them it says so of, and how many others were changed that they watch. The page
+   * is the database, or for somebody who has only a part of it the first of the items.
+   */
+  many?: { items: number; more: number };
   /** The line of a mention in a page, or of a reminder. */
   excerpt?: string;
   /** A reminder: the date it is about. */
@@ -129,7 +135,16 @@ type Translate = (key: MessageKey, params?: Record<string, string | number>) => 
 
 /** What happened, in a sentence. `formatted`: how the reader's language writes the date of a reminder. */
 export function noticeSentence(
-  { kind, actorName: name, comment, reactions, date, items, text }: Pick<Notice, "kind" | "actorName" | "comment" | "reactions" | "date" | "items" | "text">,
+  {
+    kind,
+    actorName: name,
+    comment,
+    reactions,
+    date,
+    items,
+    many,
+    text,
+  }: Pick<Notice, "kind" | "actorName" | "comment" | "reactions" | "date" | "items" | "many" | "text">,
   t: Translate,
   formatted: (date: string) => string,
 ): string {
@@ -143,10 +158,23 @@ export function noticeSentence(
     const what = kind === "entered" ? "importedView" : "imported";
     return name ? t(`notices.by.${what}`, { name, count: items }) : t(`notices.no.${what}`, { count: items });
   }
+  if (many && isKindOfMany(kind)) {
+    const params = { count: many.items };
+    return name ? t(`notices.by.many.${kind}`, { name, ...params }) : t(`notices.no.many.${kind}`, params);
+  }
   if (reactions && reactions.people > 1) return t("notices.peopleReacted", { count: reactions.people });
   const count = comment?.count ?? 1;
   return name ? t(`notices.by.${kind}`, { name, count }) : t(`notices.no.${kind}`, { count });
 }
+
+const KINDS_OF_MANY = ["assigned", "entered", "status", "due", "assignee"] as const;
+const isKindOfMany = (kind: NoticeKind): kind is (typeof KINDS_OF_MANY)[number] => (KINDS_OF_MANY as readonly NoticeKind[]).includes(kind);
+
+/** What a notice of several items says besides: that the page it is under is one of them, and how many others were changed. */
+export const moreOfMany = ({ many }: Pick<Notice, "many">, page: "page" | "row" | "database", t: Translate): string[] => [
+  ...(many && page === "row" ? [t("notices.oneOfMany")] : []),
+  ...(many?.more ? [t("notices.moreOfMany", { count: many.more })] : []),
+];
 
 /** Those one is told of because one watches. */
 export const watchedNotice = (kind: NoticeKind) => kind === "added" || kind === "status" || kind === "due" || kind === "assignee" || kind === "comment";

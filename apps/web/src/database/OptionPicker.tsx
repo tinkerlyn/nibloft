@@ -52,6 +52,7 @@ export function OptionPicker({
   onChange,
   onOptions,
   row,
+  note,
 }: {
   prop: DatabaseProperty;
   selected: string[];
@@ -61,6 +62,8 @@ export function OptionPicker({
   onOptions?: ChangeOptions;
   /** Absent: all options are offered. */
   row?: OfferedRow;
+  /** Said beside an option. */
+  note?: (option: SelectOption) => string | null;
 }) {
   const [query, setQuery] = useState("");
   const all = orderedOptions(prop);
@@ -131,10 +134,11 @@ export function OptionPicker({
               <div key={g ?? "all"}>
                 {g && <p className="px-2 pb-0.5 pt-1.5 text-xs text-neutral-500">{statusGroupLabel(g)}</p>}
                 {list.map((o) => {
-                  const mark = offered.has(o.id) ? null : notOffered(o, row);
+                  const mark = offered.has(o.id) ? note?.(o) : notOffered(o, row);
                   return (
                     <button
                       key={o.id}
+                      type="button"
                       onClick={() => toggle(o.id)}
                       className="flex w-full items-center justify-between gap-2 rounded px-2 py-1 hover:bg-neutral-100 dark:hover:bg-neutral-800"
                     >

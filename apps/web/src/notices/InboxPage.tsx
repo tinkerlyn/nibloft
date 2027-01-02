@@ -26,6 +26,7 @@ import {
   intlLocale,
   laterChoices,
   NOTICE_LISTS,
+  moreOfMany,
   noticeSentence,
   t,
   watchedNotice,
@@ -76,14 +77,20 @@ function Chip({ option }: { option: NoticeOption | null }) {
   );
 }
 
-/** From one value to another. The arrow is read as nothing, so both are named in their order. */
-const Change = ({ before, after }: { before: ReactNode; after: ReactNode }) => (
+/** From one value to another. The arrow is read as nothing, so both are named in their order. Of several items only what all have now. */
+const Change = ({ before, after }: { before?: ReactNode; after: ReactNode }) => (
   <span className="flex min-w-0 flex-wrap items-center gap-1.5">
-    {before} <span aria-hidden>→</span> {after}
+    {before !== undefined && (
+      <>
+        {before} <span aria-hidden>→</span>{" "}
+      </>
+    )}
+    {after}
   </span>
 );
 
-function Details({ notice: { kind, views, status, due, assignees, comment, reactions, excerpt } }: { notice: Notice }) {
+function Details({ notice, page }: { notice: Notice; page: NoticeGroup["kind"] }) {
+  const { kind, views, status, due, assignees, comment, reactions, excerpt } = notice;
   const people = (key: "added" | "removed") => {
     const { names, others } = assignees![key];
     const all = [...names, ...(others ? [t("notices.others", { count: others })] : [])];
@@ -94,8 +101,8 @@ function Details({ notice: { kind, views, status, due, assignees, comment, react
   return (
     <>
       {views && <span className="block">{t("notices.view", { count: views.length, names: views.map(({ name }) => name).join(", ") })}</span>}
-      {status && <Change before={<Chip option={status.before} />} after={<Chip option={status.after} />} />}
-      {due && <Change before={due.before ? formatDate(due.before) : none} after={due.after ? formatDate(due.after) : none} />}
+      {status && <Change before={status.before === undefined ? undefined : <Chip option={status.before} />} after={<Chip option={status.after} />} />}
+      {due && <Change before={due.before === undefined ? undefined : due.before ? formatDate(due.before) : none} after={due.after ? formatDate(due.after) : none} />}
       {/* That one was added oneself is what the sentence says. */}
       {assignees && kind !== "assigned" && people("added")}
       {assignees && people("removed")}
@@ -111,12 +118,17 @@ function Details({ notice: { kind, views, status, due, assignees, comment, react
           ))}
         </span>
       )}
+      {moreOfMany(notice, page, t).map((line) => (
+        <span key={line} className="block">
+          {line}
+        </span>
+      ))}
       {text && <span className="line-clamp-2 break-words">{text}</span>}
     </>
   );
 }
 
-function NoticeLine({ notice, pageId, fresh }: { notice: Notice; pageId: string; fresh: boolean }) {
+function NoticeLine({ notice, pageId, page, fresh }: { notice: Notice; pageId: string; page: NoticeGroup["kind"]; fresh: boolean }) {
   const { kind, at, comment, automatic, laterUntil } = notice;
   const Icon = ICONS[kind];
   return (
@@ -131,7 +143,7 @@ function NoticeLine({ notice, pageId, fresh }: { notice: Notice; pageId: string;
             {noticeSentence(notice, t, formatMentionDate)}
             {fresh && <span className="ml-2 rounded-full bg-blue-600 px-1.5 text-[10px] leading-4 font-semibold text-white">{t("notices.unread")}</span>}
           </span>
-          <Details notice={notice} />
+          <Details notice={notice} page={page} />
           <span className="block text-xs text-neutral-500 dark:text-neutral-400">
             {[
               laterUntil ? t("notices.until", { when: time(laterUntil) }) : time(at),
@@ -232,7 +244,7 @@ function Group({
       </div>
       <ul className="divide-y divide-neutral-200 dark:divide-neutral-800">
         {notices.map((notice) => (
-          <NoticeLine key={notice.id} notice={notice} pageId={pageId} fresh={fresh.has(notice.id) || (list === "open" && notice.unread)} />
+          <NoticeLine key={notice.id} notice={notice} pageId={pageId} page={group.kind} fresh={fresh.has(notice.id) || (list === "open" && notice.unread)} />
         ))}
       </ul>
       {menu && (

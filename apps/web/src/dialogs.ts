@@ -16,6 +16,7 @@ export { AddLink, LinkItem } from "./database/LinkItem";
 export { AddPageLink } from "./database/PageLinkForms";
 export { AddWebLink, WebLinkName } from "./database/WebLinkForms";
 export { MoveCard } from "./database/MoveCard";
+export { SelectionBar } from "./database/SelectionBar";
 // Small parts of a database's settings: loaded ahead with the dialogs, so that they open without a connection too.
 export { default as NumberPer } from "./database/NumberPer";
 export { ColumnMenu } from "./database/PropertyMenu";

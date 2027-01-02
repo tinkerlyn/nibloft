@@ -597,6 +597,7 @@ export const matrix: Line[] = [
       "GET /api/databases/:id/rows/:rowId/people",
       "POST /api/databases/:id/rows/:rowId/duplicate",
       "POST /api/databases/:id/rows/:rowId/move",
+      "POST /api/databases/:id/rows/bulk",
       "POST /api/databases/:id/rows/delete",
     ],
   },

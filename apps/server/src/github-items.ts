@@ -16,8 +16,8 @@ import { rowsOfKeys, type RowOfKey } from "./key-lookup.js";
 import type { LinkProviders } from "./link-providers.js";
 import { assertUnlocked } from "./locks.js";
 import { databaseAccess, getWorkspaceRole, requirePageRole } from "./permissions.js";
-import { recordChanges } from "./row-changes.js";
-import { prepareRowEdit, requireRow, writeRowEdit } from "./row-creation.js";
+import { requireRow } from "./row-creation.js";
+import { prepareRowChange, writeRowChange } from "./row-edit.js";
 import { trackersIn, type ResolvedPart } from "./trackers.js";
 import { addKnownLink } from "./web-links.js";
 
@@ -249,8 +249,7 @@ export class Following {
     const status = taskColumns(place.items)?.status;
     const { page } = requireRow(tx, userId, databaseId, pageId, "editor");
     assertUnlocked(page);
-    const before = rowSnapshot(tx, databaseId, pageId);
-    if (!status || !before) return;
+    if (!status || !rowSnapshot(tx, databaseId, pageId)) return;
     const values = tx.select({ props: pages.props }).from(pages).where(eq(pages.id, pageId)).get()!.props ?? {};
     const options = offeredOptions(status, { properties, values: values as Record<string, never> });
     const target = options.find(({ id }) => id === to);
@@ -259,11 +258,9 @@ export class Following {
     const now = all.find(({ id }) => id === values[status.id]);
     if (!target || statusGroupOf(target) === "cancelled") return;
     if (now && placeIn(all, now.id) >= placeIn(all, target.id)) return;
-    const edit = prepareRowEdit(tx, userId, databaseId, pageId, { values: { [status.id]: target.id } }, true);
-    const change = newOperation("github", userId, { executor: { type: "github", id: this.connection.id } });
-    recordChanges(tx, change, () => writeRowEdit(tx, userId, databaseId, pageId, edit));
-    const after = rowSnapshot(tx, databaseId, pageId);
-    if (after) this.moved.push({ databaseId, rowId: pageId, before, after, operationId: change.operationId });
+    const prepared = prepareRowChange(tx, { userId, databaseId, rowId: pageId }, { values: { [status.id]: target.id } });
+    const moved = writeRowChange(tx, prepared, newOperation("github", userId, { executor: { type: "github", id: this.connection.id } }));
+    if (moved) this.moved.push(moved);
   }
 
   /**

@@ -21,7 +21,7 @@ import {
   type RowPlace,
 } from "@nibloft/shared";
 import { FeatureMarks } from "../components/FeatureParts";
-import { MoveCard } from "../components/LateDialogs";
+import { MoveCard, SelectionBar } from "../components/LateDialogs";
 import { featureOn } from "../lib/features";
 import { featureCardMarks, type CardProps } from "../lib/screens";
 import { DatabasePluginWorkspace } from "../plugins/resourceScope";
@@ -39,6 +39,7 @@ import { toldApart } from "./offers";
 import { useRelatedGroups } from "./relatedGroups";
 import type { MoveChoice } from "./MoveCard";
 import { DROP_ITEM, DropLine, dropSpot, markDrop, orderSteps, saySorted, scrollWhileDragging, sortedBy, SortedNote, stepByKey } from "./ordering";
+import { SelectBox, useRowSelection, type Spot } from "./selection";
 
 /** Cards shown at first in each column, and added each time it is scrolled to the bottom. */
 const CARDS_BATCH = 50;
@@ -55,14 +56,28 @@ function CardMarks(props: CardProps) {
 const touch = () => !!globalThis.window?.matchMedia?.("(pointer: coarse)").matches;
 
 /**
- * A card. The button with the places it can go to is only drawn once the pointer or the keyboard comes to the card: on a
- * board of thousands of them, all those buttons would hold up its opening.
+ * A card. The button with the places it can go to and the box that selects it are only drawn once the pointer or the keyboard
+ * comes to the card: on a board of thousands of them, all those buttons would hold up its opening.
  */
-export function BoardCard({ title, onMove, children, ...props }: ComponentProps<"article"> & { title: string; onMove?: (anchor: HTMLElement) => void }) {
+export function BoardCard({
+  title,
+  onMove,
+  select,
+  children,
+  ...props
+}: Omit<ComponentProps<"article">, "onSelect"> & { title: string; onMove?: (anchor: HTMLElement) => void; select?: Omit<ComponentProps<typeof SelectBox>, "title" | "className"> }) {
   const [met, setMet] = useState(touch);
-  const meet = onMove && !met ? () => setMet(true) : undefined;
+  const acts = !!onMove || !!select;
+  const meet = acts && !met ? () => setMet(true) : undefined;
   return (
-    <article {...props} aria-label={title} tabIndex={onMove ? 0 : undefined} onPointerEnter={meet} onFocus={meet}>
+    <article {...props} aria-label={title} tabIndex={acts ? 0 : undefined} onPointerEnter={meet} onFocus={meet}>
+      {select && (met || select.checked) && (
+        <SelectBox
+          title={title}
+          {...select}
+          className={`absolute top-1 right-1 z-[1] h-6 w-6 rounded bg-white pointer-coarse:h-8 pointer-coarse:w-8 dark:bg-neutral-800 ${select.checked ? "" : "opacity-0 group-hover/card:opacity-100 focus-within:opacity-100 pointer-coarse:opacity-100"}`}
+        />
+      )}
       {onMove && met && (
         <button
           data-print-hide
@@ -73,7 +88,7 @@ export function BoardCard({ title, onMove, children, ...props }: ComponentProps<
             e.stopPropagation();
             onMove(e.currentTarget);
           }}
-          className="absolute top-1 right-1 rounded bg-white p-1 text-neutral-500 opacity-0 group-hover/card:opacity-100 hover:bg-neutral-100 focus-visible:opacity-100 pointer-coarse:p-2 pointer-coarse:opacity-100 dark:bg-neutral-800 dark:hover:bg-neutral-700"
+          className={`absolute top-1 rounded bg-white p-1 text-neutral-500 opacity-0 group-hover/card:opacity-100 hover:bg-neutral-100 focus-visible:opacity-100 pointer-coarse:p-2 pointer-coarse:opacity-100 dark:bg-neutral-800 dark:hover:bg-neutral-700 ${select ? "right-8 pointer-coarse:right-10" : "right-1"}`}
         >
           <MoveRight size={14} />
         </button>
@@ -169,6 +184,16 @@ export function BoardView({
     return rows.filter((row) => !inColumns.has(row) || (inLanes && !inLanes.has(row))).length;
   }, [view.rowIds, columns, laneRows.more, inLanes, groups, rows]);
 
+  const can = (row: DatabaseRow) => !!actions && mayChange(data, row);
+  // Down each column, one column after the other, and so in each row of columns.
+  const spotOf = (g: RowGroup, lane: RowGroup | null) => (lane ? `${lane.key}|${g.key}` : g.key);
+  const spots = () => {
+    const shownIn = (lane: RowGroup | null, among?: Set<DatabaseRow>): Spot[] =>
+      groups.flatMap((g) => g.rows.filter((row) => (!among || among.has(row)) && can(row)).map(({ id }) => ({ id, group: spotOf(g, lane) })));
+    return lanes.groups && sub ? lanes.groups.filter(lanes.isOpen).flatMap((lane) => shownIn(lane, new Set(lane.rows))) : shownIn(null);
+  };
+  const selection = useRowSelection(`${data.id}|${view.id}`, rows, can, spots);
+
   if (!prop) {
     return (
       <p className="rounded border border-dashed border-neutral-300 px-3 py-4 text-sm text-neutral-500 dark:border-neutral-700">
@@ -240,7 +265,7 @@ export function BoardView({
     newRowValues(ctx, view.config, [{ prop, key: group.key }, ...(lane && laneMovable ? [{ prop: sub!, key: lane.key }] : [])]);
 
   const column = (g: RowGroup, cards: DatabaseRow[], lane: RowGroup | null) => {
-    const spot = lane ? `${lane.key}|${g.key}` : g.key;
+    const spot = spotOf(g, lane);
     const limit = limitOf(spot);
     const columnTarget = columnDrag.target(g.key);
     const shownCards = cards.length > limit ? cards.slice(0, limit) : cards;
@@ -281,6 +306,11 @@ export function BoardView({
             title={row.title || t("common.untitled")}
             {...DROP_ITEM}
             onMove={moves(row) ? (anchor) => setMoving({ row, cards, from: g.key, lane: laneKey, anchor }) : undefined}
+            select={
+              can(row)
+                ? { checked: selection.ids.has(row.id), onPick: (range) => selection.pick({ id: row.id, group: spot }, range), onClear: selection.clear }
+                : undefined
+            }
             draggable={moves(row)}
             onDragStart={(e) => {
               e.dataTransfer.effectAllowed = "move";
@@ -300,9 +330,9 @@ export function BoardView({
               if (e.key === "Enter" && e.target === e.currentTarget) navigate(rowHref(row));
             }}
             data-prefetch={rowHref(row)}
-            className={`group/card relative cursor-pointer rounded-md border border-neutral-200 bg-white p-2 shadow-sm hover:bg-neutral-50 dark:border-neutral-700 dark:bg-neutral-800 dark:hover:bg-neutral-700/70 ${dragging?.rowId === row.id ? "opacity-50" : ""}`}
+            className={`group/card relative cursor-pointer rounded-md border ${selection.ids.has(row.id) ? "border-blue-500" : "border-neutral-200 dark:border-neutral-700"} bg-white p-2 shadow-sm hover:bg-neutral-50 dark:bg-neutral-800 dark:hover:bg-neutral-700/70 ${dragging?.rowId === row.id ? "opacity-50" : ""}`}
           >
-            <div className={`font-medium ${moves(row) ? "pointer-coarse:pr-8" : ""}`}>
+            <div className={`font-medium ${moves(row) ? "pointer-coarse:pr-16" : can(row) ? "pointer-coarse:pr-8" : ""}`}>
               <BlockedMark rowId={row.id} className="mr-1 align-[-2px]" />
               <RowTitle row={row} />
             </div>
@@ -361,26 +391,29 @@ export function BoardView({
           onClose={() => setMoving(null)}
         />
       )}
+      {actions && (selection.ids.size > 0 || selection.held) && (
+        <SelectionBar data={data} actions={actions} selection={selection} rowHref={rowHref} onClose={selection.clear} />
+      )}
     </>
   );
 
   const note = editable && <SortedNote sorts={sorts} view={view} actions={actions} viewEditable={settable} />;
   if (!lanes.groups || !sub) {
     return (
-      <>
+      <div data-selectable>
         {note}
         <div className="thin-scroll flex gap-3 overflow-x-auto pb-2 text-sm">
           {groups.map((g) => column(g, g.rows, null))}
           {moreColumns}
         </div>
         {around}
-      </>
+      </div>
     );
   }
 
   // Rows of columns: the columns' titles once at the top, then each group with its own cards in every column.
   return (
-    <>
+    <div data-selectable>
       {note}
       <div className="thin-scroll overflow-x-auto pb-2 text-sm" data-board-groups>
         <div className="w-max min-w-full">
@@ -420,6 +453,6 @@ export function BoardView({
         </div>
       </div>
       {around}
-    </>
+    </div>
   );
 }

@@ -57,6 +57,8 @@ export const NewItemDialog = late((m) => m.NewItemDialog);
 export const NumberPer = late((m) => m.NumberPer);
 export const PrintDialog = late((m) => m.PrintDialog);
 export const RelatedGroupsFilter = late((m) => m.RelatedGroupsFilter);
+/** Its `onClose` lets go of the selection, when its code can't be loaded. */
+export const SelectionBar = late((m) => m.SelectionBar);
 export const ShareDialog = late((m) => m.ShareDialog);
 export const TemplateGallery = late((m) => m.TemplateGallery);
 export const TaskList = late((m) => m.TaskList);

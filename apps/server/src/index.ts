@@ -9,6 +9,7 @@ import { purgeAnnotationTombstones } from "./annotations.js";
 import { loadConfig } from "./config.js";
 import { configuredBackupDestinations } from "./machine/configured-backup-destinations.js";
 import { purgeCreationKeys } from "./page-creation.js";
+import { purgeRowOperations } from "./row-operations.js";
 import { cleanEvents } from "./event-delivery.js";
 import { cleanNotices } from "./notices.js";
 import { cleanRowChanges } from "./row-change-log.js";
@@ -57,6 +58,7 @@ purgeOrphanViews(db);
 purgeOldAuditEvents(db);
 purgeAnnotationTombstones(db);
 purgeCreationKeys(db);
+purgeRowOperations(db);
 cleanNotices(db);
 void cleanChanges();
 void cleanOldEvents();
@@ -66,6 +68,7 @@ setInterval(() => {
   purgeOldAuditEvents(db);
   purgeAnnotationTombstones(db);
   purgeCreationKeys(db);
+  purgeRowOperations(db);
   cleanNotices(db);
   void cleanStorage();
   void cleanChanges();
@@ -85,3 +88,4 @@ process.on("SIGINT", shutdown);
 
 await app.listen({ port: config.port, host: config.host });
 void app.automations.drainRowCreations().catch((err) => app.log.warn({ err }, "Couldn't recover row creation events"));
+void app.automations.resumeRowsChanged();

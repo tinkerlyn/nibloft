@@ -1782,6 +1782,12 @@ The line has `imported` in its content, and the items are counted from the chang
 there and still theirs. A single one becomes a notice of that item. They watch each of them. Whoever reads only a part of the
 database gets a notice for each item instead: the number would tell of items they don't know of.
 
+*Many rows changed at once* ([above](#changing-many-rows)) are one notice for each person, with what automations did because of it. Their lines
+wait side by side, with the operation in `group_key`, until the last one is due and no event of the operation is on its way. Then each is looked
+at like any other, and `giveMany` makes one of what is left: of the strongest kind, `many.items` says of how many, `many.more` how many others
+were changed that they watch. It is on the page of the database; whoever reads only a part of it gets it on the first of the
+items, and only items they can read are counted. A single one is a notice of that item. One e-mail and one push, as for any notice.
+
 **Watching a view** (`view-watching.ts`). The question looks up the watched views of the database (one query for each operation) and
 asks of a changed row only whether a column changed that a filter reads, through formulas, rollups and `$blocked` too
 (`storedInputs`, `blockedInputs`). A cell that changed with its column (`labels.by`: an option or the column was deleted, or got
@@ -1888,7 +1894,7 @@ the CHECK and the bits in the trigger of `0041_s25_push_kinds`, and its text in 
 
 **In use** since C10.1, e-mail and settings since C10.2, views and adding others since C10.5, on the server and on the web; the
 inbox and watching pages on the iPad since C10.4, the settings, views and adding others there since C10.6,
-pushes since C10.3.
+pushes since C10.3, one notice for many rows since C13.1.
 
 ## The filter tree
 
@@ -2039,6 +2045,54 @@ row. It is asked for after a refresh of the copy, when the board opens and when 
 **Filled in by** C8.1 (`rowIds`, `@page`: done, in the lists of today), C8.5 (the iPad's menu: done), C2.3 (`$blocked`:
 done, in the lists of today), C8.2 (groups of a relation: done), C11 (`categories`: done, in the lists of today and the iPad's editor), C14.1 (the tree, `any_of`, the
 migration), C14.3 and C14.5 (the editors).
+
+## Changing many rows
+
+**For.** The same values for many rows at once: `POST /api/databases/:id/rows/bulk` with `{ operation, ids, values }`
+(`bulkEditInput` in `packages/shared/src/bulk-edit.ts`), `changeRows` in `row-operations.ts` on the server.
+
+**One service for a change to a row** (`row-edit.ts`). `prepareRowChange` asks everything that decides whether somebody may make the
+change, `writeRowChange` writes it, in one transaction. The change of one row, the one of many, a button of a device and what a pull request
+does to the status of its item go through it. New code that changes cells for somebody uses it too, instead of asking some of these questions itself.
+
+- **Each row is judged by itself**, in the words that a change of this row alone gets. What is refused for one holds up no other.
+  The answer has one line for each id that was sent, in that order, and nothing else: `changed`, `unchanged` (it had these
+  values), `refused` with `reason` and `message`, or `not_found`. A row that somebody can't read is `not_found` like one that doesn't
+  exist, and nothing of it is stored. A value that a row's project doesn't offer is written as in a change of one row.
+- **The whole request is refused** for what is the same in every row: a column that isn't for many (`not_for_many_rows`), or
+  the operation id of another change (`operation_reused`). `isBulkColumn` says which columns are for many: those with one value,
+  not the title, not lists, relations or files, nor the key of a project.
+- **In steps.** A step is a transaction of at most 100 rows and 80 ms, whichever ends first. Steps of all such changes of the server
+  run one after another, with a pause after each (`inTurn`), so others have their turn however many changes there are. Before each step, the
+  session or token and the rights are asked anew (`recheckRequest`).
+- **Keys** are looked up together, 50 at a time and in the same turns (`itemsOfKeys` with the database), not one by one: each look reads
+  all that somebody can reach. A key finds what it finds alone.
+- **Nothing twice.** `row_operations` has the operation under the person and the id they gave it, `row_operation_rows` what
+  became of each row, written in the step that did it. The same request again answers for these rows from there, also if the cell
+  has another value by now, and does the rest. A refusal stays one: whoever unlocked the row sends a new operation. Only `not_found` is
+  looked for again. More than 500 rows are several requests with one id. Kept for 30 days.
+- **One operation** in the change record, with a line for each row that changed; `row_operation_rows.change_id` names it, for taking
+  the change back. Dates move dependent rows as always, except rows of the same request: they get their own date.
+- **Automations** run for each row as if it was changed by hand, without the request waiting for them. Those a row sets off are
+  written down with its change (`row_operation_rows.automations`) and taken out once they ran, so what a stop of the server leaves runs at the next
+  start (`resumeRowsChanged`), once for each row. One that was under way when the server stopped isn't begun again: its run says
+  so. One that was edited meanwhile doesn't run. Above `BULK_AUTOMATIONS_TOLD` rows the web says so before it starts. *Known fault:* after a
+  change of one row, an automation that hasn't run when the server stops is lost, as before.
+- **Notices:** one for each person ([below](#watching-and-notices)).
+- **API tokens** follow the rules for one row: read-only ones are refused, a database outside their space is not found. The list of
+  what a token did has one line for the request, on the database.
+
+**Known limit.** For somebody with a part of a large database a row takes much longer than for others, as their rights on all their rows are read anew
+for each (`partOf` in `permissions.ts`). It holds up nobody else. To be solved before `partialDatabases` goes on.
+
+**On the web.** `selection.tsx` has the one model of what has the focus and what is selected in a view; keys for it belong there.
+`SelectionBar.tsx` loads with the first selected row.
+
+**Later.** Lists (add, take out, replace), relations, sprint, project and undo are C13.2: `values` then takes the `{ add, remove }`
+[form](#writing-links) that one row knows, and `isBulkColumn` lets these columns through. The iPad's command is C13.3 and calls `changeRows`' parts
+with one operation id. Whatever changes many rows for somebody (the end of a sprint) uses this, with an id that is the same when it is tried again.
+
+**Filled in by** C13.1.
 
 ## Writing links
 

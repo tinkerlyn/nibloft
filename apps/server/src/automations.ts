@@ -1,20 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { FastifyInstance, FastifyRequest } from "fastify";
-import { and, desc, eq, inArray } from "drizzle-orm";
-import {
-  atLeast,
-  automationTriggerSchema,
-  buttonStepSchema,
-  DAY_REMINDER_HOUR,
-  nextScheduledRun,
-  t,
-  type Automation,
-  type ButtonStep,
-} from "@nibloft/shared";
+import { and, desc, eq, inArray, isNotNull, sql } from "drizzle-orm";
+import { atLeast, automationTriggerSchema, buttonStepSchema, DAY_REMINDER_HOUR, nextScheduledRun, t, type Automation, type ButtonStep } from "@nibloft/shared";
 import { z } from "zod";
 import type { Db, DbLike } from "./db/index.js";
-import { automationRuns, automations, pages, rowCreationEvents, users } from "./db/schema.js";
+import { automationRuns, automations, pages, rowCreationEvents, rowOperationRows, rowOperations, users } from "./db/schema.js";
 import { listProperties, getRowPage, listRowPages, toRow } from "./databases.js";
 import { getPageRole } from "./permissions.js";
 import { actingAs, cellText, runButton, type ButtonContext } from "./buttons.js";
@@ -49,12 +40,25 @@ export function readAutomation(db: DbLike, id: string) {
 
 export function setAutomationEnabled(db: DbLike, current: AutomationRow, userId: string, enabled: boolean) {
   if (enabled === current.enabled) return current;
-  return db.update(automations).set({ enabled, createdBy: enabled ? userId : current.createdBy }).where(eq(automations.id, current.id)).returning().get()!;
+  return db
+    .update(automations)
+    .set({ enabled, createdBy: enabled ? userId : current.createdBy })
+    .where(eq(automations.id, current.id))
+    .returning()
+    .get()!;
 }
 
 export function automationButton(a: AutomationRow, rowId: string | null): ButtonContext {
   return {
-    config: { label: a.name, color: "default", steps: z.array(buttonStepSchema).parse(a.steps).filter((s: ButtonStep) => s.type !== "open"), form: null },
+    config: {
+      label: a.name,
+      color: "default",
+      steps: z
+        .array(buttonStepSchema)
+        .parse(a.steps)
+        .filter((s: ButtonStep) => s.type !== "open"),
+      form: null,
+    },
     pageId: rowId ?? a.databaseId,
     row: rowId ? { databaseId: a.databaseId, id: rowId } : null,
   };
@@ -80,11 +84,26 @@ export function automationRunAccount(db: DbLike, a: AutomationRow) {
 export function pruneAutomationRuns(db: DbLike, automationId: string) {
   // Keep the latest runs, date milestones and runs for pending row events.
   const pending = (rowId: string) => !!db.select({ id: rowCreationEvents.rowId }).from(rowCreationEvents).where(eq(rowCreationEvents.rowId, rowId)).get();
-  const old = db.select({ id: automationRuns.id, key: automationRuns.key }).from(automationRuns)
-    .where(eq(automationRuns.automationId, automationId)).orderBy(desc(automationRuns.createdAt)).all().slice(KEPT_RUNS)
-    .filter(({ key }) => !key || key.startsWith("mobile-command:") || key.startsWith("schedule:") ||
-      (key.startsWith("row-added:") && !pending(key.slice("row-added:".length))));
-  if (old.length) db.delete(automationRuns).where(inArray(automationRuns.id, old.map(({ id }) => id))).run();
+  const old = db
+    .select({ id: automationRuns.id, key: automationRuns.key })
+    .from(automationRuns)
+    .where(eq(automationRuns.automationId, automationId))
+    .orderBy(desc(automationRuns.createdAt))
+    .all()
+    .slice(KEPT_RUNS)
+    .filter(
+      ({ key }) =>
+        !key || key.startsWith("mobile-command:") || key.startsWith("schedule:") || (key.startsWith("row-added:") && !pending(key.slice("row-added:".length))),
+    );
+  if (old.length)
+    db.delete(automationRuns)
+      .where(
+        inArray(
+          automationRuns.id,
+          old.map(({ id }) => id),
+        ),
+      )
+      .run();
 }
 
 /** When a date sets off "date reached": at its time, or at 9:00 for a day without one. */
@@ -157,10 +176,7 @@ const enabledFor = (db: DbLike, databaseId: string) =>
     .all();
 
 /** With an event alone, return the candidates before a row's new values are known. */
-export function matchingRowAutomations(
-  db: DbLike,
-  change: RowChange | { databaseId: string; event: "row_added" | "property_changed" },
-): AutomationRow[] {
+export function matchingRowAutomations(db: DbLike, change: RowChange | { databaseId: string; event: "row_added" | "property_changed" }): AutomationRow[] {
   const list = enabledFor(db, change.databaseId);
   if (!list.length) return [];
   const event = "event" in change ? change.event : change.before === null ? "row_added" : "property_changed";
@@ -181,6 +197,7 @@ export function matchingRowAutomations(
 
 const automationConfiguration = (a: AutomationRow) => canonicalPayloadHash([a.createdBy, a.name, a.trigger, a.steps]);
 
+/** Those a change sets off, for a run later: an automation that was changed by then doesn't run. */
 export function captureRowCommand(db: DbLike, change: RowChange) {
   return matchingRowAutomations(db, change).map((a) => ({ id: a.id, configuration: automationConfiguration(a) }));
 }
@@ -218,7 +235,7 @@ export function createAutomations(app: FastifyInstance) {
           automationId: a.id,
           rowId,
           key,
-          error: key.startsWith("row-added:") || key.startsWith("mobile-command:") ? t("automation.creationInterrupted") : null,
+          error: ["row-added:", "mobile-command:", "many-rows:"].some((begin) => key.startsWith(begin)) ? t("automation.creationInterrupted") : null,
         })
         .onConflictDoNothing()
         .returning()
@@ -294,6 +311,49 @@ export function createAutomations(app: FastifyInstance) {
     await done;
   }
 
+  /** Runs what a change of many rows set off on these of them (`automations` of its rows, written with the change), each once. */
+  async function rowsChanged(rows: { operationId: string; rowId: string }[]) {
+    await (queue = queue
+      .catch((err) => app.log.warn({ err }, "An automation dispatch failed"))
+      .then(async () => {
+        for (const { operationId, rowId } of rows) {
+          const which = and(eq(rowOperationRows.operationId, operationId), eq(rowOperationRows.rowId, rowId));
+          try {
+            const line = db
+              .select({ databaseId: rowOperations.databaseId, automations: rowOperationRows.automations })
+              .from(rowOperationRows)
+              .innerJoin(rowOperations, eq(rowOperations.id, rowOperationRows.operationId))
+              .where(which)
+              .get();
+            if (!line?.automations) continue;
+            const { databaseId } = line;
+            if (getRowPage(db, databaseId, rowId)) {
+              const reaction = reactionTo(db, rowId, operationId);
+              for (const { id, configuration } of line.automations) {
+                const a = db.select().from(automations).where(eq(automations.id, id)).get();
+                if (a?.databaseId === databaseId && automationConfiguration(a) === configuration)
+                  await run(a, rowId, `many-rows:${operationId}:${rowId}`, reaction);
+              }
+            }
+            db.update(rowOperationRows).set({ automations: null }).where(which).run();
+          } catch (err) {
+            app.log.warn({ err }, "Automations could not follow a change of many rows");
+          }
+        }
+      }));
+  }
+
+  /** At the start: runs what a stop of the server left of changes of many rows. */
+  const resumeRowsChanged = () =>
+    rowsChanged(
+      db
+        .select({ operationId: rowOperationRows.operationId, rowId: rowOperationRows.rowId })
+        .from(rowOperationRows)
+        .where(isNotNull(rowOperationRows.automations))
+        .orderBy(sql`rowid`)
+        .all(),
+    );
+
   let draining: Promise<void> | null = null;
   function drainRowCreations() {
     draining ??= (queue = queue
@@ -360,6 +420,8 @@ export function createAutomations(app: FastifyInstance) {
   return {
     rowChanged,
     runCommandEvent,
+    rowsChanged,
+    resumeRowsChanged,
     drainRowCreations,
     tick,
     /** Resolves once the runs set off so far are done (for tests). */

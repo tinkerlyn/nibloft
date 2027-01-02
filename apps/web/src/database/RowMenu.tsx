@@ -3,7 +3,8 @@ import { useNavigate } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { Copy, CornerDownRight, ExternalLink, GitBranch, Link2, Maximize2, SmilePlus, Star, Trash2 } from "lucide-react";
 import { intlLocale, ORDER_STEPS, subItemProps, t, type DatabaseData, type DatabaseRow } from "@nibloft/shared";
-import { cantRestore, mayAddTo } from "./rowRights";
+import { duplicateRows, trashRows } from "./rowActions";
+import { mayAddTo } from "./rowRights";
 import { addSubItem } from "./subItems";
 import { STEP_ICONS, stepLabel, type OrderSteps } from "./ordering";
 import { api } from "../lib/api";
@@ -88,17 +89,11 @@ export function RowMenu({
   };
 
   function trash() {
-    const gone = cantRestore(data, rows);
-    if ((gone || rows.length > 1) && !confirm(t(gone ? "table.confirmTrashForGood" : "table.confirmTrash", { count: rows.length }))) return;
-    actions.deleteRows.mutate(rows.map((r) => r.id));
-    onDone?.();
+    if (trashRows(data, rows, actions)) onDone?.();
   }
 
   async function duplicate() {
-    for (const r of rows) {
-      if (!allowed()) return;
-      await actions.duplicateRow.mutateAsync(r.id);
-    }
+    await duplicateRows(rows, actions, allowed);
     onDone?.();
   }
 

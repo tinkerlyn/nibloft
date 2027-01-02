@@ -17,7 +17,7 @@ import {
   type ViewContext,
   orderedColumns,
 } from "@nibloft/shared";
-import { MoveCard } from "../components/LateDialogs";
+import { MoveCard, SelectionBar } from "../components/LateDialogs";
 import { ReadOnlyCell } from "./Cell";
 import { mayChange } from "./rowRights";
 import { BlockedMark } from "./blocked";
@@ -30,6 +30,7 @@ import { NewRowControl } from "./NewRowControl";
 import { countGroupRows, limitGroups, ShowMoreRows, useShownRows } from "./progressive";
 import { GroupDropLine, GroupHeader, groupValues, useGroupDrag, useRowGroups } from "./grouping";
 import { DROP_ITEM, DropLine, dropSpot, markDrop, orderSteps, saySorted, scrollWhileDragging, sortedBy, SortedNote, stepByKey } from "./ordering";
+import { SelectBox, useRowSelection } from "./selection";
 
 
 export interface MoreViewProps {
@@ -111,6 +112,13 @@ export function ListView(props: MoreViewProps) {
   const sorts = sortedBy(data, view);
   const canOrder = editable && !!actions && !sorts.length;
   const canRegroup = !!actions && !!prop && canMoveBetweenGroups(prop.type) && !!groups && groups.length > 1;
+  const can = (row: DatabaseRow) => !!actions && mayChange(data, row);
+  const selects = !!actions && rows.some(can);
+  const selection = useRowSelection(`${data.id}|${view.id}`, rows, can, () =>
+    (groups ? groups.filter(isOpen).flatMap((g) => g.rows.map((row) => ({ row, group: g.key }))) : rows.map((row) => ({ row, group: undefined })))
+      .filter(({ row }) => can(row))
+      .map(({ row, group }) => ({ id: row.id, group })),
+  );
   const [dragging, setDragging] = useState<{ rowId: string; group: string | null } | null>(null);
   const [over, setOver] = useState<string | null>(null);
   const [moving, setMoving] = useState<{ row: DatabaseRow; group: RowGroup | null; anchor: HTMLElement } | null>(null);
@@ -186,6 +194,18 @@ export function ListView(props: MoreViewProps) {
             }}
             className={`group/line flex cursor-pointer flex-wrap items-center gap-x-3 gap-y-0.5 rounded px-2 py-1.5 hover:bg-neutral-50 dark:hover:bg-neutral-800/60 ${dragging?.rowId === row.id ? "opacity-50" : ""}`}
           >
+            {selects &&
+              (can(row) ? (
+                <SelectBox
+                  title={row.title}
+                  checked={selection.ids.has(row.id)}
+                  onPick={(range) => selection.pick({ id: row.id, group: group?.key }, range)}
+                  onClear={selection.clear}
+                  className="-my-1.5 -ml-2 w-7 self-stretch pointer-coarse:w-9"
+                />
+              ) : (
+                <span className="-ml-2 w-7 pointer-coarse:w-9" />
+              ))}
             <span className="min-w-0 flex-1 truncate font-medium">
               <BlockedMark rowId={row.id} className="mr-1 align-[-2px]" />
               <RowTitle row={row} />
@@ -213,7 +233,7 @@ export function ListView(props: MoreViewProps) {
   };
   const total = groups ? countGroupRows(groups, isOpen) : rows.length;
   return (
-    <div className="text-sm">
+    <div className="text-sm" data-selectable>
       {editable && <SortedNote sorts={sorts} view={view} actions={actions} viewEditable={canEditView(props)} />}
       {groups && prop
         ? limitGroups(groups, limit, isOpen).map(({ group: g, rows: shown }) => (
@@ -273,6 +293,9 @@ export function ListView(props: MoreViewProps) {
           choices={canRegroup && moving.group ? [{ prop: prop!, groups: groups!, from: moving.group.key, onMove: (to) => moveRow(moving.row.id, moving.group!.key, to) }] : []}
           onClose={() => setMoving(null)}
         />
+      )}
+      {actions && (selection.ids.size > 0 || selection.held) && (
+        <SelectionBar data={data} actions={actions} selection={selection} rowHref={rowHref} onClose={selection.clear} />
       )}
     </div>
   );
