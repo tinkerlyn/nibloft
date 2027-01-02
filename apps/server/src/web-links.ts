@@ -44,7 +44,15 @@ const write = <T>(db: DbLike, userId: string, pageId: string, run: (tx: DbLike, 
   );
 
 /** Added at once, without a title: its `provider` is asked for that afterwards, and without one `findTitle` looks for it. */
-export const addWebLink = (db: DbLike, providers: LinkProviders, userId: string, pageId: string, url: URL): { link: WebLink; provider: string | null } =>
+export const addWebLink = (
+  db: DbLike,
+  providers: LinkProviders,
+  userId: string,
+  pageId: string,
+  url: URL,
+  /** The id that a device gave the link, so that it can name it before it has the answer. */
+  id: string = randomUUID(),
+): { link: WebLink; provider: string | null } =>
   write(db, userId, pageId, (tx, { id: pageId, workspaceId }) => {
     // Letters that aren't ASCII are written out in it, and make it longer than what was sent.
     if (url.href.length > WEB_LINK_URL_MAX) throw new HttpError(400, "bad_url", t("link.invalid"));
@@ -56,11 +64,13 @@ export const addWebLink = (db: DbLike, providers: LinkProviders, userId: string,
     const same = (link: (typeof there)[number]) => known !== null && link.provider === known.provider && link.reference === known.reference;
     if (there.some((link) => link.address === address || same(link))) throw new HttpError(409, "link_exists", t("error.webLinkExists"));
     if (there.length >= WEB_LINKS_MAX) throw new HttpError(409, "too_many_links", t("error.webLinksFull", { max: WEB_LINKS_MAX }));
+    if (tx.select({ id: externalLinks.id }).from(externalLinks).where(eq(externalLinks.id, id)).get())
+      throw new HttpError(409, "id_reused", t("error.surfacePageIdUnavailable"));
     // Before others that wait for the provider, but those that have waited for an hour: who adds many doesn't hold them up for ever.
     const asked = known && { ...known, refreshAt: new Date(Date.now() - 60 * 60 * 1000) };
     const link = tx
       .insert(externalLinks)
-      .values({ id: randomUUID(), pageId, url: url.href, address, byMember, ...asked })
+      .values({ id, pageId, url: url.href, address, byMember, ...asked })
       .returning()
       .get();
     return { link: providers.shown(tx, () => workspaceId, [link])[0]!, provider: known?.provider ?? null };
@@ -98,9 +108,10 @@ export const renameWebLink = (db: DbLike, providers: LinkProviders, userId: stri
     return providers.shown(tx, () => workspaceId, [link])[0]!;
   });
 
-export const removeWebLink = (db: DbLike, userId: string, pageId: string, linkId: string) =>
+/** `mayBeGone`: a link that isn't there is no refusal, as for a device whose removal arrives after somebody else's. */
+export const removeWebLink = (db: DbLike, userId: string, pageId: string, linkId: string, { mayBeGone = false } = {}) =>
   write(db, userId, pageId, (tx, { id: pageId }) => {
-    if (!tx.delete(externalLinks).where(oneOf(pageId, linkId)).run().changes) throw notFound();
+    if (!tx.delete(externalLinks).where(oneOf(pageId, linkId)).run().changes && !mayBeGone) throw notFound();
   });
 
 /**

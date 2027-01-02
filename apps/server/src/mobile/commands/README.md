@@ -104,6 +104,20 @@ Trash and restore require full page access; an editor of a row can move it to Tr
 
 All four commands use the ordinary device-lineage receipt window and reject changed input for an existing UUID with `id_reused`. A metadata edit or a row copy replay checks access while the target exists. A replay of an applied permanent delete returns the same content-free acknowledgment. If the copied row was permanently deleted, a replay still acknowledges the original copy with empty `fields`.
 
+## The section "Links" of a page
+
+With `operations.commands.links`, a device reads what a page has under "Links" from the browser's own routes (`GET /api/pages/:id/web-links` and `/page-links`) and changes it with these commands. In each, `id` is the page that holds the link, and `base` is `{}`: a link is there or it isn't. They are not part of `mobileCommandSchema`, so an app that doesn't know them is unaffected.
+
+| Command | Payload | Browser route |
+| --- | --- | --- |
+| `webLink.add` | `id`, new UUID `linkId`, `url` | `POST /api/pages/:id/web-links` |
+| `webLink.rename` | `id`, `linkId`, `title` (empty takes the given name away) | `PATCH …/web-links/:linkId` |
+| `webLink.remove` | `id`, `linkId` | `DELETE …/web-links/:linkId` |
+| `pageLink.add` | `id`, `targetId` | `POST /api/pages/:id/page-links` |
+| `pageLink.remove` | `id`, `targetId` | `DELETE …/page-links/:targetId` |
+
+They run the browser's own functions when they arrive, so the rights of that moment decide: an editor on the page, which must not be locked, and for a link to a page a reader of that page. A page that somebody can't read is answered as one that isn't there. Adding what is there already (the same address, or two pages linked either way round) and removing what is gone are applied, so a repeat and a race with somebody else need no decision. `linkId` becomes the link's id; if the same address was there under another id, that one stays. The title of a new address is read, and its provider asked, after the command has committed, through the effect queue below. The applied outcome names the page with no fields; read the two routes again for what is there now.
+
 ## Create a built-in starter on iPad
 
 1. Keep browsing local. Enable creation for a member or administrator when `operations.commands.galleryCreate === true` and `galleryBlueprintVersion` in the same object matches the bundled `GALLERY_BLUEPRINT_VERSION`. Offer only shared spaces where the user is an owner or editor. Missing support leaves browsing available. Never call the browser gallery routes. With `operations.commands.galleryPlacement === true`, the device can also pass a writable document parent in that shared space. Its absence creates at the space root.

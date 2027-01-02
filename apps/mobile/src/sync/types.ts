@@ -10,6 +10,7 @@ import type { RequestOptions } from "../connection/client";
 import type { PersonalTransport } from "./personal/wire";
 import type { TimerCommand, TimerEffect } from "../plugins/timer/core/wire";
 import type { MobilePersonalCommand } from "../reuse/personal";
+import type { MobileLinkCommand, PageLinkEntry } from "../reuse/pageLinks";
 import type { EditComparison } from "./editValues";
 import type { Task, WriteTransaction } from "../storage";
 import type {
@@ -46,7 +47,16 @@ export type ChangesRequest = CatalogProjection & {
 } & ({ watermark: MobileCatalogWatermark } | { cursor: MobileChangeCursor });
 
 export type PropertyCommand = Extract<MobileDatabaseCommand, { type: `property.${string}` | `properties.${string}` }>;
-export type JournalCommand = MobileCommand | MobileSidebarCommand | MobilePageCommand | MobileGalleryCommand | MobilePersonalCommand | PropertyCommand | ViewCommand | PresentationCommand;
+export type JournalCommand =
+  | MobileCommand
+  | MobileSidebarCommand
+  | MobilePageCommand
+  | MobileGalleryCommand
+  | MobileLinkCommand
+  | MobilePersonalCommand
+  | PropertyCommand
+  | ViewCommand
+  | PresentationCommand;
 export type CommandDraft = JournalCommand extends infer C ? (C extends JournalCommand ? Omit<C, "id"> : never) : never;
 export type CommandContext = { session: string; generation: string };
 export type RowCommandWrite<T extends "row.create" | "row.setCells"> = {
@@ -57,6 +67,10 @@ export type RowCommandWrite<T extends "row.create" | "row.setCells"> = {
 };
 export type RevisionObservation = CommandContext & { target: Pick<MobileCommandTarget, "id" | "fields">; editVersion?: number };
 export type LocalEffect = {
+  /** Of a page link that is added: both ends as the lists name them until the server says (pageLinks/replica.ts). */
+  link?: { target: PageLinkEntry; holder: PageLinkEntry };
+  /** Of a change of an item's links: its database, whose grant is the item's where the catalog doesn't list it. */
+  linkDatabase?: string;
   rowCopyTitle?: string;
   permanentDelete?: MobileCatalogTrashedPage;
   coverDraft?: CoverDraft;
@@ -176,7 +190,7 @@ export interface SyncTransport {
   commands(
     input: {
       incarnation: string;
-      commands: (MobileCommand | MobileSidebarCommand | MobilePageCommand | MobileGalleryCommand | PropertyCommand | ViewCommand | PresentationCommand)[];
+      commands: (MobileCommand | MobileSidebarCommand | MobilePageCommand | MobileGalleryCommand | MobileLinkCommand | PropertyCommand | ViewCommand | PresentationCommand)[];
       newRows?: MobileNewRow[];
     },
     session?: string,
@@ -215,6 +229,8 @@ export interface SyncTransport {
   supportsRowPlace?(): boolean;
   /** Whether a relation cell in `row.setCells` can be a change of links (`commands.linkChanges`). */
   supportsLinkChanges?(): boolean;
+  /** Whether the section "Links" of a page can be read and changed from here (`commands.links`). */
+  supportsLinkCommands?(): boolean;
   /** Whether new rows get the default template of their database, when the batch says what was written on them (`commands.rowTemplates`). */
   supportsRowTemplates?(): boolean;
   revalidateCellSupport?(): Promise<unknown>;

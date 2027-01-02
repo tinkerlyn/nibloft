@@ -77,7 +77,7 @@ import { canReadShares, pageShareDestination, supportsSharing } from "../sharing
 import { SharingSheet } from "../sharing/SharingSheet";
 import { SpaceSettingsSheet } from "../spaces/SpaceSettingsSheet";
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ContextType, type ReactNode } from "react";
-import { AccessibilityInfo, ActionSheetIOS, Alert, FlatList, Modal, Share, Pressable, StyleSheet, Text, TextInput, useWindowDimensions, View } from "react-native";
+import { AccessibilityInfo, ActionSheetIOS, Alert, FlatList, Modal, Share, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from "react-native";
 import { useIsFocused } from "@react-navigation/native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import {
@@ -150,6 +150,11 @@ import { useWeekStart } from "../database/useWeekStart";
 import { DatabaseRowPage } from "../database/DatabaseRowPage";
 import { collectDatabaseFailures, describeDatabaseFailure, isRowFailure, relatedRowDiscardMessage, reviewCellReplacement, type DatabaseFailure } from "../database/notSent";
 import { canEditCatalogRow } from "../database/writes";
+import { PageLinksSection } from "../database/links/LinksSection";
+import { LinkHostContext } from "../pageLinks/host";
+import { linksOnServer } from "../pageLinks/wire";
+import type { ShownPage } from "../pageLinks/replica";
+import { atLeast } from "../reuse/sharing";
 import { CatalogPagesContext } from "../document/linkedPages";
 import { placeOf } from "../document/places";
 import { DocumentReader } from "../document/read/DocumentReader";
@@ -189,6 +194,7 @@ import { ShellContext, type InspectorTab, type Shell, type ShellToolbarGroup } f
 import { backDestination, canOpenTarget, columnModes, databaseRowParent, escapeShell, home, sameTarget, sidebarToggle } from "./state";
 import { historyEntries, useRowTitles } from "./useRowTitles";
 
+const PageAddLinkSheet = lazy(async () => ({ default: (await import("../pageLinks/AddLinks")).PageAddLinkSheet }));
 const HeldArrangement = lazy(async () => ({ default: (await import("../database/presentation/HeldArrangement")).HeldArrangement }));
 
 export { useShell } from "./context";
@@ -219,9 +225,11 @@ function ShellProviders({
   pages,
   iconImages,
   wantIcons,
+  links,
   children,
 }: {
   shell: Shell;
+  links: ContextType<typeof LinkHostContext>;
   pages: ContextType<typeof CatalogPagesContext>;
   iconImages: ReadonlyMap<string, string>;
   wantIcons: (values: Iterable<string | null | undefined>) => void;
@@ -231,7 +239,9 @@ function ShellProviders({
   return (
     <ShellContext.Provider value={shell}>
       <CatalogPagesContext.Provider value={pages}>
-        <CustomIconImagesProvider value={icons}>{children}</CustomIconImagesProvider>
+        <CustomIconImagesProvider value={icons}>
+          <LinkHostContext.Provider value={links}>{children}</LinkHostContext.Provider>
+        </CustomIconImagesProvider>
       </CatalogPagesContext.Provider>
     </ShellContext.Provider>
   );
@@ -406,6 +416,10 @@ export function AppShell({ account, undecided, server, hidden, openAccount, open
   const sharedHome = guest && !readable.home;
   const allowDiscovery = !sidebarGuest;
   const canShowBacklinks = (frame: PageFrame) => frame.id !== replica.tree.sidebar?.homePageId;
+  /** As in the browser: of Home and of a database there is no section "Links", and an item has its own. */
+  const takesLinks = (frame: PageFrame) => frame.kind === "page" && frame.id !== replica.tree.sidebar?.homePageId;
+  const canLink = (frame: PageFrame) => atLeast(frame.role, "editor") && !frame.locked;
+  const [addingLink, setAddingLink] = useState<{ pageId: string; first: "page" | "web" }>();
   // An item that the catalog doesn't list, but its database: it has comments and backlinks as any page.
   const item = selected.type === "page" && !page ? databaseRowParent(selected, undefined) && selected.id : undefined;
   const inspectedPage = page ? (canShowBacklinks(page) ? page.id : undefined) : item;
@@ -506,6 +520,9 @@ export function AppShell({ account, undecided, server, hidden, openAccount, open
         pageEdits ? operations : undefined,
       ).filter(({ id }) => visiblePageAction(id, replica.offline))
     : [];
+  // Web links and pages are first added from the page's menu: the section shows once there is one.
+  if (page && takesLinks(page) && canLink(page) && replica.engine?.supportsPageLinks())
+    titleMenu.push({ id: "link.page", title: t("links.pageAdd"), group: 1 }, { id: "link.web", title: t("links.webAdd"), group: 1 });
   if (inferenceAction) titleMenu.push({ id: inferenceAction, title: t("inference.title"), group: 1 });
   const sharing = supportsSharing(server?.descriptor.operations);
   const sharingPage = sharing && sharingTarget ? catalog.pages.get(sharingTarget.id) : undefined;
@@ -789,8 +806,21 @@ export function AppShell({ account, undecided, server, hidden, openAccount, open
     place: JSON.stringify([isFocused, compact.page, focusedPane, history.id, selected.type, selected.id]),
     open: ({ id, databaseId }) => go({ type: "page", id, databaseId }),
   });
-  const handlers = useRef({ go, openNotice, openBeside, back, setSidebar, showInspector, swap, focusOther, pin });
+  const handlers = useRef({ go, openNotice, openBeside, back, setSidebar, showInspector, swap, focusOther, pin, openLinked, send: replica.send });
   const notificationTarget = useNotificationTarget();
+  // What the sections with a page's links take from the shell.
+  const linkHost = useMemo(
+    () =>
+      replica.engine && {
+        engine: replica.engine,
+        ask: (pageId: string) => linksOnServer(connection, account.identity, pageId),
+        home: replica.tree.sidebar?.homePageId ?? undefined,
+        online: replica.canPrefetch,
+        send: () => handlers.current.send(),
+        open: (entry: ShownPage) => handlers.current.openLinked(entry),
+      },
+    [replica.engine, account.identity, replica.tree.sidebar?.homePageId, replica.canPrefetch],
+  );
   const mainStatus = usePaneStatus(visiblePanes.includes("main") ? main : undefined);
   const sideStatus = usePaneStatus(visiblePanes.includes("side") ? side : undefined);
   const offlinePage = usePageDownload({
@@ -854,7 +884,7 @@ export function AppShell({ account, undecided, server, hidden, openAccount, open
     setPendingPage(undefined);
   }, [catalog, pendingPage]);
   useLayoutEffect(() => {
-    handlers.current = { go, openNotice, openBeside, back, setSidebar, showInspector, swap, focusOther, pin };
+    handlers.current = { go, openNotice, openBeside, back, setSidebar, showInspector, swap, focusOther, pin, openLinked, send: replica.send };
   });
   const registerInspector = useCallback((type: string, tabs: readonly InspectorTab[]) => {
     setRegisteredInspectors((previous) => new Map(previous).set(type, tabs));
@@ -1239,6 +1269,7 @@ export function AppShell({ account, undecided, server, hidden, openAccount, open
         if (replica.grantsCurrent()) setOpenInference(aiScope);
         return;
       }
+      if (id === "link.page" || id === "link.web") return setAddingLink({ pageId: page.id, first: id === "link.page" ? "page" : "web" });
       if (id === "importFiles" || id === "importCsv") return openImport(id, page.workspaceId, page.id);
       if (id === "rename")
         return Alert.prompt(
@@ -2068,6 +2099,9 @@ export function AppShell({ account, undecided, server, hidden, openAccount, open
               open={(id, databaseId) => go({ type: "page", id, databaseId })}
             />
           )}
+          {frame && takesLinks(frame) && (
+            <PageLinksSection key={`links:${frame.id}`} pageId={frame.id} edits={canLink(frame)} online={!replica.offline} inspector={false} send={replica.send} />
+          )}
           {starter && (
             <View style={{ gap: space[2] }}>
               <Text style={[styles.message, foreground]}>{starter.description}</Text>
@@ -2093,6 +2127,13 @@ export function AppShell({ account, undecided, server, hidden, openAccount, open
       );
     }
     return <Text style={[styles.message, foreground]}>{t("mobileSidebar.notAvailable")}</Text>;
+  }
+
+  /** A page that another one links to: what the copy knows opens here, an item that only the server knows is looked up by its key. */
+  function openLinked(entry: ShownPage) {
+    if (entry.kind !== "row" || entry.databaseId || catalog.pages.has(entry.id)) go({ type: "page", id: entry.id, databaseId: entry.databaseId });
+    else if (entry.item?.key) openItem(`${account.identity.issuer}/item/${entry.item.key}`);
+    else Alert.alert(t("mobileItem.notHere"));
   }
 
   function canEditRow(id: string) {
@@ -2236,6 +2277,14 @@ export function AppShell({ account, undecided, server, hidden, openAccount, open
             {targetTitle(target)}
           </Text>
         </GutterInset>
+        {takesLinks(frame) && (
+          // The drawing keeps the room: a long list scrolls in its own.
+          <ScrollView style={styles.surfaceLinks}>
+            <GutterInset>
+              <PageLinksSection pageId={frame.id} edits={canLink(frame)} online={!replica.offline} inspector={false} send={replica.send} />
+            </GutterInset>
+          </ScrollView>
+        )}
         {renderSurface(frame.id, type, paneId)}
       </View>
     );
@@ -2300,7 +2349,7 @@ export function AppShell({ account, undecided, server, hidden, openAccount, open
   const destinations = move ? moveDestinations(catalog, move, query, t) : [];
 
   return (
-    <ShellProviders shell={shell} pages={catalog.pages} iconImages={iconLibrary.images} wantIcons={iconLibrary.want}>
+    <ShellProviders shell={shell} pages={catalog.pages} iconImages={iconLibrary.images} wantIcons={iconLibrary.want} links={linkHost}>
       <NativeShell
         ref={nativeShell}
         style={styles.shell}
@@ -2474,6 +2523,11 @@ export function AppShell({ account, undecided, server, hidden, openAccount, open
         />
       )}
       {itemChoice}
+      {addingLink && (
+        <Suspense fallback={null}>
+          <PageAddLinkSheet {...addingLink} close={() => setAddingLink(undefined)} />
+        </Suspense>
+      )}
       {heldArrangement && (
         <Suspense fallback={null}>
           <HeldArrangement
@@ -2572,6 +2626,7 @@ const styles = StyleSheet.create({
   iconAnchor: { position: "absolute", top: 0, left: 0, width: 1, height: 1 },
   pageTitle: { fontSize: typography.pageTitle.size, fontWeight: typography.pageTitle.weight },
   inkTitle: { paddingTop: 12, paddingBottom: 8 },
+  surfaceLinks: { flexGrow: 0, maxHeight: 200 },
   title: { fontSize: typography.stateTitle.size, fontWeight: typography.stateTitle.weight, flexShrink: 1 },
   message: { fontSize: typography.stateMessage.size },
   button: { minHeight: hitTarget.min, padding: space[2], justifyContent: "center" },

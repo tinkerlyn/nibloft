@@ -336,3 +336,5 @@ Newest last. Keep this list up to date with each significant change.
 - 2027-01-02: many rows of a database can be selected in a table, a list or on a board, also with the keyboard, and get a status, a person or
   another value in one step. Rows that couldn't be changed are named with the reason. A try that broke off can be repeated without
   changing anything twice, and each person is told once.
+- 2027-01-01: on the iPad, an item and an ordinary page take web links and links to other pages under "Links", also without a
+  connection, and show what was read of them last with its date.

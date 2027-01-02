@@ -17,6 +17,9 @@ const browserAdmission = [
   ["PUT", "/api/databases/:id/structure"],
   ["GET", "/api/items/by-key/:key"],
   ["GET", "/api/pages/:id/links"],
+  // The section "Links" of a page: what it has there, as its reader may see it. Devices change it by commands.
+  ["GET", "/api/pages/:id/web-links"],
+  ["GET", "/api/pages/:id/page-links"],
   ["GET", "/api/pages/:id/activity"],
   ["GET", "/api/pages/:id/attachments"],
   ["PATCH", "/api/pages/:id/attachments/:fileId"],

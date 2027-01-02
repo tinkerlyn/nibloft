@@ -6,6 +6,7 @@ import { useAccountPresentation } from "../account/preferences/AccountProvider";
 import { InspectorHeader, InspectorMessage } from "../design/InspectorSection";
 import { colors } from "../design/tokens";
 import { DiscoveryButton, DiscoveryRow, DiscoveryText, LinkNotice, discoveryStyles } from "./DiscoveryViews";
+import { useLinkedFrom, type ListedRow } from "../pageLinks/LinkGroups";
 import { linkPageSize, type DiscoveryReplica } from "./replica";
 import { discoveryEmptyMessage, useDiscovery } from "./useDiscovery";
 
@@ -14,11 +15,14 @@ export function BacklinksPanel({
   source,
   open,
   inspector,
+  leave,
 }: {
   pageId: string;
   source?: DiscoveryReplica;
   open(id: string, databaseId?: string): void;
   inspector?: boolean;
+  /** Called before a page opens that the shell looks for itself. */
+  leave?: () => void;
 }) {
   const { t } = useAccountPresentation();
   const [offset, setOffset] = useState(0);
@@ -26,12 +30,16 @@ export function BacklinksPanel({
   const result = useDiscovery(source, read);
   const next = result?.data?.next;
   const notice = result?.data?.status === "ready" ? result.data.linkNotice : undefined;
+  const found: ListedRow[] = result?.data?.rows ?? [];
+  const linked = useLinkedFrom(pageId, found);
+  // After the last of those that link it in their text.
+  const rows = next == null ? [...found, ...linked.rows] : found;
 
   return (
     <FlatList
       style={{ flex: 1 }}
       contentContainerStyle={discoveryStyles.group}
-      data={result?.data?.rows ?? []}
+      data={rows}
       keyExtractor={({ page }) => page.id}
       initialNumToRender={8}
       ListHeaderComponent={
@@ -47,7 +55,11 @@ export function BacklinksPanel({
           inspector={inspector}
           page={item.page}
           details={[item.excerpt]}
-          onPress={() => open(item.page.id, item.page.kind === "row" ? (item.page.parentId ?? undefined) : undefined)}
+          onPress={() => {
+            if (!item.entry) return open(item.page.id, item.page.kind === "row" ? (item.page.parentId ?? undefined) : undefined);
+            leave?.();
+            linked.open(item.entry);
+          }}
         />
       )}
       ListFooterComponent={
@@ -88,6 +100,7 @@ export function BacklinksButton({ pageId, source, open }: { pageId: string; sour
               <BacklinksPanel
                 pageId={pageId}
                 source={source}
+                leave={close}
                 open={(id, databaseId) => {
                   close();
                   open(id, databaseId);

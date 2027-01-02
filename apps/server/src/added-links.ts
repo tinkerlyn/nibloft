@@ -98,15 +98,14 @@ export const addPageLink = (db: DbLike, userId: string, pageId: string, targetId
     return entries(tx, userId, [target.id]).get(target.id)!;
   });
 
-export const removePageLink = (db: DbLike, userId: string, pageId: string, targetId: string) =>
+/** `mayBeGone`: a link that isn't there is no refusal, as for a device whose removal arrives after somebody else's. */
+export const removePageLink = (db: DbLike, userId: string, pageId: string, targetId: string, { mayBeGone = false } = {}) =>
   write(db, userId, pageId, (tx, page) => {
     // A link to a page that they can't read is to them as if it weren't there.
     requirePageRole(tx, userId, targetId, "viewer");
-    if (
-      !tx
-        .delete(pageLinks)
-        .where(and(eq(pageLinks.pageId, page.id), eq(pageLinks.targetId, targetId)))
-        .run().changes
-    )
-      throw notFound();
+    const removed = tx
+      .delete(pageLinks)
+      .where(and(eq(pageLinks.pageId, page.id), eq(pageLinks.targetId, targetId)))
+      .run().changes;
+    if (!removed && !mayBeGone) throw notFound();
   });

@@ -179,6 +179,7 @@ export function connectionTransport(connection: ConnectionClient, identity: Acco
     supportsFileCellUpload,
     supportsRowPlace: () => operations()?.commands?.rowPlace === true,
     supportsLinkChanges: () => operations()?.commands?.linkChanges === true,
+    supportsLinkCommands: () => operations()?.commands?.links === true,
     supportsRowTemplates: () => operations()?.commands?.rowTemplates === true,
     async revalidateCellSupport() {
       try {

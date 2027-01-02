@@ -4042,6 +4042,8 @@ export const en = {
   "links.webNotShown": "The link is saved, but this page doesn't show its section “Links”: it is hidden or was taken off the page.",
   "links.arranged": "{names}: these stand in the section “Links”.",
   "links.addLink": "Add link",
+  "mobileLinks.asOf": "As of {time}",
+  "mobileLinks.notRead": "Connect to read this page’s pages and web links.",
   "links.page": "Page",
   "links.pageGroup": "Pages",
   "links.pull": "Pull request",

@@ -16,6 +16,8 @@ import { COMMENT_REACTIONS, commentTextParts, type ReactionSign } from "../reuse
 import { isDiscussionCommand, type DiscussionCommand } from "../sync/personal/commands";
 import { isInboxCommand } from "../reminders/model";
 import { isNoticeCommand, isWatchCommand } from "../notices/commands";
+import { isLinkCommand } from "../pageLinks/commands";
+import { displayHref } from "../reuse/pageLinks";
 import { isTimerCommand } from "../plugins/timer/core/wire";
 import { heldReason } from "../database/refusals";
 import { breadcrumb, pageTitle, type Translate, type indexCatalog } from "./model";
@@ -112,6 +114,28 @@ export function describeNotSent(record: NotSent | DatabaseFailure, catalog: Cata
         reason !== "target_deleted" &&
         reason !== "tasks_unavailable",
       copyText: undefined,
+    };
+  }
+  if (isLinkCommand(command)) {
+    // The page that has the link. Of the other end nothing is said: it may be a page this person can't open any more.
+    const page = catalog.pages.get(command.payload.id);
+    const label = {
+      "webLink.add": "links.webAdd",
+      "webLink.rename": "common.rename",
+      "webLink.remove": "links.removeShort",
+      "pageLink.add": "links.pageAdd",
+      "pageLink.remove": "links.removeShort",
+    } as const;
+    const url = command.type === "webLink.add" ? command.payload.url : undefined;
+    return {
+      title: page ? pageTitle(page, t) : t("links.title"),
+      label: t(label[command.type]),
+      intent: url ? displayHref(url) : command.type === "webLink.rename" ? command.payload.title : undefined,
+      current: undefined,
+      // The server's own words say what was wrong with it: too many, or an address it can't keep.
+      message: reason === "validation" && outcome?.outcome === "refused" ? outcome.message : t(heldReason(reason)),
+      canRetry: !["no_permission", "validation", "clock_skew", "id_reused"].includes(reason),
+      copyText: url,
     };
   }
   if (isNoticeCommand(command)) {

@@ -1,3 +1,4 @@
+import { isLinkCommand } from "../pageLinks/commands";
 import type { MobileCatalogEntry } from "../reuse/contracts";
 import type { ReadTransaction, Replica, Task, WriteTransaction } from "../storage";
 import { resetStream } from "../storage/base/cursors";
@@ -157,6 +158,13 @@ function requirements({ command, effect }: Edit, pages: ReadonlyMap<string, Page
     case "task.setDueDate":
     case "task.setAssignees":
       return [page(command.payload.pageId)];
+    case "webLink.add":
+    case "webLink.rename":
+    case "webLink.remove":
+    case "pageLink.add":
+    case "pageLink.remove":
+      // Of a page link's other end nothing is asked: the server's refusal is what says that it can't be read.
+      return [page(command.payload.id, "editor", effect.linkDatabase)];
     case "timer.log":
       return typeof command.payload.input.databaseId === "string" ? [page(command.payload.input.databaseId)] : [];
     case "comment.create":
@@ -413,7 +421,8 @@ export function* reconcilePendingEdits(
     const unsupportedTimerDestination = timerDestinationSupported === false && edit.command.type === "timer.log" &&
       edit.command.payload.input.destination !== undefined;
     if (unsupportedTimerDestination || !timerAllowed(edit.command)) grant.denied = true;
-    yield* reconcile("command", edit.id, grant, accessRefusals.has(edit.reason ?? ""));
+    // A link can be refused for its other end, on a page that this person still edits: they are told of it.
+    yield* reconcile("command", edit.id, grant, accessRefusals.has(edit.reason ?? "") && !isLinkCommand(edit.command));
   }
   for (const { id, destination_id } of captures) {
     yield* reconcile("capture", id, access.capture(destination_id));

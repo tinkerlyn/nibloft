@@ -34,6 +34,7 @@ import { createPageInput, movePageInput, reorderFavoritesInput, savedSearchInput
 import { mobileTimerLogDestination, mobileTimerPreferencesPatch } from "./mobile-timer.js";
 import { reorderWorkspacesInput } from "./workspaces.js";
 import { captureInput } from "./capture.js";
+import { addWebLinkInput, renameWebLinkInput } from "./web-links.js";
 import type { PresentationDocument } from "./presentation.js";
 import { t } from "./i18n/index.js";
 
@@ -333,6 +334,20 @@ export const mobileGalleryCommandSchema = command(
 );
 export type MobileGalleryCommand = z.infer<typeof mobileGalleryCommandSchema>;
 export const mobileCaptureCommandSchema = command("inbox.capture", captureInput.strict().safeExtend({ id: targetId }));
+/**
+ * What a person adds to the section "Links" of a page by hand, and takes out of it (discovery `commands.links`). `id` is the
+ * page; none has a base, as a link is there or isn't. Apart from the other commands, which older apps list in full.
+ */
+const linkCommands = [
+  // `linkId` becomes the link's id, so that a later change can name it before the server has answered.
+  command("webLink.add", addWebLinkInput.extend({ id, linkId: targetId })),
+  command("webLink.rename", renameWebLinkInput.extend({ id, linkId: id })),
+  command("webLink.remove", z.strictObject({ id, linkId: id })),
+  command("pageLink.add", z.strictObject({ id, targetId: id })),
+  command("pageLink.remove", z.strictObject({ id, targetId: id })),
+] as const;
+export const mobileLinkCommandSchema = z.discriminatedUnion("type", linkCommands);
+export type MobileLinkCommand = z.infer<typeof mobileLinkCommandSchema>;
 /** In `written` of a new row: text stands on its page. The other names are those of its fields, `title` and `p:<column>`. */
 export const ROW_TEXT = "text";
 /**
@@ -354,6 +369,7 @@ export const mobileDeviceCommandBatchSchema = mobileCommandBatchSchema.extend({
         ...pageCommands,
         mobileGalleryCommandSchema,
         mobileCaptureCommandSchema,
+        ...linkCommands,
       ]),
     )
     .min(1)
@@ -481,7 +497,14 @@ export type MobileSidebarCommand = z.infer<typeof mobileSidebarCommandSchema>;
 export type MobileCaptureCommand = z.infer<typeof mobileCaptureCommandSchema>;
 export type MobileCaptureResult = z.infer<typeof mobileCaptureResultSchema>;
 export type MobilePageCommand = z.infer<typeof mobilePageCommandSchema>;
-export type MobileDeviceCommand = MobileCommand | MobileSidebarCommand | MobileDatabaseCommand | MobilePageCommand | MobileGalleryCommand | MobileCaptureCommand;
+export type MobileDeviceCommand =
+  | MobileCommand
+  | MobileSidebarCommand
+  | MobileDatabaseCommand
+  | MobilePageCommand
+  | MobileGalleryCommand
+  | MobileCaptureCommand
+  | MobileLinkCommand;
 export type MobileActionCommand = Extract<MobileCommand, { type: MobileActionType }>;
 export type MobileStructuredCommand = Exclude<MobileCommand, MobileActionCommand>;
 export type MobileCommandBatch = z.infer<typeof mobileCommandBatchSchema>;

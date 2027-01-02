@@ -8,6 +8,7 @@ import {
   type MobileDeviceCommand,
   type MobilePageCommand,
   type MobileGalleryCommand,
+  type MobileLinkCommand,
   type MobileDatabaseCommand,
   type MobileCommandOutcome,
   type MobileCommandTarget,
@@ -47,6 +48,7 @@ import { sidebarHandlers, type SidebarPreparation } from "./sidebar.js";
 import { applyCapture } from "./capture.js";
 import { preparedTemplate, writeTemplateRow, type RowPreparation } from "./row-template.js";
 import { resolveRelationBases, type signedRelationBases, trackRelationBases } from "./relation-bases.js";
+import { linkHandlers } from "./links.js";
 import { pageHandlers } from "./page-commands.js";
 
 type Applied = Extract<MobileCommandOutcome, { outcome: "applied" }>;
@@ -64,7 +66,7 @@ export type CommandContext = {
   /** What the device says was written on its new rows since they were made, by row (`newRows` of the batch). */
   written?: ReadonlyMap<string, readonly string[]>;
 };
-type CoreCommand = MobileStructuredCommand | MobileSidebarCommand | MobileDatabaseCommand | MobilePageCommand | MobileGalleryCommand;
+type CoreCommand = MobileStructuredCommand | MobileSidebarCommand | MobileDatabaseCommand | MobilePageCommand | MobileGalleryCommand | MobileLinkCommand;
 type Handlers = { [K in CoreCommand["type"]]: (ctx: CommandContext, command: Extract<CoreCommand, { type: K }>) => MobileCommandTarget };
 export type CommandApplication = { target: MobileCommandTarget; action?: MobileActionResult; capture?: MobileCaptureResult };
 export type ActionHandler = (ctx: CommandContext, command: MobileActionCommand) => CommandApplication;
@@ -103,6 +105,7 @@ const handlers: Handlers = {
   ...sidebarHandlers,
   ...databaseHandlers,
   ...pageHandlers,
+  ...linkHandlers,
   "page.create": (ctx, { id, payload, base }) => {
     const { tx, actor, revisions } = ctx;
     assertAvailable(ctx, payload.id, base, "page");

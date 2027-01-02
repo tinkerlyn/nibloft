@@ -33,6 +33,21 @@ export interface WebLinks {
   canEdit: boolean;
 }
 
+/** The answer, for a reader that checks what it gets and keeps it (the iPad). */
+export const webLinksSchema: z.ZodType<WebLinks> = z.object({
+  links: z.array(
+    z.object({
+      id: z.string().min(1),
+      url: z.string(),
+      title: z.string().nullable(),
+      state: z
+        .object({ provider: z.string(), kind: z.string(), state: z.string(), label: z.string(), tone: z.enum(WEB_LINK_TONES), at: z.string() })
+        .optional(),
+    }),
+  ),
+  canEdit: z.boolean(),
+});
+
 /** The most web links of a page. */
 export const WEB_LINKS_MAX = 100;
 export const WEB_LINK_URL_MAX = 2000;

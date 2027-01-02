@@ -41,6 +41,7 @@ import { sectionFoldsMigration } from "../database/presentation/folds";
 import { commentFilesMigration, commentUploadsMigration } from "../discussion/migration";
 import { pageFilesMigration } from "../database/files/page/store";
 import { pageWatchingMigration } from "../notices/watching/store";
+import { pageLinkListsMigration } from "../pageLinks/store";
 import { watchedViewsMigration } from "../notices/watching/views/store";
 import { lastTabMigration } from "../database/presentation/lastTab";
 import { relatedGroupsMigration } from "../database/model/relatedGroupsStore";
@@ -147,6 +148,7 @@ export const replicaMigrations: readonly Migration[] = [
   watchedViewsMigration,
   commentFilesMigration,
   commentUploadsMigration,
+  pageLinkListsMigration,
 ];
 
 export function validateMigrations(migrations: readonly Migration[]): void {

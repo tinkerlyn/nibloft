@@ -4085,6 +4085,8 @@ export const es: Catalogue = {
   "links.webNotShown": "El enlace se ha guardado, pero esta página no muestra su sección «Enlaces»: está oculta o se quitó de la página.",
   "links.arranged": "{names}: en la sección «Enlaces».",
   "links.addLink": "Añadir enlace",
+  "mobileLinks.asOf": "A fecha de {time}",
+  "mobileLinks.notRead": "Las páginas y los enlaces web de esta página aparecerán aquí en cuanto haya conexión.",
   "links.page": "Página",
   "links.pageGroup": "Páginas",
   "links.pull": "Pull request",

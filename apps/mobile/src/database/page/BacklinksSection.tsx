@@ -5,6 +5,7 @@ import { space } from "../../design/tokens";
 import { DiscoveryButton, DiscoveryRow, DiscoveryText, LinkNotice } from "../../library/DiscoveryViews";
 import type { DiscoveryPage, DiscoveryReplica } from "../../library/replica";
 import { discoveryEmptyMessage, useDiscovery } from "../../library/useDiscovery";
+import { useLinkedFrom, type ListedRow } from "../../pageLinks/LinkGroups";
 import { SectionHeading } from "../PropertySections";
 
 type Props = {
@@ -45,10 +46,12 @@ export function BacklinksSection({ pageId, source, title, folded, onFold, quiet,
     if (result) setKept(result);
   }, [result]);
   const data = (result ?? kept)?.data;
-  const rows = data?.rows ?? [];
+  const found: ListedRow[] = data?.rows ?? [];
+  const linked = useLinkedFrom(pageId, found);
+  const more = data?.next != null;
+  const rows = more ? found : [...found, ...linked.rows];
   const notice = data?.status === "ready" ? data.linkNotice : undefined;
   if (quiet && !rows.length) return null;
-  const more = data?.next != null;
   return (
     <View style={styles.section}>
       <SectionHeading
@@ -66,13 +69,13 @@ export function BacklinksSection({ pageId, source, title, folded, onFold, quiet,
               {data?.status === "ready" ? t("backlinks.none") : t(discoveryEmptyMessage(!!source, result, "mobileDiscovery.noLinks"))}
             </DiscoveryText>
           )}
-          {rows.map(({ page, excerpt }) => (
+          {rows.map(({ page, excerpt, entry }) => (
             <DiscoveryRow
               key={page.id}
               inspector
               page={page}
               details={[excerpt]}
-              onPress={() => open(page.id, page.kind === "row" ? (page.parentId ?? undefined) : undefined)}
+              onPress={() => (entry ? linked.open(entry) : open(page.id, page.kind === "row" ? (page.parentId ?? undefined) : undefined))}
             />
           ))}
           {more && <DiscoveryButton title={t("mobileDiscovery.next")} onPress={() => setPages(pages + 1)} />}

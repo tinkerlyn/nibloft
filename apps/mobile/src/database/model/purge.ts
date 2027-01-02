@@ -5,6 +5,7 @@ import { viewCommandSql } from "../view-config/command";
 import type { Task, WriteTransaction } from "../../storage";
 import { forgetPageFiles, forgetUnreadablePageFiles } from "../files/page/store";
 import { forgetUnreadableWatching, forgetWatching } from "../../notices/watching/store";
+import { forgetPageLinks, forgetUnreadablePageLinks } from "../../pageLinks/store";
 import { forgetDirectories } from "../../people/store";
 import { forgetCopyState } from "./copyState";
 import { forgetMemberships } from "./membershipStore";
@@ -38,6 +39,7 @@ export function* clearSelection(tx: WriteTransaction, key: string): Task<void> {
   yield* forgetCopyState(tx, key);
   yield* forgetUnreadablePageFiles(tx);
   yield* forgetUnreadableWatching(tx);
+  yield* forgetUnreadablePageLinks(tx);
   // The selection's person directory goes with its frames (selectionKey: [databaseId, rowId, pageId, blockId]).
   const selection = selectionParts(key);
   if (!selection) return;
@@ -82,6 +84,7 @@ export function* clearDatabaseProjections(tx: WriteTransaction, scope?: Database
   yield* forgetDirectories(tx);
   yield* forgetPageFiles(tx);
   yield* forgetWatching(tx);
+  yield* forgetPageLinks(tx);
 }
 
 /** A grant reset carries no affected IDs. Clear every potentially exposed projection and receipt. */
@@ -109,6 +112,7 @@ export function* purgeDatabasePage(tx: WriteTransaction, pageId: string, exceptK
   yield* forgetLastTab(tx, pageId);
   yield* forgetPageFiles(tx, pageId);
   yield* forgetWatching(tx, pageId);
+  yield* forgetPageLinks(tx, pageId);
   // Fence a pre-omission pull even if its row has not yet been published.
   const matches = yield* tx.all<{ key: string }>(
     `SELECT key FROM (

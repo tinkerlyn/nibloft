@@ -12,6 +12,7 @@ import { finishSearchPurges, indexCatalogTitle, refreshLinkedDocuments, removeEn
 import { lifecycleKey } from "../page-actions/commands";
 import { pruneTrashRevisions, saveDeltaRevisions } from "../page-actions/revisions";
 import { fencePersonal, removePersonalPage } from "./personal/store";
+import { forgetPageLinks } from "../pageLinks/store";
 import {
   MOBILE_CATALOG_FINGERPRINT_VERSION,
   MOBILE_CATALOG_MAX_BASELINE_FRAMES,
@@ -91,6 +92,8 @@ export function* markReset(tx: WriteTransaction, reason: string): Task<void> {
   }
   if (reason === "grants_changed") yield* revokeDatabaseGrants(tx);
   else if (reason === "generation_changed") yield* clearDatabaseProjections(tx);
+  // What was read of the section "Links" says what this account could read then.
+  if (reason === "grants_changed" || reason === "access_changed") yield* forgetPageLinks(tx);
   yield* tx.run({ table: "sync_catalog", key: "reset" }, "UPDATE sync_catalog SET reset = ?", [reason]);
   if (reason === "generation_changed") yield* fencePersonal(tx);
 }
