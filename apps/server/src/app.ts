@@ -88,6 +88,7 @@ import { searchRoutes } from "./routes/search.js";
 import { itemRoutes } from "./routes/items.js";
 import { taskRoutes } from "./routes/tasks.js";
 import { createLinkCleaner } from "./page-links.js";
+import { createRowTaskIndexer } from "./row-tasks.js";
 import { createTaskIndexer } from "./tasks.js";
 import { builtinPluginsDir, PluginManager } from "./plugins.js";
 import { LINK_PROVIDERS, LinkProviders, type LinkProvider } from "./link-providers.js";
@@ -345,6 +346,9 @@ export async function buildApp(opts: {
   const taskIndexer = createTaskIndexer(opts.db, app.log);
   app.addHook("onReady", async () => taskIndexer.wake());
   app.addHook("onClose", async () => taskIndexer.stop());
+  const rowTaskIndexer = createRowTaskIndexer(opts.db, app.log);
+  app.addHook("onReady", async () => rowTaskIndexer.wake());
+  app.addHook("onClose", async () => rowTaskIndexer.stop());
   // After an upgrade from a version that stored links to pages with their titles.
   const linkCleaner = createLinkCleaner(opts.db, app.log);
   app.addHook("onReady", async () => linkCleaner.start());

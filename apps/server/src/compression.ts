@@ -58,6 +58,7 @@ export const COMPRESSED_ROUTES = new Set([
   "/api/synced-blocks",
   "/api/synced-blocks/:id",
   "/api/tasks",
+  "/api/tasks/rows",
   "/api/users",
   "/api/whats-new",
   "/api/workspaces",

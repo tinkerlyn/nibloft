@@ -335,13 +335,13 @@ describe("what is loaded", () => {
     expect(paths()).not.toContain("/databases/db/rows/row");
   });
 
-  it("the code of a drawing, and the first list of a place", async () => {
+  it("the code of a drawing, and the first lists of a place", async () => {
     await warm("/page/board");
     expect(preloadSurface).toHaveBeenCalledWith("whiteboard");
     paths();
     await warm("/tasks");
     expect(preloadPlace).toHaveBeenLastCalledWith("/tasks");
-    expect(paths()).toEqual(["/tasks"]);
+    expect(paths()).toEqual(["/tasks", "/tasks/rows?limit=200"]);
     await warm("/trash");
     expect(paths()).toEqual([]);
   });

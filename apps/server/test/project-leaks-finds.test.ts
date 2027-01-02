@@ -1,13 +1,15 @@
 import { randomUUID } from "node:crypto";
 import type { PageDetail, SearchResult } from "@nibloft/shared";
+import type { RowTask, RowTasksResponse } from "@nibloft/shared/row-tasks";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { writeContent } from "../src/collab.js";
 import { pages, pageTasks } from "../src/db/schema.js";
 import { mobileGeneration } from "../src/mobile/commands/generation.js";
 import { NOTICE_WAIT } from "../src/notices.js";
 import { getPageRole, partsOf } from "../src/permissions.js";
 import { patchPolicy, readPolicy } from "../src/policy.js";
+import { listRowTasks } from "../src/row-tasks.js";
 import { listOrderedTasks, listTasks, TaskProjectionLimit } from "../src/tasks.js";
 import { makeApp, usePartialDatabases } from "./helpers.js";
 import { prefix } from "./mobile-personal-test-helpers.js";
@@ -463,6 +465,157 @@ describe("Tasks of the items of a project", () => {
     // An iPad is sent none rather than half of them when somebody has too many pages to look through.
     expect(() => listOrderedTasks(app.db, people.V, {}, new Date(), 300)).toThrow(TaskProjectionLimit);
     expect(listOrderedTasks(app.db, people.V, {}, new Date(), 3000).tasks).toHaveLength(after.tasks);
+  });
+});
+
+describe(line("Items assigned to somebody, in Tasks"), () => {
+  let state = "";
+  const everyone = ["G", "E", "V", "H", "S"] as const;
+  const rowsOf = async (account: Account, query = "") => ok(await as(account).get(`/api/tasks/rows${query}`)) as RowTasksResponse;
+  const named = (tasks: RowTask[]) => tasks.map(({ title }) => title).sort();
+  const nothing: RowTasksResponse = { tasks: [], done: [], more: false };
+  const assigned = (values: Json = {}) => ({ [tracker.column.lead]: everyone.map((account) => tracker.ids[account]), ...values });
+
+  beforeAll(async () => {
+    const { client, page, column } = tracker;
+    const inB = { when: { propertyId: column.project, isAnyOf: [page.b] } };
+    const options = [
+      { id: "open", name: "Open", color: "gray", group: "todo" },
+      { id: "done", name: "Done", color: "green", group: "done" },
+      { id: "done-b", name: `${SECRET} done in B`, color: "green", group: "done", ...inB },
+    ];
+    const made = ok(await client.O.post(`/api/databases/${page.items}/properties`, { name: "State", type: "status", config: { options } }));
+    state = made.property.id;
+    ok(await client.O.put(`/api/databases/${page.items}/task-columns`, { status: state, assignee: column.lead, due: null }));
+  });
+
+  it("are those of the project, with what it offers, and only the item itself for who has it alone", async () => {
+    const { page, client } = tracker;
+    await make("Assigned in A", page.a, assigned({ [state]: "open" }));
+    await make(`${SECRET} assigned in B`, page.b, assigned({ [state]: "open" }));
+    for (const id of [page.none, page.two, page.alone]) ok(await client.O.patch(`/api/databases/${page.items}/rows/${id}`, { values: assigned() }));
+    for (const account of readers) {
+      const { tasks, done, more } = await rowsOf(account);
+      expect(named(tasks), account).toEqual(["Assigned in A", "Item shared alone"]);
+      expect([done, more], account).toEqual([[], false]);
+      const edits = account === "E" || account === "H";
+      for (const task of tasks) {
+        expect(task, account).toMatchObject({ canEdit: edits, project: { id: page.a, title: "Project A" }, database: { id: page.items, title: "Items" } });
+        expect(
+          task.finish.map(({ name }) => name),
+          account,
+        ).toEqual(edits ? ["Done"] : []);
+      }
+      // All that can't be read comes after these two, or would.
+      expect((await rowsOf(account, "?limit=2")).more, account).toBe(false);
+      expect((await rowsOf(account, "?limit=1")).more, account).toBe(true);
+    }
+    const alone = await rowsOf("S");
+    expect(named(alone.tasks)).toEqual(["Item shared alone"]);
+    expect(alone.tasks[0]).not.toHaveProperty("database");
+    expect(alone.tasks[0]).not.toHaveProperty("project");
+    expect(alone.more).toBe(false);
+  });
+
+  it("are gone with the item, the share and the setting, and come back with them", async () => {
+    const { page } = tracker;
+    const moving = await make("Assigned and moved", page.a, assigned());
+    const has = async (account: Account) => named((await rowsOf(account)).tasks).includes("Assigned and moved");
+    for (const account of readers) expect(await has(account), account).toBe(true);
+    await move(moving, page.b);
+    for (const account of everyone) expect(await has(account), account).toBe(false);
+    await move(moving, page.a);
+    expect(await has("V")).toBe(true);
+    tracker.unshare("V", page.a);
+    try {
+      expect(await rowsOf("V")).toEqual(nothing);
+    } finally {
+      tracker.share("V", page.a, "viewer");
+    }
+    sqlite().prepare("UPDATE pages SET deleted_at = 1 WHERE id = ?").run(page.a);
+    try {
+      for (const account of readers) expect(named((await rowsOf(account)).tasks), account).not.toContain("Assigned and moved");
+    } finally {
+      sqlite().prepare("UPDATE pages SET deleted_at = NULL WHERE id = ?").run(page.a);
+    }
+    expect(await has("V")).toBe(true);
+  });
+
+  it("can be ticked by who may edit them, and what isn't theirs answers like what isn't there", async () => {
+    const { page } = tracker;
+    const here = await make("Assigned to be done", page.a, assigned({ [state]: "open" }));
+    const there = await make(`${SECRET} to be done`, page.b, assigned({ [state]: "open" }));
+    const tick = (account: Account, id: string, to = "done") => as(account).patch(`/api/databases/${page.items}/rows/${id}`, { values: { [state]: to } });
+    const missing = await tick("E", randomUUID());
+    expect(missing.statusCode).toBe(404);
+    for (const account of everyone) expect((await tick(account, there)).body, account).toBe(missing.body);
+    for (const account of ["G", "V", "S"] as const) expect((await tick(account, here)).body, account).toBe(missing.body);
+    expect((await tick("E", here, "done-b")).statusCode).toBe(400);
+    ok(await tick("E", here));
+    for (const account of readers)
+      expect(
+        (await rowsOf(account)).done.map(({ id }) => id),
+        account,
+      ).toEqual([here]);
+  });
+
+  it("say nothing of an item that was done before it came to the project", async () => {
+    const { page } = tracker;
+    const came = await make("Done elsewhere", page.b, assigned({ [state]: "open" }));
+    ok(await tracker.client.O.patch(`/api/databases/${page.items}/rows/${came}`, { values: { [state]: "done" } }));
+    await new Promise((done) => setTimeout(done, 5));
+    await move(came, page.a);
+    const doneBy = async (account: Account) => (await rowsOf(account)).done.map(({ id }) => id);
+    for (const account of readers) expect(await doneBy(account), account).not.toContain(came);
+    ok(await tracker.client.E.patch(`/api/databases/${page.items}/rows/${came}`, { values: { [state]: "open" } }));
+    ok(await tracker.client.E.patch(`/api/databases/${page.items}/rows/${came}`, { values: { [state]: "done" } }));
+    for (const account of readers) expect(await doneBy(account), account).toContain(came);
+  });
+
+  it("are, while access to a part is switched off, what a role on the page of an item gives", async () => {
+    const { page, ids: people } = tracker;
+    const before = Object.fromEntries(await Promise.all(everyone.map(async (account) => [account, (await rowsOf(account)).tasks.map(({ id }) => id).sort()])));
+    usePartialDatabases(false);
+    for (const account of everyone) {
+      const { tasks } = ok(await tracker.client[account].get("/api/tasks/rows")) as RowTasksResponse;
+      expect(tasks.map(({ id }) => id).sort(), account).toEqual(before[account]);
+      for (const { id } of tasks) expect(getPageRole(app.db, people[account], id), account).not.toBeNull();
+      for (const task of tasks) expect(task.database, account).toBeUndefined();
+    }
+    expect(before.S).toEqual([page.alone]);
+  });
+
+  it("cost the same few questions for 400 items as for one", async () => {
+    const { page, ids: people, workspaceId } = tracker;
+    const count = () => {
+      const statement = Object.getPrototypeOf(sqlite().prepare("SELECT 1")) as Record<"all" | "get", (...params: unknown[]) => unknown>;
+      const spies = [vi.spyOn(statement, "all"), vi.spyOn(statement, "get")];
+      try {
+        const { tasks } = listRowTasks(app.db, people.V, { limit: 2000 });
+        return { asked: spies.reduce((sum, { mock }) => sum + mock.calls.length, 0), tasks: tasks.length };
+      } finally {
+        for (const spy of spies) spy.mockRestore();
+      }
+    };
+    count();
+    const before = count();
+    app.db.transaction((tx) => {
+      for (let i = 0; i < 400; i++)
+        tx.insert(pages)
+          .values({
+            id: randomUUID(),
+            workspaceId,
+            parentId: page.items,
+            kind: "row",
+            title: "One",
+            props: { [tracker.column.project]: [page.a], ...assigned() },
+          })
+          .run();
+    });
+    count();
+    const after = count();
+    expect(after.tasks).toBe(before.tasks + 400);
+    expect(after.asked).toBeLessThanOrEqual(before.asked + 2);
   });
 });
 

@@ -1,7 +1,9 @@
-import { keepPreviousData, queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
-import { dayString, type TaskEntry, type TasksResponse } from "@nibloft/shared";
+import { keepPreviousData, queryOptions, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { dayString, type SelectOption, type TaskEntry, type TasksResponse } from "@nibloft/shared";
+import { ROW_TASKS_STEP, type RowTask, type RowTasksResponse } from "@nibloft/shared/row-tasks";
 import { api } from "../lib/api";
 import { toastError } from "../components/Toasts";
+import { cellMutation } from "../database/hooks";
 
 export interface TaskFilters {
   workspaceId?: string;
@@ -57,6 +59,53 @@ export function useCheckTask() {
       toastError(e);
     } finally {
       await qc.invalidateQueries({ queryKey: tasksKey });
+    }
+  };
+}
+
+const rowTasksKey = ["row-tasks"] as const;
+
+export function rowTasksQuery({ workspaceId, dated }: TaskFilters = {}, limit = ROW_TASKS_STEP) {
+  const params = new URLSearchParams({ limit: String(limit) });
+  if (workspaceId) params.set("workspaceId", workspaceId);
+  if (dated) params.set("dated", "1");
+  const query = params.toString();
+  return queryOptions({ queryKey: [...rowTasksKey, query], queryFn: () => api<RowTasksResponse>(`/tasks/rows?${query}`) });
+}
+
+/** The rows of task lists that somebody is responsible for. All of them are theirs, so "mentioning me" leaves none out. */
+export function useRowTasks(filters: TaskFilters = {}, opts: { enabled?: boolean; limit?: number } = {}) {
+  return useQuery({
+    ...rowTasksQuery(filters, opts.limit),
+    enabled: opts.enabled ?? true,
+    staleTime: 0,
+    placeholderData: keepPreviousData,
+    refetchOnWindowFocus: true,
+  });
+}
+
+/** Gives a row another status, as its cell does in the database: also kept for later without a connection. Shown at once. */
+export function useSetRowStatus(task: RowTask) {
+  const qc = useQueryClient();
+  const { mutateAsync } = useMutation(cellMutation(qc, task.databaseId));
+  return async (status: SelectOption) => {
+    const done = status.group === "done";
+    const moved = { ...task, status, done };
+    const others = (list: RowTask[]) => list.filter(({ id }) => id !== task.id);
+    await qc.cancelQueries({ queryKey: rowTasksKey });
+    qc.setQueriesData<RowTasksResponse>({ queryKey: rowTasksKey }, (old) =>
+      !old
+        ? old
+        : done
+          ? { ...old, tasks: others(old.tasks), done: [moved, ...others(old.done)] }
+          : { ...old, tasks: [moved, ...others(old.tasks)], done: others(old.done) },
+    );
+    try {
+      await mutateAsync({ rowId: task.id, propId: task.statusId!, value: status.id });
+    } catch {
+      // Said by the mutation: no right any more, or locked meanwhile. The list is read again.
+    } finally {
+      await qc.invalidateQueries({ queryKey: rowTasksKey });
     }
   };
 }

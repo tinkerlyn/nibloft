@@ -226,8 +226,27 @@ are due.
 - **Suggestions** come from `suggestTaskColumns`: by type and by name, in the five languages of the app. A person or date column
   whose name says something else ("Contact person", "Start date") isn't suggested, because people will be told of its rows.
 - **Partial readers** who aren't sent the status column get none of the three: a lone "who is responsible" would tell of it.
+- **The rows in Tasks** (C24.2) come from `row_tasks`: one line for each person and row, with `done`, `due` and `done_at`, and none
+  for cancelled rows. Triggers on `pages` and `database_properties` mark what changed in `row_tasks_stale`, whoever wrote it, and
+  `refreshRowTasks` reads it again before the list is read, or in the background. `row_task_lists` has the columns and options a
+  database was read with, so a change that says nothing new of its rows reads none of them. Nothing else may write these
+  tables. A migration that makes `pages` or `database_properties` anew puts the triggers back.
+- **`row_tasks` knows nothing of rights.** `listRowTasks` asks about each row (`pageRolesForReaders`), names the database only to
+  who can open it and the project only to who can read that, and shows columns and options as `narrowedTo` gives them. “More” is
+  said of readable rows alone. What was done before the row came to somebody is its past, and isn't listed.
+- **Done is a cell.** A row is ticked by the ordinary change of a row, with one of the options in `finish`: those of the
+  category "done" that are offered for it. Nothing in Tasks writes a status in another way, and nobody is told twice.
 
 **Copies and files, iPad.** As for all [meanings](#meanings-of-columns).
+
+**Rows in the iPad's Tasks (C24.3).** A device would be sent what `RowTask` of `@nibloft/shared/row-tasks` holds, one record a row:
+id, database, space, title, icon, key, status with its option, `statusId`, due date, `done` with its time, `canEdit`, `finish`,
+`reopen`, and the names of the database and the project if they may be told. Ticking is the command that exists for cells.
+What to watch: a record changes with the row, with the columns and options of its database, with the names of the project and the
+database, and with the person's access. So it needs a revision over all of these, and a removal when access ends. The copies of
+databases on the device aren't enough to make it there, because most of somebody's databases aren't on it. The browser stops at 2,000
+rows; the same limit has to be said on the device. `finish` depends on the row's other cells, so an offline change of one of
+them can make it wrong: the server judges the tick when it arrives.
 
 **Decisions.** *One route for the three*, beside the one for a single column: with three requests, one that fails would leave
 half a task list, and moving a part to another column would need a fourth. *One device command for the three* (C24.4), for the
@@ -2365,7 +2384,7 @@ type DatabaseAccess =
 - *Finding.* The search looks at what the view below gives, for the text, title, cells and key of an item, and files and
   notes on them. For whoever has a part of a database, what has the words in its title or name comes first, then the newest. For
   everybody the order depends on what they can read alone (see "Search" in [ARCHITECTURE.md](ARCHITECTURE.md)). Tasks asks for
-  the pages of somebody once, however many items there are.
+  the pages of somebody once, however many items there are. Rows assigned to somebody are found by `row_tasks`, and each is asked about.
 - *Live events.* A message holds no more than an id, and still says that something happened. So whoever has a part is told only of
   a change to something they are given, before or after it: `part-events.ts` keeps what was there before, and compares what each
   person sees. A hidden item, column, option, view, comment or end of a relation that changes is told to nobody but those who can

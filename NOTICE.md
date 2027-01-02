@@ -338,3 +338,5 @@ Newest last. Keep this list up to date with each significant change.
   changing anything twice, and each person is told once.
 - 2027-01-01: on the iPad, an item and an ordinary page take web links and links to other pages under "Links", also without a
   connection, and show what was read of them last with its date.
+- 2027-01-02: Tasks also lists the database rows assigned to somebody, from every task list whose rows they can read, by date, database or
+  project. Checking one sets its status to done.

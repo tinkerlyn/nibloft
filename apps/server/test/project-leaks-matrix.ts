@@ -379,6 +379,13 @@ export const matrix: Line[] = [
     routes: ["GET /api/tasks", "POST /api/tasks/check"],
   },
   {
+    // `row_tasks` knows who is responsible for an item, whoever can read it: each item is asked about as it is listed.
+    place: "Items assigned to somebody, in Tasks",
+    expected: { a: "yes", b: "no", none: "no", points: "yes", moved: "no", ended: "no", counts: "“more”: readable only", writes: "tick in 1, else 404" },
+    suite: "finds",
+    routes: ["GET /api/tasks/rows"],
+  },
+  {
     place: "Live updates",
     expected: {
       a: "yes",

@@ -19,7 +19,7 @@ import { pageReader, pageRolesForReaders, readablePageTitles } from "./permissio
  * The key and the status of those of these pages that are items with a key, for a reader. Nothing for any other id: an
  * item without a key, one this person can't read, and one that is gone are all absent alike.
  */
-export function itemMarks(db: DbLike, userId: string, ids: Iterable<string>): ItemMarks {
+export function itemMarks(db: DbLike, userId: string, ids: Iterable<string>, canRead = canReadAs(db, userId)): ItemMarks {
   const marks: ItemMarks = {};
   const rows = db.all<{ id: string; databaseId: string }>(sql`
     SELECT p.id, p.parent_id AS databaseId FROM json_each(${JSON.stringify([...new Set(ids)])}) AS wanted CROSS JOIN pages p ON p.id = wanted.value
@@ -35,7 +35,6 @@ export function itemMarks(db: DbLike, userId: string, ids: Iterable<string>): It
   for (const { id, databaseId } of rows) {
     if (roleOn(userId, id)) byDatabase.set(databaseId, [...(byDatabase.get(databaseId) ?? []), id]);
   }
-  const canRead = canReadAs(db, userId);
   for (const [databaseId, wanted] of byDatabase) {
     const all = listProperties(db, databaseId);
     const items = listRowPages(db, databaseId, { ids: wanted }).map((row) => toRow(row, all));

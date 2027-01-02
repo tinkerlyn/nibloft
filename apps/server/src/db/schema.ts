@@ -2189,6 +2189,44 @@ export const pageTasksStale = sqliteTable("page_tasks_stale", {
 });
 
 /**
+ * The databases used as a task list with somebody responsible (docs/TRACKER_CONTRACTS.md, "Task databases"), and the columns
+ * and options that `row_tasks` was read with. Derived, like the table below (row-tasks.ts).
+ */
+export const rowTaskLists = sqliteTable("row_task_lists", {
+  databaseId: text("database_id")
+    .primaryKey()
+    .references(() => pages.id, { onDelete: "cascade" }),
+  columns: text("columns").notNull(),
+});
+
+/**
+ * Who is responsible for which row of a task list, one line for each person, without the cancelled rows. It says nothing
+ * about who may read a row: whoever reads this checks the rights on each of them.
+ */
+export const rowTasks = sqliteTable(
+  "row_tasks",
+  {
+    rowId: text("row_id")
+      .notNull()
+      .references(() => pages.id, { onDelete: "cascade" }),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    done: integer("done", { mode: "boolean" }).notNull(),
+    /** As the cell has it: a day, or a day with a time. Of a period, its end. */
+    due: text("due"),
+    /** When it was set to done. Null for one that was made or imported so. */
+    doneAt: integer("done_at"),
+  },
+  (t) => [primaryKey({ columns: [t.rowId, t.userId] }), index("row_tasks_user_idx").on(t.userId, t.done, t.doneAt)],
+);
+
+/** Rows, and databases with all their rows, to be read again for `row_tasks`: filled by triggers. */
+export const rowTasksStale = sqliteTable("row_tasks_stale", {
+  pageId: text("page_id").primaryKey(),
+});
+
+/**
  * The activity log for administrators (audit.ts): who signed in, shared, published, exported, deleted, or changed a
  * role or a setting. Only ever added to, and emptied by age. The person's name and the target's label are copied so
  * that a line still reads after they are gone; no page content is kept.

@@ -245,6 +245,7 @@ the person responsible and the due date. The columns can have any name.
 - The iPad app has the same dialog, also without a connection. If somebody chose other columns in the meantime, yours wait
   under "Changes not sent", with both versions, and nothing changes until you decide. Until your choice has reached the server,
   the iPad doesn't let you change those columns in other ways, such as their names or options.
+- Each row shows in [Tasks](EDITOR.md#rows-assigned-to-you) for the people responsible for it, in the browser.
 - The three columns decide [what people are told](#watching-items-and-what-you-are-told), in the browser and in the iPad app.
 
 ## Trackers

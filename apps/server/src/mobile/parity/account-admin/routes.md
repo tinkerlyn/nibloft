@@ -322,6 +322,8 @@ The owning area names the device contract, where one exists. For outside routes,
 | `GET` | `/api/synced-blocks/:id` | Outside device scope | Legacy route policy | — | Legacy browser and API handler outside device scope. |
 | `HEAD` | `/api/tasks` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |
 | `GET` | `/api/tasks` | Outside device scope | Legacy route policy | — | Legacy browser and API handler outside device scope. |
+| `HEAD` | `/api/tasks/rows` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |
+| `GET` | `/api/tasks/rows` | Outside device scope | Legacy route policy | — | Legacy browser and API handler outside device scope. |
 | `POST` | `/api/tasks/check` | Outside device scope | Legacy route policy | — | Legacy browser and API handler outside device scope. |
 | `HEAD` | `/api/tokens` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |
 | `HEAD` | `/api/tokens/` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |

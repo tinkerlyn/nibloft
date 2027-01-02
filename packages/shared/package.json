@@ -18,6 +18,7 @@
     "./property-meanings": "./src/property-meanings.ts",
     "./link-kinds": "./src/link-kinds.ts",
     "./task-columns": "./src/task-columns.ts",
+    "./row-tasks": "./src/row-tasks.ts",
     "./trackers": "./src/trackers.ts",
     "./tracker-setup": "./src/tracker-setup.ts",
     "./tracker-adopt": "./src/tracker-adopt.ts",

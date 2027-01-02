@@ -160,13 +160,15 @@ instructions for Windows, macOS and Linux, a summary and its details.
 
 **Tasks**, in the sidebar under *Notifications*, lists every to-do still unchecked in the pages you can read, in all
 your spaces and in the pages shared with you. To-dos are the checkboxes of the editor (type `[]` or choose *To-do
-list* in the "/" menu); database rows keep their own filtered views.
+list* in the "/" menu). Besides them, it lists every database row [assigned to you](#rows-assigned-to-you).
 
-- **By page** (the default) shows the to-dos page by page, the pages changed last first, in the order of each page.
+- **By page** (the default) shows the to-dos page by page, the pages changed last first, in the order of each page. Rows
+  come before them, by database.
 - **By date** sorts them by the first date written in their line (`@friday`, `@2026-12-01`): *Overdue* (in red),
   *Today*, *Next 7 days*, *Later* and *No date*. Each to-do then says which page it is in. Only a date chosen in the
   `@` menu counts: a date typed as plain text ("12/12/2026") stays text, and its to-do goes under *No date*. Whether
   `@03/04` is 3 April or 4 March depends on *Date order* in My account › Language.
+- **By project** is there once a row of yours belongs to a project. What belongs to none comes last.
 - Filters: a **space**, **Mentioning me** (to-dos with your `@name`) and **With a date**.
 - **Check a box** in the list and it is checked in its page, for everyone who has it open, and kept in the page's
   history. A repeating to-do behaves as in its page: it unchecks by itself on its next day, with its date moved.
@@ -176,7 +178,23 @@ list* in the "/" menu); database rows keep their own filtered views.
 
 You can only check the to-dos of pages you may edit; the others show a box you can't click. To-dos of templates and
 of pages in the trash are not listed. The home page has a **Tasks** widget with the first to-dos (the dated ones
-first) and a link to the whole list; add it to any page with *Tasks* in the "/" menu.
+first) and a link to the whole list; add it to any page with *Tasks* in the "/" menu. Rows assigned to you are in it too.
+
+### Rows assigned to you
+
+Every row you are responsible for is in the list, from every [task list](DATABASES.md#task-lists) whose rows you can read, a
+tracker's items included, whatever its columns are called. It shows the row's key, title, status and due date, and where
+it is from.
+
+- **Check its box** and its status becomes the one that counts as done (category *Done*). If the list has several, you choose
+  which. It is the same change as in the database: it is in the row's activity, and its automations run.
+- It then is under **Done lately** for 7 days. Uncheck it there, and its status is the first of the category *To do*. Cancelled
+  rows aren't listed.
+- You see a row only as long as you can read it. If only the row or its project is shared with you, it is listed too; you aren't
+  told what its database is called unless you can open it. You need the right to edit a row to check its box.
+- The soonest 200 are listed first, and **Show more** adds 200 at a time, up to 2,000.
+- *Mentioning me* leaves rows in the list, as all of them are yours.
+- The iPad app doesn't show rows in Tasks yet.
 
 ## Page covers from photo libraries
 

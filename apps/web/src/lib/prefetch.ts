@@ -6,7 +6,7 @@ import { databaseQuery, dbKey, rowFromDatabase, rowQuery } from "../database/hoo
 import { warm as warmDocument } from "../editor/document-pool";
 import { isFileBody, pageBodyQuery } from "../page-types/fileBody";
 import { preloadSurface } from "../page-types/registry";
-import { tasksQuery } from "../tasks/queries";
+import { rowTasksQuery, tasksQuery } from "../tasks/queries";
 import { ApiError, isOnline, readAhead } from "./api";
 import { hasPageAccessLoss } from "./offline-authorization";
 import { isPlacePath } from "./panes";
@@ -222,7 +222,7 @@ export function createWarmer(qc: QueryClient): Warm {
   const places: Record<string, (id: string) => Promise<unknown> | undefined> = {
     page,
     file: (id) => Promise.all([import("../reader/Reader"), read(fileInfoQuery(id))]),
-    tasks: () => read(tasksQuery()),
+    tasks: () => Promise.all([read(tasksQuery()), read(rowTasksQuery())]),
     pages: () => read(libraryQuery),
     graph: () => read(graphQuery),
     // The home page is a page of its own.
