@@ -25,10 +25,12 @@ import { recoverDatabaseCreate, recoverDatabaseDependency } from "./database.js"
 import { assertCommandGeneration } from "./generation.js";
 import { applyCommand, type ActionHandler, type CommandApplication, type CommandContext } from "./handlers.js";
 import { CommandAlreadyCreated, CommandConflict, commandTime, createRevisions, invalidCommand, InvalidCommandCell, type Actor } from "./revisions.js";
+import { PrepareManyRows, type ManyRowsPreparation } from "./many-rows.js";
 import { PrepareRowCommand, type RowPreparation } from "./row-template.js";
 import { PrepareSidebarCommand, type SidebarPreparation } from "./sidebar.js";
 import { signedRelationBases } from "./relation-bases.js";
 import { replayPageCommand } from "./page-commands.js";
+import { asWriter } from "./writer.js";
 
 type Refused = Extract<MobileCommandOutcome, { outcome: "refused" }>;
 // Store the code with the receipt so a lost reply can reproduce the header.
@@ -40,9 +42,11 @@ type Batch<C extends Command> = { incarnation: string; commands: C[] };
 type Apply<C extends Command> = (context: CommandContext, command: C) => CommandApplication;
 export type CheckedCommandOutcome = Extract<MobileCommandOutcome, { outcome: "applied" | "conflicted" }>;
 type Replay<C extends Command> = (tx: DbLike, actor: Actor, command: C, payloadHash: string, outcome: CheckedCommandOutcome) => MobileCommandOutcome | void;
+/** What was done for a command outside of its transaction: files copied, or the steps of many rows. */
+export type Preparation = SidebarPreparation | RowPreparation | ManyRowsPreparation;
 type CommandRequest = {
   request: FastifyRequest;
-  prepared?: { command: MobileDeviceCommand; value: SidebarPreparation | RowPreparation };
+  prepared?: { command: MobileDeviceCommand; value: Preparation };
   excessReorders: ReadonlySet<Command>;
   written: CommandContext["written"];
 };
@@ -300,8 +304,9 @@ function applyBatch<C extends Command>(
               dependency: (id) => dependencies.get(id),
               request: request?.request,
               written: request?.written,
-              preparation: preparation?.type === "template" ? undefined : preparation,
+              preparation: preparation?.type === "template" || preparation?.type === "rows" ? undefined : preparation,
               rowPreparation: preparation?.type === "template" ? preparation : undefined,
+              manyRows: preparation?.type === "rows" ? preparation : undefined,
             },
             command,
           ),
@@ -324,7 +329,7 @@ function applyBatch<C extends Command>(
 
   const outcomes: MobileCommandOutcome[] = [];
   const storageLimitedCommandIds = new Set<string>();
-  let pending: PrepareSidebarCommand | PrepareRowCommand | undefined;
+  let pending: PrepareSidebarCommand | PrepareRowCommand | PrepareManyRows | undefined;
   try {
     for (const command of batch.commands) {
       const { storageLimited, ...outcome } = visit(command);
@@ -332,9 +337,9 @@ function applyBatch<C extends Command>(
       if (storageLimited) storageLimitedCommandIds.add(outcome.id);
     }
   } catch (error) {
-    if (!request || !(error instanceof PrepareSidebarCommand || error instanceof PrepareRowCommand)) throw error;
+    if (!request || !(error instanceof PrepareSidebarCommand || error instanceof PrepareRowCommand || error instanceof PrepareManyRows)) throw error;
     if (!MOBILE_COMMAND_FILE_PREPARATION.includes(error.command.type)) throw error;
-    // Commit the prerequisites before starting file I/O. Resuming the batch reads their receipts
+    // Commit the prerequisites before starting file I/O or the steps of many rows. Resuming the batch reads their receipts
     // and rechecks credentials, generation and resource access before using the staged files.
     pending = error;
   }
@@ -363,17 +368,6 @@ export function createScopedCommandStore<C extends Command>(db: Db, secret: stri
   }
 
   return { execute, expire: (now = Date.now()) => db.transaction((tx) => advanceCommandRetention(tx, now), { behavior: "immediate" }) };
-}
-
-/**
- * Names the session while its command writes, for the triggers that keep apart a device's own changes to a column's cells
- * and to the column order. A command that throws takes the name back with its savepoint.
- */
-function asWriter<T>({ tx, actor }: CommandContext, write: () => T): T {
-  tx.run(sql`INSERT INTO mobile_command_writer VALUES (1, ${actor.sessionId})`);
-  const result = write();
-  tx.run(sql`DELETE FROM mobile_command_writer`);
-  return result;
 }
 
 export function createCommandStore(db: Db, secret: string, action?: ActionHandler) {

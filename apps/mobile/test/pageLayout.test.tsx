@@ -71,8 +71,8 @@ const rowData = vi.hoisted(() => ({ pageType: "document", title: "Row" }));
 vi.mock("../src/database/useDatabase", () => {
   const info = { schema: { properties: [] }, views: [], count: 1 };
   return {
-    useDatabase: () => ({ model: { supportsPropertyCommands: () => false, activity: { supported: () => false } } }),
-    useViewport: () => ({ snapshot: { info, layout: {} } }),
+    useDatabase: () => ({ model: { supportsPropertyCommands: () => false, supportsManyRows: () => false, activity: { supported: () => false } } }),
+    useViewport: () => ({ snapshot: { info, layout: { segments: [] } } }),
     useDatabaseRow: () => ({
       window: { info, rows: [{ row: rowData }], rowOrigin: { individual: false, databaseCached: true, databaseHasRow: true } },
     }),

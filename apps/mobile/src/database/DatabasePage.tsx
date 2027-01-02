@@ -38,6 +38,8 @@ import type { NativeMenuItem } from "../../modules/popover";
 import { newRowChoices, type RowActions } from "./rowActions";
 import { databaseRowHeight } from "./table/columns";
 import { TableView } from "./table/TableView";
+import { columnsForMany, SelectionBar } from "./manyRows/SelectionBar";
+import { useRowSelection } from "./manyRows/selection";
 import { useDatabase, useViewport } from "./useDatabase";
 import type { Range } from "./table/window";
 
@@ -80,6 +82,7 @@ export function DatabasePage(props: DatabasePageProps) {
 const SECTION_HEIGHT = 448;
 /** What stays free above and below one that is opened in full, so that the page can still be scrolled past it. */
 const SECTION_MARGIN = 128;
+const NO_GROUPS: ReadonlySet<string> = new Set();
 
 /** The view stands in a section on the page of a row: it alone, in a box of limited height, and never set up from there. */
 type InSection = {
@@ -138,6 +141,16 @@ export function DatabaseView({
   useEffect(() => {
     if (keyed) viewport?.setRange({ start: 0, end: 0 });
   }, [keyed, viewport]);
+  const closedGroups = useMemo(
+    () => new Set(layout?.segments.flatMap(({ supplement }) => (supplement?.kind === "group" && supplement.folded ? [supplement.group.key] : []))),
+    [layout],
+  );
+  const picking = useRowSelection(
+    viewport,
+    info?.view ? JSON.stringify([viewId, weekStartsOn, info.view.id, info.view.type]) : undefined,
+    isBoard ? NO_GROUPS : closedGroups,
+    (row) => !!info && mayChangeRow(info.schema, row) && canEditRow(row.id),
+  );
   const foreground = { color: colors.labelPrimary[scheme] };
   const secondary = { color: colors.labelSecondary[scheme] };
   const [panel, setPanel] = useState<Panel>();
@@ -356,8 +369,15 @@ export function DatabaseView({
     setEditedColumn(id);
     setPanel("properties");
   } : undefined;
+  const manyColumns = columnsForMany(info.schema);
+  const canSelect =
+    !!model?.supportsManyRows() &&
+    (viewType === "table" || viewType === "list" || viewType === "board") &&
+    info.count > 0 &&
+    manyColumns.own.length + manyColumns.others.length > 0;
   const moreMenu = JSON.stringify(
     [
+      canSelect && !picking.selecting && { id: "select", title: t("mobileDatabase.select"), symbol: "checkmark.circle", group: "rows" },
       canChangeViews && info.view && { id: "settings", title: t("mobileView.settings"), symbol: "slider.horizontal.3", group: "view" },
       canChangeViews && { id: "create", title: t("view.add"), symbol: "plus.rectangle.on.rectangle", group: "view", disabled: info.views.length >= 64 },
       canEditColumns && { id: "properties", title: t("row.properties"), symbol: "list.bullet.rectangle", group: "database" },
@@ -409,7 +429,7 @@ export function DatabaseView({
         insert={insert}
         bell={watched && bell?.(watched, viewFilters(watched.config).some((filter) => isActiveFilter(filter, filterContext)))}
         moreMenu={moreMenu}
-        showPanel={(id) => setPanel(id as Panel)}
+        showPanel={(id) => (id === "select" ? picking.start() : setPanel(id as Panel))}
       />
       {model && !section && (
         <PropertySettings {...{ model, selection, info, online, send, visibility, openRow }} column={editedColumn} open={panel === "properties"} onClose={closePanel} />
@@ -488,6 +508,7 @@ export function DatabaseView({
             online={online}
             configure={configureView}
             inset={inset}
+            selecting={picking.selecting}
           />
         ) : isTimeline ? (
           <TimelineView
@@ -518,11 +539,22 @@ export function DatabaseView({
             subItemFolded={subFolds}
             rowActions={actions}
             scale={fontScale}
-            editColumn={editColumn}
+            editColumn={picking.selecting ? undefined : editColumn}
             configure={configureView}
+            selecting={picking.selecting}
           />
         )}
         </View>
+        {model && picking.selecting && (
+          <SelectionBar
+            {...{ model, selection, info, send }}
+            rows={picking.rows}
+            count={picking.count}
+            selectAll={picking.all}
+            end={picking.selecting.end}
+            inset={inset || space[2]}
+          />
+        )}
       </AdvancedCellContext.Provider>
     </View>
   );

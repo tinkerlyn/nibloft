@@ -74,6 +74,7 @@ export function editedValues(command: JournalCommand, base: FieldValues): FieldV
     case "properties.reorder":
       return { order: command.payload.propertyIds };
     case "row.setCells":
+    case "rows.setCells":
       return Object.fromEntries(Object.entries(command.payload.values).map(([field, value]) => ["p:" + field, value as FieldValue]));
     case "page.move": {
       const { parentId, workspaceId, index } = command.payload;

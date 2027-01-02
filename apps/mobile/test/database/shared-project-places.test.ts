@@ -5,12 +5,13 @@ import { join } from "node:path";
 import { expect, it } from "vitest";
 
 const src = new URL("../../src/", import.meta.url).pathname;
-const asks = /canEditCells|canCreate\b|canConfigure|writeReason|createReason|schema\.role|writableParent\(|pageWritable\(|canWriteProperties|kind *(?:===|!==|=|<>) *["']database["']|->>'kind' (?:=|<>) 'database'/;
+const asks = /canEditCells|canCreate\b|canConfigure|writeReason|createReason|schema\.role|writableParent\(|pageWritable\(|canWriteProperties|editsSomeRows|mayWriteRow|mayChangeRow|fixedCell|keptCell|kind *(?:===|!==|=|<>) *["']database["']|->>'kind' (?:=|<>) 'database'/;
 
 const places = {
   /** The role of the item decides, and where a new one goes its project: `model/rights.ts` and `policy/copies.ts`. */
   item: [
-    "database/model/rights.ts", "database/model/types.ts", "database/model/view.ts", "database/model/index.ts", "database/model/relationChoices.ts",
+    "database/model/rights.ts", "database/model/types.ts", "database/model/view.ts", "database/model/index.ts", "database/model/relationChoices.ts", "database/model/rowProperties.ts",
+    "database/manyRows/write.ts", "database/manyRows/SelectionBar.tsx",
     "database/DatabasePage.tsx", "database/DatabaseRowPage.tsx", "database/rowActions.ts", "database/writes.ts", "database/groupMenu.ts", "database/ordering.ts",
     "database/drag/useRowDrag.tsx", "database/table/TableView.tsx", "database/board/BoardView.tsx", "database/list/ListView.tsx", "database/calendar/CalendarView.tsx",
     "database/cells/index.tsx", "database/cells/core/value.ts", "database/cells/advanced/RelationFields.tsx", "database/cells/popover/content.ts", "database/cells/popover/PopoverCellEditor.tsx",

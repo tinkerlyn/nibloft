@@ -427,6 +427,10 @@ editor became a viewer, show what the server has, read-only, and keep it up to d
 taking new ones. Once the person may edit again, send them once. After the deadline, or once the resource can't be read
 any more, show nothing of it.
 
+One edit of many resources, such as a new status for 50 rows, is held as a whole, once the person may edit none of them. While they may
+edit some, send it: the server judges each resource by itself. Name those that it refused, and for one that the person can't read any more
+say only that there is one.
+
 A confirmation of another device's deletion ends as soon as a new sign-in's session endpoint names the same account, for
 example after the server was restored from a backup. Drop it, and any copy in the secure store, in the first write,
 before the new credential is stored. A failed or cancelled sign-in, a rollback, a later sign-out or a restart must not

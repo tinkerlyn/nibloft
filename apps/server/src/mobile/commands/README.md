@@ -65,6 +65,7 @@ A field in `base` takes the revision string from the last observed value or `{ c
 | `page.move` | `id`, `parentId`, optional `workspaceId`, optional sibling `index` | `location` |
 | `row.create` | `id`, `databaseId`, optional `title`, `pageType`, initial `values`, `links` and `after` | `{}` |
 | `row.setCells` | `id`, `databaseId`, `values` by column ID, optional `exactBases: true`, optional place `after` (a row ID, or null for before all rows) or `before` (a row ID). `values` is nonempty unless there is a place | One `p:<columnId>` for each supplied value, none for the place or for a [change of links](#links) |
+| `rows.setCells` | `databaseId`, up to 500 `ids`, `values` by column ID ([many rows](#many-rows)) | `{}` |
 | `inbox.capture` | New `id` and the browser capture fields `text`, `title`, `url`, `now` | `{}` |
 
 | Sidebar command | Payload | Base | Browser route |
@@ -238,6 +239,18 @@ blank, as rows of the app up to 0.6.0 do, and so does a Notebook, Whiteboard or 
   The database refuses such templates so far.
 - **The row arrives in any case.** If the template can't be copied (no storage left, a page in it that the account can't
   read), the row gets its title and cells without files, or starts blank. What is wrong with the row itself is refused as before.
+
+### Many rows
+
+With `operations.commands.manyRows`, `rows.setCells` gives up to 500 rows the same values, for columns with one value, as
+[`POST /api/databases/:id/rows/bulk`](../../../../../docs/TRACKER_CONTRACTS.md#changing-many-rows) does. The id of the command is the id of the operation.
+It is `applied` also when rows were refused: `rows` in the outcome names those, `refused` by reason and message, and `missing` for those that
+are gone or not open to the account. It is refused as a whole for what is the same in every row, such as a column with lists
+(`not_for_many_rows`), and with `id_reused` if the id was used for another change.
+
+The rows are changed in transactions of their own, before the one that writes the receipt (`many-rows.ts`). Session, access and the generation
+are checked before each of them. If the server stops in between, the same command again does the rest and changes nothing twice. The commands
+after it in the batch wait for it.
 
 ### A part of a database
 

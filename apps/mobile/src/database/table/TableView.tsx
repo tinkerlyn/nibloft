@@ -26,6 +26,8 @@ import { DatabaseKeys, type GridKeysHandle } from "./DatabaseKeys";
 import { nextCell, type GridKey, type GridPosition } from "./keyboard";
 import { RecyclingRows } from "./RecyclingRows";
 import { failureText } from "../refusals";
+import { SelectCover } from "../manyRows/SelectCover";
+import type { Selecting } from "../manyRows/selection";
 import type { Anchor, makeLayout, Range, WindowRow } from "./window";
 
 export type RendererProps = {
@@ -44,6 +46,8 @@ export type RendererProps = {
   editColumn?: (propertyId: string) => void;
   /** Saves view settings ("Order by hand"); absent when this person can't change the view. */
   configure?: (patch: ViewConfig) => Promise<void>;
+  /** While rows are being selected: nothing in a row can be used then. */
+  selecting?: Selecting;
 };
 type Focus = GridPosition & { rowId?: string };
 type Editing = { rowId: string; propertyId: string };
@@ -64,6 +68,7 @@ export function TableView({
   scale,
   editColumn,
   configure,
+  selecting,
 }: RendererProps) {
   const { scheme, t, locale, dateOrder } = useAccountPresentation();
   const plugins = usePluginCatalog();
@@ -73,7 +78,9 @@ export function TableView({
   const [focus, setFocus] = useState<Focus>();
   // Touch acts on the first tap. The selected-cell highlight belongs to hardware keyboard navigation only.
   const [keyboardFocus, setKeyboardFocus] = useState(false);
-  const [editing, setEditing] = useState<Editing>();
+  const [edited, setEditing] = useState<Editing>();
+  /** What is being typed waits while rows are selected. */
+  const editing = selecting ? undefined : edited;
   const [adjusting, setAdjusting] = useState<Editing & { edit: ReturnType<typeof ratingEdits> }>();
   const [horizontal] = useState(() => new Animated.Value(0));
   const [scrolledX, setScrolledX] = useState(false);
@@ -209,6 +216,8 @@ export function TableView({
     if (key === "escape") {
       if (adjusting) {
         setAdjusting(undefined);
+      } else if (selecting) {
+        selecting.end();
       } else if (editing) {
         if (editor.current) editor.current.cancel();
         stopEditing();
@@ -242,6 +251,11 @@ export function TableView({
     } else {
       const item = rows.get(current.slot);
       const column = columns[current.column];
+      if (selecting && key === "return") {
+        const slot = source.slotAt(current.slot);
+        if (item && slot?.kind === "row" && selects(item)) selecting.toggle({ id: item.row.row.id, group: slot.group });
+        return;
+      }
       if (item && column) {
         const { prop } = column;
         const row = item.row;
@@ -270,6 +284,8 @@ export function TableView({
       select(nextCell(current, key, source.count, columns.length, source.slotAt));
     }
   }
+
+  const selects = ({ row }: WindowRow) => !row.context && rowActions.canEdit(row.row);
 
   const handleCell = useRef<(index: number, item: WindowRow, column: Column, editable: boolean) => void>(() => undefined);
   const activateCell = useCallback((index: number, item: WindowRow, column: Column, editable: boolean) => {
@@ -335,7 +351,7 @@ export function TableView({
       );
       return (
         <View style={[styles.rowContent, column.pinned && { paddingLeft: Math.min(row.depth * space[2], space[6], column.width - minimumTitleWidth) }]}>
-          {column.pinned && drag.grip(item, index, group)}
+          {selecting ? column.index === 0 && <View style={styles.check} /> : column.pinned && drag.grip(item, index, group)}
           {column.pinned && row.childCount > 0 && (
             <Pressable
               accessibilityRole="button"
@@ -382,7 +398,7 @@ export function TableView({
             cell
           )}
           {/* DB-8: the long-press menu also works. Pointer hover events are off in React Native on iOS, so the button always shows. */}
-          {column.pinned && !isEditing && (
+          {column.pinned && !isEditing && !selecting && (
             <PageMenu
               scheme={scheme}
               label={t("mobileDatabase.rowActions") + ", " + (row.row.title || t("common.untitled"))}
@@ -507,7 +523,21 @@ export function TableView({
                       );
                     }, colors.fillSecondary[scheme]);
                   }
-                  return item ? renderRow(index, item, slot.group) : null;
+                  if (!item) return null;
+                  if (!selecting) return renderRow(index, item, slot.group);
+                  const { id, title } = item.row.row;
+                  return (
+                    <SelectCover
+                      selecting={selecting}
+                      spot={{ id, group: slot.group }}
+                      title={title}
+                      disabled={!selects(item)}
+                      style={styles.flex}
+                      mark={columns[0]?.pinned && { transform: [{ translateX: horizontal }] }}
+                    >
+                      {renderRow(index, item, slot.group)}
+                    </SelectCover>
+                  );
                 }}
               />
             </View>
@@ -605,6 +635,7 @@ const styles = StyleSheet.create({
   headerButton: { flex: 1, justifyContent: "center" },
   header: { paddingHorizontal: space[2], fontSize: typography.contentBody.size, fontWeight: "600" },
   rowContent: { flex: 1, flexDirection: "row", alignItems: "stretch" },
+  check: { width: hitTarget.min },
   disclosure: { width: hitTarget.min, alignItems: "center", justifyContent: "center" },
   mark: { justifyContent: "center", paddingLeft: space[2] },
   anchor: { flex: 1, flexDirection: "row", alignItems: "stretch", minWidth: 0 },

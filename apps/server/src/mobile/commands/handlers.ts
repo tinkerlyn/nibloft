@@ -9,6 +9,7 @@ import {
   type MobilePageCommand,
   type MobileGalleryCommand,
   type MobileLinkCommand,
+  type MobileManyRowsResult,
   type MobileDatabaseCommand,
   type MobileCommandOutcome,
   type MobileCommandTarget,
@@ -46,6 +47,7 @@ import { preferenceCommands } from "../parity/account-admin/preferences.js";
 import { CommandAlreadyCreated, createRevisions, invalidCommand, InvalidCommandCell, type Actor } from "./revisions.js";
 import { sidebarHandlers, type SidebarPreparation } from "./sidebar.js";
 import { applyCapture } from "./capture.js";
+import { applyManyRows, type ManyRowsPreparation } from "./many-rows.js";
 import { preparedTemplate, writeTemplateRow, type RowPreparation } from "./row-template.js";
 import { resolveRelationBases, type signedRelationBases, trackRelationBases } from "./relation-bases.js";
 import { linkHandlers } from "./links.js";
@@ -63,12 +65,13 @@ export type CommandContext = {
   request?: FastifyRequest;
   preparation?: SidebarPreparation;
   rowPreparation?: RowPreparation;
+  manyRows?: ManyRowsPreparation;
   /** What the device says was written on its new rows since they were made, by row (`newRows` of the batch). */
   written?: ReadonlyMap<string, readonly string[]>;
 };
 type CoreCommand = MobileStructuredCommand | MobileSidebarCommand | MobileDatabaseCommand | MobilePageCommand | MobileGalleryCommand | MobileLinkCommand;
 type Handlers = { [K in CoreCommand["type"]]: (ctx: CommandContext, command: Extract<CoreCommand, { type: K }>) => MobileCommandTarget };
-export type CommandApplication = { target: MobileCommandTarget; action?: MobileActionResult; capture?: MobileCaptureResult };
+export type CommandApplication = { target: MobileCommandTarget; action?: MobileActionResult; capture?: MobileCaptureResult; rows?: MobileManyRowsResult };
 export type ActionHandler = (ctx: CommandContext, command: MobileActionCommand) => CommandApplication;
 
 function assertAvailable({ tx, actor, revisions }: CommandContext, id: string, base: MobileCommand["base"], kind: "page" | "row") {
@@ -250,6 +253,7 @@ export function applyCommand(context: CommandContext, command: MobileDeviceComma
   // In the change record of rows a command is one operation. The steps of a button or an automation have their own (`action`).
   const recorded = <T>(run: () => T) => recordChanges(context.tx, commandChange(context.actor, command), run);
   if (command.type === "inbox.capture") return recorded(() => applyCapture(context, command));
+  if (command.type === "rows.setCells") return applyManyRows(context, command);
   const handler = handlers[command.type as CoreCommand["type"]] as ((ctx: CommandContext, input: MobileDeviceCommand) => MobileCommandTarget) | undefined;
   if (handler) return { target: recorded(() => handler(context, command)) };
   if (!action) throw new Error("Mobile command actions are not registered.");

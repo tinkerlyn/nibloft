@@ -73,6 +73,8 @@ export type DatabaseTransport = {
   supportsRowTemplates?(): boolean;
   /** The server advertises `operations.commands.linkChanges`: a relation cell can be written as the links to add and to remove. */
   supportsLinkChanges?(): boolean;
+  /** The server advertises `operations.commands.manyRows`: many rows can be given the same values at once. */
+  supportsManyRows?(): boolean;
   /** The server advertises `operations.database.itemKeys`: keys by project are set up and looked up from the device. */
   supportsItemKeys?(): boolean;
   /** What numbering by project gives, as it is or with other settings. */

@@ -2088,9 +2088,24 @@ for each (`partOf` in `permissions.ts`). It holds up nobody else. To be solved b
 **On the web.** `selection.tsx` has the one model of what has the focus and what is selected in a view; keys for it belong there.
 `SelectionBar.tsx` loads with the first selected row.
 
+**From a device:** the command `rows.setCells` with `{ databaseId, ids, values }`, announced as `operations.commands.manyRows`. It calls
+`changeRowsById`, the part of `changeRows` that takes ids: a device never sends keys. The id of the command is the operation's, made and stored
+with the change before anything is sent.
+
+- **Between two transactions of the command store.** The first finds no receipt and ends; the rows are changed in steps; the second
+  writes the receipt. The same command again finds the receipt, or what the operation did so far, and goes on there.
+- **The answer names only the rows that don't have the values**: `rows: { refused: [{ reason, message, ids }], missing }`. All of 500 rows
+  one by one would be 260 KB, more than a batch.
+- **No `base`.** Nobody is asked about a row that somebody else changed meanwhile: as on the web, the last change holds.
+- **On the iPad** it is one entry in the queue (`src/database/manyRows`), which its copy reads as an edit of each of the rows (`editsOfRows`).
+  A later edit of one of them goes after it and isn't held up if the row was refused in it. What is refused goes back and is
+  named in "Changes not sent"; "Retry" makes a new command for these rows.
+- **Lost access:** as long as this person edits the database, or one of the rows, the change goes out as a whole and the server judges
+  each row. Otherwise it is held as a whole. It is one act of theirs, and holding single rows would show on the iPad which
+  rows were lost.
+
 **Later.** Lists (add, take out, replace), relations, sprint, project and undo are C13.2: `values` then takes the `{ add, remove }`
-[form](#writing-links) that one row knows, and `isBulkColumn` lets these columns through. The iPad's command is C13.3 and calls `changeRows`' parts
-with one operation id. Whatever changes many rows for somebody (the end of a sprint) uses this, with an id that is the same when it is tried again.
+[form](#writing-links) that one row knows, and `isBulkColumn` lets these columns through. Whatever changes many rows for somebody (the end of a sprint) uses this, with an id that is the same when it is tried again.
 
 **Filled in by** C13.1.
 

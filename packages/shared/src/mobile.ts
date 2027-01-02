@@ -19,6 +19,8 @@ export const mobileOperationsSchema = z.object({
     deletePermanently: flag, setIcon: flag, setCover: flag, duplicateRow: flag, exactCellDependencies: flag, exactCellBases: flag, revisionsBatch: flag, rowPlace: flag, linkChanges: flag, rowTemplates: flag,
     /** The commands `webLink.*` and `pageLink.*`, and devices may read `GET /api/pages/:id/web-links` and `/page-links`. */
     links: flag,
+    /** The command `rows.setCells`: the same values for many rows at once. */
+    manyRows: flag,
     galleryCreate: flag, galleryPlacement: flag, galleryBlueprintVersion: version.optional(),
   }).optional(),
   documents: z

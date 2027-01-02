@@ -13,6 +13,7 @@ import { forgetMemberships } from "./membershipStore";
 import { forgetRelatedGroups, forgetRelatedPage } from "./relatedGroupsStore";
 import { forgetActivityNaming, forgetRowActivity } from "./rowActivityStore";
 import { forgetSectionViews, forgetSectionViewsOf } from "./sectionViewsStore";
+import { manyRowsSql } from "../manyRows/command";
 import type { DatabaseSelection } from "./types";
 
 const selectTable = { table: "database_selections" };
@@ -107,13 +108,13 @@ export function* revokeDatabaseGrants(tx: WriteTransaction, scope?: DatabaseSele
   // Cross-references can span every selection. Clearing the selections also
   // fences ink readers. Only a scoped denial or replacement can detach ink.
   yield* clearDatabaseProjections(tx, scope);
-  yield* tx.run({ table: "sync_outbox" }, `DELETE FROM sync_outbox WHERE (${commands} OR ${definitions}) AND state = 'applied'`);
+  yield* tx.run({ table: "sync_outbox" }, `DELETE FROM sync_outbox WHERE (${commands} OR ${manyRowsSql} OR ${definitions}) AND state = 'applied'`);
   yield* tx.run(
     { table: "sync_outbox" },
     `UPDATE sync_outbox SET receipt = NULL, receipt_visible = 0, review_values = '{}',
          base_values = CASE WHEN state IN ('queued', 'sent') THEN base_values ELSE '{}' END,
          effect = json_remove(json_replace(effect, '$.view.created.config', json('{}')), '$.view.named')
-     WHERE ${commands} OR ${definitions}`,
+     WHERE ${commands} OR ${manyRowsSql} OR ${definitions}`,
   );
 }
 
@@ -142,14 +143,14 @@ export function* purgeDatabasePage(tx: WriteTransaction, pageId: string, exceptK
   yield* forgetRelatedPage(tx, pageId);
   yield* forgetActivityNaming(tx, pageId);
   yield* forgetSectionViewsOf(tx, pageId);
-  const affectsView = `(${definitions} AND (${DB} = ? OR json_extract(command, '$.payload.owner.pageId') = ?))`;
-  yield* tx.run({ table: "sync_outbox", key: pageId }, `DELETE FROM sync_outbox WHERE state = 'applied' AND ((${commands} AND (${ROW} = ? OR ${DB} = ?)) OR ${affectsView})`, [pageId, pageId, pageId, pageId]);
+  const affectsView = `(${definitions} AND (${DB} = ?1 OR json_extract(command, '$.payload.owner.pageId') = ?1))`;
+  yield* tx.run({ table: "sync_outbox", key: pageId }, `DELETE FROM sync_outbox WHERE state = 'applied' AND ((${commands} AND ${ROW} = ?1) OR ((${commands} OR ${manyRowsSql}) AND ${DB} = ?1) OR ${affectsView})`, [pageId]);
   yield* tx.run(
     { table: "sync_outbox", key: pageId },
     `UPDATE sync_outbox SET receipt = NULL, receipt_visible = 0, base_values = '{}', review_values = '{}',
        effect = json_remove(json_replace(effect, '$.view.created.config', json('{}')), '$.view.named')
-     WHERE (${commands} AND (${ROW} = ? OR ${DB} = ?)) OR ${affectsView}`,
-    [pageId, pageId, pageId, pageId],
+     WHERE (${commands} AND ${ROW} = ?1) OR ((${commands} OR ${manyRowsSql}) AND ${DB} = ?1) OR ${affectsView}`,
+    [pageId],
   );
   // The titles kept with an edit of a view: of this page's row, or of the rows of this database.
   yield* tx.run(

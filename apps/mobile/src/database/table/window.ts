@@ -1,7 +1,7 @@
 import type { DatabaseModel, ViewChange, ViewInfo, ViewRow, ViewWindow } from "../model";
 
 type ModelView = ReturnType<DatabaseModel["openView"]>;
-export type ViewReader = Pick<ModelView, "read" | "readRowWindow" | "subscribe"> & Partial<Pick<ModelView, "indexOf" | "stepOf" | "showMoreGroups">>;
+export type ViewReader = Pick<ModelView, "read" | "readRowWindow" | "subscribe"> & Partial<Pick<ModelView, "indexOf" | "stepOf" | "selectable" | "showMoreGroups">>;
 export type Range = { start: number; end: number };
 export type RowSlot = { kind: "row"; offset: number; group?: string };
 type Supplement = { kind: "group"; group: ViewInfo["groups"][number]; folded: boolean } | { kind: "summary"; group?: string };

@@ -1,43 +1,11 @@
 import { useMemo, useState, type KeyboardEvent, type MouseEvent } from "react";
 import { t, type DatabaseRow } from "@nibloft/shared";
+import { NOTHING_PICKED, pick, type Picked, type Spot } from "@nibloft/shared/bulk-edit";
 
 /**
  * What is selected in a view of a database and which row has the focus: one model for tables, lists, boards and the cards of
  * phones, for changing many rows and for the keyboard.
  */
-
-/** A row where a view shows it: with several values, one row is in several groups. */
-export interface Spot {
-  id: string;
-  group?: string;
-}
-export interface Picked {
-  selected: ReadonlySet<string>;
-  /** The last one picked: a range goes from there. */
-  focus: Spot | null;
-}
-export const NOTHING_PICKED: Picked = { selected: new Set(), focus: null };
-
-/**
- * A row is picked, or let go if it was. As a range, all from the one picked before it follow: those `spots` has in between,
- * the rows of the view in the order they are shown.
- */
-export function pick({ selected, focus }: Picked, spot: Spot, spots: () => Spot[], range: boolean): Picked {
-  const takes = !selected.has(spot.id);
-  let among = [spot];
-  if (range && focus) {
-    const shown = spots();
-    const at = ({ id, group }: Spot) => shown.findIndex((other) => other.id === id && other.group === group);
-    const [from, to] = [at(focus), at(spot)].sort((a, b) => a - b) as [number, number];
-    if (from >= 0) among = shown.slice(from, to + 1);
-  }
-  const next = new Set(selected);
-  for (const { id } of among) {
-    if (takes) next.add(id);
-    else next.delete(id);
-  }
-  return { selected: next, focus: spot };
-}
 
 const NO_ROWS: DatabaseRow[] = [];
 const NO_IDS: ReadonlySet<string> = new Set();

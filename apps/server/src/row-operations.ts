@@ -6,6 +6,7 @@ import { parseItemKey } from "@nibloft/shared/row-keys";
 import { and, eq, gt, inArray, lt, max } from "drizzle-orm";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { z } from "zod";
+import type { ChangeContext } from "@nibloft/shared/row-events";
 import { captureRowCommand, fromAutomation } from "./automations.js";
 import { requestChange } from "./change-context.js";
 import type { Db, DbLike } from "./db/index.js";
@@ -48,15 +49,17 @@ function inTurn<T>({ $client }: Db, step: () => T): Promise<T> {
   return mine;
 }
 
-type Outcome = BulkResult extends infer R ? (R extends BulkResult ? Omit<R, "id"> : never) : never;
+/** What became of one row. */
+export type RowOutcome = BulkResult extends infer R ? (R extends BulkResult ? Omit<R, "id"> : never) : never;
 /** The automations that a change of a row set off. */
 type SetOff = ReturnType<typeof captureRowCommand>;
-const NOT_FOUND: Outcome = { result: "not_found" };
+const NOT_FOUND: RowOutcome = { result: "not_found" };
 
 /** Whether an operation of the change record is one of many rows: then each person gets one notice of it. */
 export const isOfManyRows = (db: DbLike, operationId: string): boolean =>
   !!db.select({ id: rowOperations.id }).from(rowOperations).where(eq(rowOperations.id, operationId)).get();
 
+/** From the browser and the API, where rows can be named by their keys too. */
 export async function changeRows(
   app: FastifyInstance,
   req: FastifyRequest,
@@ -64,25 +67,51 @@ export async function changeRows(
   { operation, ids, values }: z.output<typeof bulkEditInput>,
 ): Promise<BulkEditAnswer> {
   const { db } = app;
-  const own = { userId: requireUser(req).id, key: operation };
+  const userId = requireUser(req).id;
   const change = requestChange(req);
-  const fingerprint = canonicalPayloadHash({ databaseId, values });
-  /** Of each id that was sent, the row it names, by its key too. */
+  /** Of each id that was sent, the row it names. */
   const rowOf = new Map(ids.map((id) => [id, id]));
-  const keys = req.mobilePrincipal ? [] : [...rowOf.keys()].filter((id) => parseItemKey(id));
+  const keys = [...rowOf.keys()].filter((id) => parseItemKey(id));
   for (let from = 0; from < keys.length; from += KEYS_TOGETHER) {
     const some = keys.slice(from, from + KEYS_TOGETHER);
-    for (const [key, rowId] of await inTurn(db, () => itemsOfKeys(db, own.userId, some, { databaseId }))) rowOf.set(key, rowId);
+    for (const [key, rowId] of await inTurn(db, () => itemsOfKeys(db, userId, some, { databaseId }))) rowOf.set(key, rowId);
   }
-  const all = new Set(rowOf.values());
-  const rowIds = [...all];
+  const outcomes = await changeRowsById(
+    app,
+    { userId, change, automations: !fromAutomation(req), checked: (tx, step) => recheckRequest(tx, req, step) },
+    databaseId,
+    { operation, rowIds: [...new Set(rowOf.values())], values },
+  );
+  return { rows: [...rowOf].map(([id, rowId]) => ({ id, ...outcomes.get(rowId)! })) };
+}
+
+/** Who changes the rows, and by which way. */
+export type Changer = {
+  userId: string;
+  change: ChangeContext;
+  /** Whether automations run for it: not for what one of them does. */
+  automations: boolean;
+  /** Runs a step once it has asked again, in the step's transaction, whether they still may. Throws if not. */
+  checked<T>(tx: DbLike, step: () => T): T;
+};
+
+/** The same for rows by their ids alone, for whoever asks: a request of the browser, or a command of a device. */
+export async function changeRowsById(
+  app: FastifyInstance,
+  { userId, change, automations: setsOff, checked }: Changer,
+  databaseId: string,
+  { operation, rowIds, values }: { operation: string; rowIds: readonly string[]; values: Record<string, unknown> },
+): Promise<Map<string, RowOutcome>> {
+  const { db } = app;
+  const own = { userId, key: operation };
+  const fingerprint = canonicalPayloadHash({ databaseId, values });
+  const all = new Set(rowIds);
   /** By row. */
-  const outcomes = new Map<string, Outcome>();
+  const outcomes = new Map<string, RowOutcome>();
 
   /** Decides about the next rows, and writes what it does to them. Gives the rows that set off automations. */
-  const step = (tx: DbLike): { setOff: { operationId: string; rowId: string }[]; done: Map<string, Outcome> } => {
+  const step = (tx: DbLike): { setOff: { operationId: string; rowId: string }[]; done: Map<string, RowOutcome> } => {
     const started = performance.now();
-    const { userId } = own;
     let known = tx
       .select()
       .from(rowOperations)
@@ -93,15 +122,15 @@ export async function changeRows(
     if (known) change.operationId = known.id;
     const next = rowIds.slice(outcomes.size, outcomes.size + STEP);
     const decided = new Map(known ? storedOutcomes(tx, known.id, next) : []);
-    const done = new Map<string, Outcome>();
-    const fresh = new Map<string, Outcome>();
+    const done = new Map<string, RowOutcome>();
+    const fresh = new Map<string, RowOutcome>();
     const setOff = new Map<string, SetOff>();
     const last =
       tx
         .select({ id: max(rowChanges.id) })
         .from(rowChanges)
         .get()?.id ?? 0;
-    const note = (rowId: string, outcome: Outcome) => {
+    const note = (rowId: string, outcome: RowOutcome) => {
       done.set(rowId, outcome);
       if (outcome.result === "not_found") return;
       fresh.set(rowId, outcome);
@@ -129,7 +158,7 @@ export async function changeRows(
                 if (hasThem(part, prepared)) return null;
                 return { change: writeRowChange(part, prepared, change, all) };
               });
-              const automations = written?.change && !fromAutomation(req) ? captureRowCommand(tx, written.change) : [];
+              const automations = written?.change && setsOff ? captureRowCommand(tx, written.change) : [];
               if (automations.length) setOff.set(rowId, automations);
               return { result: written ? "changed" : "unchanged" };
             }),
@@ -162,14 +191,14 @@ export async function changeRows(
 
   while (outcomes.size < rowIds.length) {
     // Asked anew for each step: a session can have ended, a share can be gone.
-    const { setOff, done } = await inTurn(db, () => db.transaction((tx) => recheckRequest(tx, req, () => step(tx)), { behavior: "immediate" }));
+    const { setOff, done } = await inTurn(db, () => db.transaction((tx) => checked(tx, () => step(tx)), { behavior: "immediate" }));
     for (const [rowId, outcome] of done) outcomes.set(rowId, outcome);
     if (setOff.length) void app.automations.rowsChanged(setOff);
   }
-  return { rows: [...rowOf].map(([id, rowId]) => ({ id, ...outcomes.get(rowId)! })) };
+  return outcomes;
 }
 
-function outcomeOf(run: () => Outcome): Outcome {
+function outcomeOf(run: () => RowOutcome): RowOutcome {
   try {
     return run();
   } catch (err) {
@@ -194,7 +223,7 @@ const storedOutcomes = (db: DbLike, operationId: string, rowIds: string[]) =>
     .from(rowOperationRows)
     .where(and(eq(rowOperationRows.operationId, operationId), inArray(rowOperationRows.rowId, rowIds)))
     .all()
-    .map(({ rowId, changeId, refused, message }): [string, Outcome] => [
+    .map(({ rowId, changeId, refused, message }): [string, RowOutcome] => [
       rowId,
       refused !== null ? { result: "refused", reason: refused, message: message ?? "" } : { result: changeId === null ? "unchanged" : "changed" },
     ]);

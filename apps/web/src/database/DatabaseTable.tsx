@@ -36,6 +36,7 @@ import {
   type PropertyType,
   type ViewColumn,
 } from "@nibloft/shared";
+import type { Spot } from "@nibloft/shared/bulk-edit";
 import { ColumnMenu, SelectionBar } from "../components/LateDialogs";
 import { PropertyIcon } from "./icons";
 import { Popover } from "./Popover";
@@ -67,7 +68,7 @@ import { CellLimitsContext, inProject, mayChange, mayMakeRows, placed, projectOf
 import { BlockersContext, blockersOf } from "./blocked";
 import { GroupDropLine, GroupGrip, saveGroupOrder, useGroupDrag } from "./grouping";
 
-import { useRowSelection, type Spot } from "./selection";
+import { useRowSelection } from "./selection";
 import { orderSteps, saySorted, scrollWhileDragging, sortedBy, SortedNote, type OrderSteps } from "./ordering";
 
 const rowPage = (row: DatabaseRow) => `/page/${row.id}`;
